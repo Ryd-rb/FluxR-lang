@@ -26,6 +26,9 @@ jobs:
       - name: Run checked standard-library tests
         shell: pwsh
         run: '& "$env:CARGO_TARGET_DIR/release/fluxr-app-host.exe" test crates/fluxr-app-host/examples/minimal crates/fluxr-app-host/tests/checked'
+      - name: Run checked Windows filesystem tests
+        shell: pwsh
+        run: '& "$env:CARGO_TARGET_DIR/release/fluxr-app-host.exe" test crates/fluxr-app-host/tests/fixtures/filesystem crates/fluxr-app-host/tests/filesystem'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: fluxr-app-host-windows-x64

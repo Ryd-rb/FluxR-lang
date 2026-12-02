@@ -1,0 +1,1 @@
+{"name":"Filesystem contract","libraries":["std/app"],"modules":["operations.fluxr"],"public":[],"continuations":{"move_file":{"$filesystem":["move_result"]}}}

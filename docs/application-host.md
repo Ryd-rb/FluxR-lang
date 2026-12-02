@@ -32,6 +32,7 @@ Fixture services expose the temporary project path, local file reads/writes, app
 
 ```text
 fluxr-app-host test crates/fluxr-app-host/examples/minimal crates/fluxr-app-host/tests/checked
+fluxr-app-host test crates/fluxr-app-host/tests/fixtures/filesystem crates/fluxr-app-host/tests/filesystem
 ```
 
 Host-free suites can run directly through `fluxr-cli test-suite`. [Portable test framework](testing.md)

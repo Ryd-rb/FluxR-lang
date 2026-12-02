@@ -1,0 +1,11 @@
+fluxr 1
+
+pub init 1 arg uint uint ret 0u
+
+pub move_file 1 args uint uint do 2 requestval uint inspection uint 4
+  set requestval call put 3 args call str 1 utf8 "operation" call str 1 utf8 "move"
+  set inspection call effect_inspect 1 requestval
+  set requestval call put 3 call put 3 requestval call str 1 utf8 "expected" call key 2 inspection call str 1 utf8 "state" call str 1 utf8 "source_expected" call key 2 inspection call str 1 utf8 "source_state"
+  ret call shape 2 call str 1 @text r#"{"$filesystem":"$0","resume":"move_result"}"# call append 2 call arr 0 requestval
+
+pub move_result 1 reply uint uint ret call key 2 reply call str 1 utf8 "result"

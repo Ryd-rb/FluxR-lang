@@ -550,14 +550,18 @@ mod windows {
         Ok(())
     }
     fn rename(file: &File, destination: &Path) -> Result<()> {
-        let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
-        let length = std::mem::offset_of!(FILE_RENAME_INFO, FileName) + name.len() * 2;
+        // The DOS path conversion reads a NUL-terminated name. FileNameLength
+        // counts the UTF-16 bytes before that terminator.
+        let name = wide(destination);
+        let name_bytes = (name.len() - 1) * size_of::<u16>();
+        let length =
+            std::mem::offset_of!(FILE_RENAME_INFO, FileName) + name_bytes + size_of::<u16>();
         let mut buffer = vec![0u64; length.div_ceil(8)];
         let pointer = buffer.as_mut_ptr() as *mut FILE_RENAME_INFO;
         unsafe {
             (*pointer).Anonymous.ReplaceIfExists = false;
             (*pointer).RootDirectory = ptr::null_mut();
-            (*pointer).FileNameLength = (name.len() * 2) as u32;
+            (*pointer).FileNameLength = name_bytes as u32;
             ptr::copy_nonoverlapping(
                 name.as_ptr(),
                 ptr::addr_of_mut!((*pointer).FileName) as *mut u16,

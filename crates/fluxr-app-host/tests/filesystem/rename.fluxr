@@ -1,0 +1,21 @@
+fluxr 1
+
+pub test_move_preserves_contents_for_different_utf16_name_lengths 0 bool do 9 root uint src uint filename uint target uint args uint receipt uint discard uint observed uint i int 8
+  set root host test_root uint 0
+  set src call str 1 utf8 "from/source.txt"
+  set discard host test_mkdir uint 1 uint call str 1 utf8 "from"
+  set discard host test_mkdir uint 1 uint call str 1 utf8 "to"
+  set filename call str 1 utf8 "résumé-🙂"
+  set i 0
+  while lt i 8 10
+    set target call cat 2 call str 1 utf8 "to/" filename
+    set discard host test_write uint 2 uint src uint call str 1 utf8 "kept"
+    set args call shape 2 call str 1 @text r#"{"source":"$0","path":"$1"}"# @build append 1 2 call arr 0 call pathjoin 2 root src call pathjoin 2 root target
+    set receipt host test_invoke uint 2 uint call str 1 utf8 "move_file" uint args
+    set discard call require 2 call same 2 call key 2 receipt call str 1 utf8 "state" call str 1 utf8 "completed" call cat 2 filename call encode 1 receipt
+    set discard call require 2 call same 2 host test_read uint 1 uint target call str 1 utf8 "kept" filename
+    set observed call effect_inspect 1 call shape 2 call str 1 @text r#"{"operation":"inspect","path":"$0"}"# call append 2 call arr 0 call pathjoin 2 root src
+    set discard call require 2 call same 2 call key 2 call key 2 observed call str 1 utf8 "state" call str 1 utf8 "kind" call str 1 utf8 "absent" src
+    set filename call cat 2 filename call str 1 utf8 "x"
+    next i
+  ret true
