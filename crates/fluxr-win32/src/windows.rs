@@ -20,6 +20,8 @@ use windows_sys::Win32::{
 };
 mod access;
 mod dark;
+mod gamepad;
+mod graph_view;
 mod motion;
 mod touch;
 use motion::Motion;
@@ -27,6 +29,7 @@ use windows_sys::Win32::UI::Input::{
     GetCurrentInputMessageSource, IMDT_TOUCHPAD, INPUT_MESSAGE_SOURCE,
 };
 const SCROLL_TIMER: usize = 0x46525343;
+const GAMEPAD_TIMER: usize = 0x46524750;
 const CANVAS_SPAN: i32 = 60000;
 const ORIGIN_STEP: i32 = 30000;
 fn client_animation_enabled() -> bool {
@@ -50,15 +53,15 @@ fn section_key(c: &Control) -> Option<&str> {
 use windows_sys::Win32::UI::Input::Ime::{
     GCS_COMPSTR, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
 };
-fn enter_sends(
+fn enter_shortcut(
     ctrl: bool,
     shift: bool,
     alt: bool,
-    repeat: bool,
     designated: bool,
     composing: bool,
+    shift_enter: bool,
 ) -> bool {
-    !composing && !alt && !repeat && (ctrl || designated && !shift)
+    !composing && !alt && (ctrl || designated && shift == shift_enter)
 }
 fn composing(w: &Widget) -> bool {
     unsafe {
@@ -75,6 +78,7 @@ fn composing(w: &Widget) -> bool {
     }
 }
 
+const STATIC_NOTIFY: u32 = 0x0100;
 const FRAME: u32 = WM_APP + 17;
 // SS_NOPREFIX is a STATIC style: labels are literal text, not mnemonics.
 const STATIC_LITERAL: u32 = 0x80;
@@ -186,6 +190,7 @@ struct Widget {
     caption_font: HFONT,
     surface: Box<dark::Surface>,
     caption_surface: Option<Box<dark::Surface>>,
+    graph: Option<Box<graph_view::View>>,
     spec: Control,
     serial: u64,
     rect: (i32, i32, i32, i32),
@@ -264,6 +269,10 @@ struct State {
     palette: std::rc::Rc<dark::Palette>,
     background: Box<dark::Surface>,
     theme: Theme,
+    shift_enter: bool,
+    touch_targets: bool,
+    gamepad_enabled: bool,
+    gamepad: gamepad::Gamepad,
     layout_mode: Option<Layout>,
     max_width: Option<u32>,
     fixed_rail: bool,
@@ -304,6 +313,7 @@ impl State {
     fn create(&self, spec: Control) -> Result<Widget> {
         unsafe {
             let (class, style) = match spec.kind {
+                Kind::Graph3d => ("STATIC", STATIC_NOTIFY | WS_TABSTOP),
                 Kind::Label | Kind::Heading => ("STATIC", STATIC_LITERAL),
                 Kind::Button => (
                     "BUTTON",
@@ -397,6 +407,7 @@ impl State {
                     | Kind::Multi
                     | Kind::List
                     | Kind::Detail
+                    | Kind::Graph3d
             ) && !spec.label.is_empty();
             let caption = if labelled {
                 CreateWindowExW(
@@ -448,6 +459,11 @@ impl State {
                 caption_font,
                 surface,
                 caption_surface,
+                graph: if spec.kind == Kind::Graph3d {
+                    Some(graph_view::View::attach(hwnd, &spec.value)?)
+                } else {
+                    None
+                },
                 spec: spec.clone(),
                 serial: 0,
                 rect: (0, 0, 0, 0),
@@ -487,6 +503,11 @@ impl State {
             } else {
                 16
             };
+            let logical = if self.touch_targets {
+                logical.max(16)
+            } else {
+                logical
+            };
             let size = (self.scale(logical) as f64 * c.zoom).round() as i32;
             CreateFontW(
                 -size,
@@ -514,6 +535,28 @@ impl State {
                 0,
                 wide("Segoe UI").as_ptr(),
             )
+        }
+    }
+    fn touch_item_height(&self, w: &Widget) {
+        if !self.touch_targets {
+            return;
+        }
+        unsafe {
+            match w.spec.kind {
+                Kind::Select => {
+                    SendMessageW(
+                        w.hwnd,
+                        CB_SETITEMHEIGHT,
+                        usize::MAX,
+                        self.scale(44) as isize,
+                    );
+                    SendMessageW(w.hwnd, CB_SETITEMHEIGHT, 0, self.scale(44) as isize);
+                }
+                Kind::List | Kind::Multi => {
+                    SendMessageW(w.hwnd, LB_SETITEMHEIGHT, 0, self.scale(44) as isize);
+                }
+                _ => {}
+            }
         }
     }
     fn update(&self, w: &mut Widget, mut c: Control, first: bool, ack: u64) {
@@ -573,6 +616,9 @@ impl State {
             if protected {
                 c.value = w.spec.value.clone();
                 c.choices = w.spec.choices.clone();
+            }
+            if let Some(graph) = w.graph.as_mut() {
+                graph.update(w.hwnd, &c.value, self.theme == Theme::Dark);
             }
             if first || c.enabled != w.spec.enabled {
                 EnableWindow(w.hwnd, i32::from(c.enabled));
@@ -754,6 +800,7 @@ impl State {
                 w.font = font;
             }
             w.spec = c;
+            self.touch_item_height(w);
         }
     }
     fn apply(&mut self, f: Frame) -> Result<()> {
@@ -771,7 +818,18 @@ impl State {
             {
                 set_text(self.hwnd, &title);
             }
-            let theme_changed = self.theme != f.theme;
+            let theme_changed = self.theme != f.theme || self.touch_targets != f.touch_targets;
+            self.shift_enter = f.shift_enter;
+            self.touch_targets = f.touch_targets;
+            if self.gamepad_enabled != f.gamepad {
+                self.gamepad_enabled = f.gamepad;
+                self.gamepad.reset();
+                if f.gamepad && GetForegroundWindow() == self.hwnd && IsIconic(self.hwnd) == 0 {
+                    SetTimer(self.hwnd, GAMEPAD_TIMER, 33, None);
+                } else {
+                    KillTimer(self.hwnd, GAMEPAD_TIMER);
+                }
+            }
             self.acknowledged = self.acknowledged.max(f.ack.min(self.serial));
             let surviving: std::collections::HashSet<_> =
                 f.controls.iter().map(|c| c.id.as_str()).collect();
@@ -847,6 +905,7 @@ impl State {
                                 | Kind::Multi
                                 | Kind::List
                                 | Kind::Detail
+                                | Kind::Graph3d
                         )
                 };
                 let w = if old
@@ -908,7 +967,7 @@ impl State {
                 .configure(active, Role::Neutral, false, self.dpi);
             self.content_surface
                 .configure(active, Role::Neutral, false, self.dpi);
-            dark::title_bar(self.hwnd, active);
+            dark::title_bar(self.hwnd, active, &self.palette);
             for w in self.widgets.values_mut() {
                 w.surface
                     .configure(active, w.spec.role, w.spec.side, self.dpi);
@@ -938,6 +997,7 @@ impl State {
                         DeleteObject(w.caption_font);
                         w.caption_font = caption_font;
                     }
+                    self.touch_item_height(&self.widgets[&id]);
                 }
             }
         }
@@ -1213,7 +1273,20 @@ impl State {
                         && c.kind == Kind::Button
                         && !matches!(c.role, Role::Nav | Role::Selected)
                         && !(c.role == Role::Primary && group_end - first == 1);
-                    let explicit = c.width.map(|n| self.scale(n as i32));
+                    let explicit = c.width.map(|n| {
+                        let requested = self.scale(n as i32);
+                        if self.touch_targets && c.kind == Kind::Button {
+                            requested.max(
+                                self.text_width(w)
+                                    + self.scale(
+                                        (if c.expanded.is_some() { 54 } else { 34 })
+                                            + if c.icon.is_some() { 24 } else { 0 },
+                                    ),
+                            )
+                        } else {
+                            requested
+                        }
+                    });
                     let fixed = explicit
                         .or_else(|| {
                             (modern && c.role == Role::Tab).then(|| {
@@ -1242,6 +1315,11 @@ impl State {
                             } else {
                                 144
                             })
+                        })
+                        .max(if self.touch_targets && c.kind == Kind::Button {
+                            self.scale(44)
+                        } else {
+                            1
                         })
                         .min(width)
                         .max(1);
@@ -1297,6 +1375,7 @@ impl State {
                         * c.zoom)
                         .round() as i32;
                     let height = match c.kind {
+                        Kind::Graph3d => line * c.lines.unwrap_or(20) as i32 + self.scale(12),
                         Kind::Detail if matches!(c.role, Role::Incoming | Role::Outgoing) => {
                             self.chat_height(&self.widgets[id], cw)
                         }
@@ -1312,7 +1391,12 @@ impl State {
                                 }
                         }
                         Kind::Multi | Kind::List => {
-                            line * c.lines.unwrap_or(6) as i32 + self.scale(8)
+                            (if self.touch_targets {
+                                line.max(self.scale(44))
+                            } else {
+                                line
+                            }) * c.lines.unwrap_or(6) as i32
+                                + self.scale(8)
                         }
                         Kind::Heading | Kind::Label => {
                             let base = if modern && c.area == Some(Area::Header) {
@@ -1367,6 +1451,15 @@ impl State {
                             }
                         }
                     };
+                    let height = if self.touch_targets
+                        && matches!(
+                            c.kind,
+                            Kind::Button | Kind::Input | Kind::Check | Kind::Select
+                        ) {
+                        height.max(self.scale(44))
+                    } else {
+                        height
+                    };
                     let caption = if self.widgets[id].caption != 0 && c.caption {
                         self.scale(22)
                     } else {
@@ -1375,6 +1468,7 @@ impl State {
                     row_height = row_height.max(height + caption);
                     if modern {
                         row_gap = row_gap.max(self.scale(match c.role {
+                            Role::Brand if self.touch_targets => 12,
                             Role::Brand => 28,
                             Role::Title => 18,
                             Role::Caption => 4,
@@ -1683,9 +1777,12 @@ impl State {
             let modern = self.theme == Theme::Dark;
             let welcome = self.layout_mode == Some(Layout::Welcome);
             let conversation = self.layout_mode == Some(Layout::Conversation);
+            let compact = self.touch_targets && client.bottom <= self.scale(720);
             let pad = self
                 .scale(if welcome {
                     32
+                } else if compact {
+                    16
                 } else if modern {
                     24
                 } else {
@@ -1698,7 +1795,7 @@ impl State {
                 && client.right >= self.scale(if modern { 760 } else { 600 });
             let rail_width = if rail {
                 if modern {
-                    self.scale(224)
+                    self.scale(if compact { 192 } else { 224 })
                 } else {
                     self.scale(250).min((client.right - pad * 2) / 3)
                 }
@@ -1808,11 +1905,19 @@ impl State {
                     .filter(|id| self.widgets[*id].spec.side)
                     .cloned()
                     .collect();
-                let railpad = if modern { self.scale(20) } else { pad };
+                let railpad = if modern {
+                    self.scale(if compact { 12 } else { 20 })
+                } else {
+                    pad
+                };
                 let (mut items, rail_bottom) = self.column(
                     &ids,
                     railpad,
-                    if modern { self.scale(28) } else { pad },
+                    if modern {
+                        self.scale(if compact { 16 } else { 28 })
+                    } else {
+                        pad
+                    },
                     if modern {
                         (rail_width - railpad * 2).max(1)
                     } else {
@@ -2115,6 +2220,13 @@ impl State {
                 return;
             }
             let mut event = match w.spec.kind {
+                Kind::Graph3d if code == graph_view::CHANGED => {
+                    let Some(selected) = w.graph.as_ref().and_then(|graph| graph.selected.clone())
+                    else {
+                        return;
+                    };
+                    json!({"type":"change","id":id,"value":selected})
+                }
                 Kind::Button if code == BN_CLICKED => json!({"type":"click","id":id}),
                 Kind::Check if code == BN_CLICKED => {
                     json!({"type":"change","id":id,"value":SendMessageW(hwnd,BM_GETCHECK,0,0)==BST_CHECKED as isize})
@@ -2159,13 +2271,138 @@ impl State {
             };
             self.serial += 1;
             event["serial"] = json!(self.serial);
-            if event["type"] == "change" {
+            if event["type"] == "change" && w.spec.kind != Kind::Graph3d {
                 w.serial = self.serial;
                 w.spec.value = event["value"].clone();
             }
             let _ = self.outgoing.send(event);
             // An explicit edit/activation takes over from kinetic movement.
             self.stop_motion();
+        }
+    }
+    fn gamepad_buttons(&mut self, buttons: u16) {
+        use windows_sys::Win32::UI::Input::XboxController::*;
+        unsafe {
+            // Only explicit edges activate controls. D-pad never edits text or
+            // sends a draft; A activates only the focused button/checkbox.
+            if buttons & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN) != 0 {
+                let candidates: Vec<_> = self
+                    .order
+                    .iter()
+                    .filter_map(|id| {
+                        let w = &self.widgets[id];
+                        (w.spec.enabled
+                            && IsWindowEnabled(w.hwnd) != 0
+                            && !matches!(w.spec.kind, Kind::Label | Kind::Heading | Kind::Detail))
+                        .then_some(w.hwnd)
+                    })
+                    .collect();
+                if !candidates.is_empty() {
+                    let previous = buttons & XINPUT_GAMEPAD_DPAD_UP != 0;
+                    let current = candidates.iter().position(|h| *h == GetFocus());
+                    let index =
+                        current.map_or(if previous { candidates.len() - 1 } else { 0 }, |i| {
+                            if previous {
+                                (i + candidates.len() - 1) % candidates.len()
+                            } else {
+                                (i + 1) % candidates.len()
+                            }
+                        });
+                    self.stop_motion();
+                    self.reveal(candidates[index]);
+                    SetFocus(candidates[index]);
+                }
+                return;
+            }
+            if buttons & XINPUT_GAMEPAD_B != 0 {
+                if let Some(w) = self
+                    .composer
+                    .as_ref()
+                    .and_then(|id| self.widgets.get(id))
+                    .filter(|w| w.spec.enabled)
+                {
+                    let hwnd = w.hwnd;
+                    self.reveal(hwnd);
+                    SetFocus(hwnd);
+                }
+                return;
+            }
+            if buttons & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0 {
+                let direction = if buttons & XINPUT_GAMEPAD_LEFT_SHOULDER != 0 {
+                    -1
+                } else {
+                    1
+                };
+                self.scroll_direct(self.scroll + direction * (self.viewport_height * 3 / 4).max(1));
+                return;
+            }
+            let Some(w) = self
+                .widgets
+                .values()
+                .find(|w| w.hwnd == GetFocus() && w.spec.enabled && IsWindowEnabled(w.hwnd) != 0)
+            else {
+                return;
+            };
+            let hwnd = w.hwnd;
+            if buttons & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT) != 0
+                && matches!(w.spec.kind, Kind::Select | Kind::List | Kind::Multi)
+                && !w.spec.choices.is_empty()
+            {
+                let select = w.spec.kind == Kind::Select;
+                let multi = w.spec.kind == Kind::Multi;
+                let current = SendMessageW(
+                    hwnd,
+                    if select {
+                        CB_GETCURSEL
+                    } else if multi {
+                        LB_GETCARETINDEX
+                    } else {
+                        LB_GETCURSEL
+                    },
+                    0,
+                    0,
+                ) as i32;
+                let direction = if buttons & XINPUT_GAMEPAD_DPAD_LEFT != 0 {
+                    -1
+                } else {
+                    1
+                };
+                let next = if current < 0 {
+                    0
+                } else {
+                    (current + direction).clamp(0, w.spec.choices.len() as i32 - 1)
+                };
+                if current != next {
+                    SendMessageW(
+                        hwnd,
+                        if select {
+                            CB_SETCURSEL
+                        } else if multi {
+                            LB_SETCARETINDEX
+                        } else {
+                            LB_SETCURSEL
+                        },
+                        next as usize,
+                        0,
+                    );
+                    if !multi {
+                        self.command(hwnd, if select { CBN_SELCHANGE } else { LBN_SELCHANGE });
+                    }
+                }
+            } else if buttons & XINPUT_GAMEPAD_A != 0 && w.spec.kind == Kind::Multi {
+                let caret = SendMessageW(hwnd, LB_GETCARETINDEX, 0, 0);
+                if caret >= 0 && (caret as usize) < w.spec.choices.len() {
+                    let selected = SendMessageW(hwnd, LB_GETSEL, caret as usize, 0) > 0;
+                    SendMessageW(hwnd, LB_SETSEL, usize::from(!selected), caret);
+                    self.command(hwnd, LBN_SELCHANGE);
+                }
+            } else if buttons & XINPUT_GAMEPAD_A != 0
+                && matches!(w.spec.kind, Kind::Button | Kind::Check)
+            {
+                // Post to the real control after the State borrow/guard ends;
+                // its ordinary WM_COMMAND path preserves readiness and serials.
+                PostMessageW(hwnd, BM_CLICK, 0, 0);
+            }
         }
     }
     fn pending_keyboard_activation(&mut self, button: HWND, focus: HWND) {
@@ -2281,6 +2518,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
     if !matches!(
         msg,
         WM_CLOSE
+            | WM_ACTIVATEAPP
             | WM_SIZE
             | WM_COMMAND
             | FRAME
@@ -2308,6 +2546,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
     let _guard = UpdateGuard::enter();
     let s = &mut *ptr;
     match msg {
+        WM_ACTIVATEAPP => {
+            s.gamepad.reset();
+            if s.gamepad_enabled && wp != 0 {
+                SetTimer(hwnd, GAMEPAD_TIMER, 33, None);
+            } else {
+                KillTimer(hwnd, GAMEPAD_TIMER);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         touch::MESSAGE => {
             touch::take(hwnd, wp).map_or(0, |packet| isize::from(s.touch_packet(&packet)))
         }
@@ -2365,6 +2612,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
             }
             .clamp(0, (s.content_height - info.nPage as i32).max(0));
             s.scroll_direct(position);
+            0
+        }
+        WM_TIMER if wp == GAMEPAD_TIMER => {
+            if s.gamepad_enabled && GetForegroundWindow() == hwnd && IsIconic(hwnd) == 0 {
+                let buttons = s.gamepad.sample(s.motion_now());
+                if buttons != 0 {
+                    s.gamepad_buttons(buttons);
+                }
+            } else {
+                s.gamepad.reset();
+            }
             0
         }
         WM_TIMER if wp == SCROLL_TIMER => {
@@ -2524,10 +2782,19 @@ fn move_windows(moves: &[NativeMove]) {
     }
 }
 
+#[cfg(test)]
 fn window(
     title: &str,
     outgoing: Sender<Value>,
     pending: Arc<Mutex<Pending>>,
+) -> Result<Box<State>> {
+    window_with_palette(title, outgoing, pending, false)
+}
+fn window_with_palette(
+    title: &str,
+    outgoing: Sender<Value>,
+    pending: Arc<Mutex<Pending>>,
+    graphite: bool,
 ) -> Result<Box<State>> {
     unsafe {
         // Thread-local DPI awareness does not mutate the host process's DPI policy.
@@ -2575,7 +2842,7 @@ fn window(
             }
             bail!("native window creation failed: {}", error)
         }
-        let palette = dark::Palette::new();
+        let palette = dark::Palette::new(graphite);
         let background = dark::Surface::attach(hwnd, None, palette.clone());
         let hosts = (|| -> Result<_> {
             let (viewport, viewport_surface) = create_host(hwnd, true, palette.clone())?;
@@ -2607,6 +2874,10 @@ fn window(
             palette,
             background,
             theme: Theme::System,
+            shift_enter: false,
+            touch_targets: false,
+            gamepad_enabled: false,
+            gamepad: gamepad::Gamepad::default(),
             layout_mode: None,
             max_width: None,
             fixed_rail: false,
@@ -2651,6 +2922,7 @@ fn destroy(mut s: Box<State>) {
         s.cancel_touch();
         SetWindowLongPtrW(s.hwnd, GWLP_USERDATA, 0);
         KillTimer(s.hwnd, SCROLL_TIMER);
+        KillTimer(s.hwnd, GAMEPAD_TIMER);
         s.widgets.clear();
         DestroyWindow(s.hwnd);
         if s.previous_dpi != 0 {
@@ -2670,7 +2942,7 @@ pub(super) fn run(
             return Ok(());
         }
         let pending = Arc::new(Mutex::new(Pending::default()));
-        let mut s = window(title, outgoing, pending.clone())?;
+        let mut s = window_with_palette(title, outgoing, pending.clone(), initial.graphite)?;
         if let Err(error) = s.apply(initial) {
             destroy(s);
             return Err(error);
@@ -2723,8 +2995,8 @@ pub(super) fn run(
                         s.composer.as_ref() == Some(id) && w.spec.kind == Kind::Multiline
                     });
                     let ime = focused.is_some_and(|(_, w)| composing(w));
-                    let shortcut = enter_sends(ctrl, shift, alt, repeat, designated, ime);
-                    let default = if shortcut || repeat && (ctrl || designated && !shift) && !ime {
+                    let shortcut = enter_shortcut(ctrl, shift, alt, designated, ime, s.shift_enter);
+                    let default = if shortcut {
                         s.default
                             .as_ref()
                             .and_then(|id| s.widgets.get(id))
@@ -2743,10 +3015,12 @@ pub(super) fn run(
                             .flatten()
                     });
                     if let Some(button) = button {
-                        if !repeat && IsWindowEnabled(button) != 0 {
-                            SendMessageW(button, BM_CLICK, 0, 0);
-                        } else if shortcut && designated {
-                            s.pending_keyboard_activation(button, focus);
+                        if !repeat {
+                            if IsWindowEnabled(button) != 0 {
+                                SendMessageW(button, BM_CLICK, 0, 0);
+                            } else if shortcut && designated {
+                                s.pending_keyboard_activation(button, focus);
+                            }
                         }
                         continue;
                     }
@@ -2775,6 +3049,167 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handheld_frame_opt_ins_can_toggle_without_recreating_native_edits() {
+        unsafe {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = window(
+                "Handheld opt-in contract",
+                tx,
+                Arc::new(Mutex::new(Pending::default())),
+            )
+            .unwrap();
+            let mut frame = json!({"theme":"dark","controls":[
+                {"id":"draft","kind":"input","label":"Draft","value":"retained"},
+                {"id":"choice","kind":"select","label":"Choice","choices":[{"value":"one","label":"One"}],"value":"one"}
+            ]});
+            s.apply(parse(frame.clone()).unwrap()).unwrap();
+            let hwnd = s.widgets["draft"].hwnd;
+            let original_height = s.widgets["draft"].rect.3;
+            for enabled in [true, false, true] {
+                frame["touch_targets"] = json!(enabled);
+                frame["gamepad"] = json!(enabled);
+                s.apply(parse(frame.clone()).unwrap()).unwrap();
+                assert_eq!(s.gamepad_enabled, enabled);
+                assert_eq!(s.widgets["draft"].hwnd, hwnd);
+                assert_eq!(text(hwnd), "retained");
+                assert_eq!(
+                    s.widgets["draft"].rect.3,
+                    if enabled {
+                        s.scale(44)
+                    } else {
+                        original_height
+                    }
+                );
+                let choice = s.widgets["choice"].hwnd;
+                assert_eq!(
+                    SendMessageW(choice, CB_GETITEMHEIGHT, 0, 0) >= s.scale(44) as isize,
+                    enabled
+                );
+                assert!(rx.try_recv().is_err());
+            }
+            destroy(s);
+        }
+    }
+    #[test]
+    fn handheld_touch_layout_keeps_targets_composer_and_native_draft_at_1080p() {
+        unsafe {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = window(
+                "Handheld layout contract",
+                tx,
+                Arc::new(Mutex::new(Pending::default())),
+            )
+            .unwrap();
+            s.apply(parse(json!({"theme":"dark","touch_targets":true,"layout":"conversation","composer":"draft","controls":[
+                {"id":"nav","kind":"button","side":true,"role":"nav","label":"Relay"},
+                {"id":"title","kind":"heading","area":"header","label":"Project"},
+                {"id":"body","kind":"detail","role":"incoming","value":"Native readable transcript. ".repeat(100)},
+                {"id":"draft","kind":"multiline","area":"composer","caption":false,"lines":2,"value":"Keep café 🙂 draft"},
+                {"id":"send","kind":"button","area":"composer","role":"primary","row":"actions","label":"Send"},
+                {"id":"attach","kind":"button","area":"composer","role":"quiet","row":"actions","width":32,"label":"Attach files"}
+            ]})).unwrap()).unwrap();
+            let draft = s.widgets["draft"].hwnd;
+            SendMessageW(draft, EM_SETSEL, 2, 6);
+            for dpi in [144, 192, 96] {
+                s.dpi = dpi;
+                s.refresh_theme(false, true);
+                MoveWindow(s.hwnd, 0, 0, 1920, 1080, 0);
+                s.layout();
+                assert!(s.composer_fixed, "composer at {dpi} DPI");
+                assert!(s.viewport_height >= s.scale(140));
+                if dpi != 96 {
+                    assert_eq!(s.background.rail_width.get(), s.scale(192));
+                }
+                let mut client: RECT = std::mem::zeroed();
+                GetClientRect(s.hwnd, &mut client);
+                for id in ["nav", "send", "attach"] {
+                    let w = &s.widgets[id];
+                    assert!(w.rect.2 >= s.scale(44) && w.rect.3 >= s.scale(44));
+                    assert!(w.rect.0 >= 0 && w.rect.0 + w.rect.2 <= client.right);
+                }
+                assert_eq!(s.widgets["draft"].hwnd, draft);
+                assert_eq!(text(draft), "Keep café 🙂 draft");
+                let (mut start, mut end) = (0u32, 0u32);
+                SendMessageW(
+                    draft,
+                    EM_GETSEL,
+                    &mut start as *mut _ as usize,
+                    &mut end as *mut _ as isize,
+                );
+                assert_eq!((start, end), (2, 6));
+                assert!(rx.try_recv().is_err());
+            }
+            destroy(s);
+        }
+    }
+    #[test]
+    fn handheld_gamepad_uses_enabled_focus_choices_and_one_native_activation() {
+        use windows_sys::Win32::UI::Input::XboxController::*;
+        unsafe {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = window(
+                "Handheld gamepad contract",
+                tx,
+                Arc::new(Mutex::new(Pending::default())),
+            )
+            .unwrap();
+            s.apply(parse(json!({"theme":"dark","touch_targets":true,"composer":"draft","controls":[
+                {"id":"disabled","kind":"button","label":"Unavailable","enabled":false},
+                {"id":"draft","kind":"multiline","label":"Message","value":"Retain draft"},
+                {"id":"choice","kind":"select","label":"Project","value":"one","choices":[{"value":"one","label":"One"},{"value":"two","label":"Two"}]},
+                {"id":"multi","kind":"multi","choices":[{"value":"a","label":"A"},{"value":"b","label":"B"}],"value":[]},
+                {"id":"send","kind":"button","label":"Send"}
+            ]})).unwrap()).unwrap();
+            let draft = s.widgets["draft"].hwnd;
+            SetFocus(draft);
+            s.gamepad_buttons(XINPUT_GAMEPAD_A);
+            assert!(rx.try_recv().is_err(), "A in the draft never submits");
+            s.gamepad_buttons(XINPUT_GAMEPAD_DPAD_DOWN);
+            assert_eq!(GetFocus(), s.widgets["choice"].hwnd);
+            assert!(SendMessageW(GetFocus(), CB_GETITEMHEIGHT, 0, 0) >= s.scale(44) as isize);
+            s.gamepad_buttons(XINPUT_GAMEPAD_DPAD_RIGHT);
+            let changed = rx.try_recv().unwrap();
+            assert_eq!(changed["id"], "choice");
+            assert_eq!(changed["value"], "two");
+            s.gamepad_buttons(XINPUT_GAMEPAD_DPAD_DOWN);
+            assert_eq!(GetFocus(), s.widgets["multi"].hwnd);
+            s.gamepad_buttons(XINPUT_GAMEPAD_DPAD_RIGHT);
+            assert!(rx.try_recv().is_err());
+            s.gamepad_buttons(XINPUT_GAMEPAD_A);
+            assert_eq!(rx.try_recv().unwrap()["value"], json!(["b"]));
+            s.gamepad_buttons(XINPUT_GAMEPAD_DPAD_DOWN);
+            assert_eq!(GetFocus(), s.widgets["send"].hwnd);
+            s.gamepad_buttons(XINPUT_GAMEPAD_A);
+            let mut msg: MSG = std::mem::zeroed();
+            assert_ne!(
+                PeekMessageW(
+                    &mut msg,
+                    s.widgets["send"].hwnd,
+                    BM_CLICK,
+                    BM_CLICK,
+                    PM_REMOVE
+                ),
+                0
+            );
+            DispatchMessageW(&msg);
+            let clicked = rx.try_recv().unwrap();
+            assert_eq!(clicked["id"], "send");
+            assert_eq!(clicked["type"], "click");
+            assert!(clicked["serial"].as_u64().unwrap() > changed["serial"].as_u64().unwrap());
+            s.gamepad_buttons(XINPUT_GAMEPAD_DPAD_DOWN);
+            assert_eq!(
+                GetFocus(),
+                draft,
+                "disabled controls are skipped and focus wraps"
+            );
+            s.gamepad_buttons(XINPUT_GAMEPAD_B);
+            assert_eq!(GetFocus(), draft);
+            assert_eq!(text(draft), "Retain draft");
+            assert!(rx.try_recv().is_err());
+            destroy(s);
+        }
+    }
     #[test]
     fn isolated_resize_repaints_moved_clients_without_scroll_shell_churn() {
         thread_local! {static PAINTS: std::cell::RefCell<HashMap<HWND,u32>>=std::cell::RefCell::new(HashMap::new());}
@@ -4191,15 +4626,17 @@ mod tests {
         }
     }
     #[test]
-    fn composer_enter_policy_preserves_modifiers_repeats_and_ime() {
-        assert!(enter_sends(false, false, false, false, true, false));
-        assert!(!enter_sends(false, true, false, false, true, false));
-        assert!(!enter_sends(false, false, false, false, false, false));
-        assert!(!enter_sends(false, false, false, false, true, true));
-        assert!(!enter_sends(true, false, false, false, true, true));
-        assert!(!enter_sends(false, false, true, false, true, false));
-        assert!(!enter_sends(false, false, false, true, true, false));
-        assert!(enter_sends(true, false, false, false, false, false));
+    fn composer_enter_shortcut_requires_shift_or_ctrl_and_respects_ime() {
+        assert!(enter_shortcut(false, false, false, true, false, false));
+        assert!(!enter_shortcut(false, true, false, true, false, false));
+        assert!(!enter_shortcut(false, false, false, true, false, true));
+        assert!(enter_shortcut(false, true, false, true, false, true));
+        assert!(!enter_shortcut(false, true, false, false, false, true));
+        assert!(!enter_shortcut(false, true, false, true, true, true));
+        assert!(!enter_shortcut(true, false, false, true, true, true));
+        assert!(!enter_shortcut(false, true, true, true, false, true));
+        assert!(enter_shortcut(true, false, false, true, false, true));
+        assert!(enter_shortcut(true, false, false, false, false, true));
     }
     #[test]
     fn hidden_conversation_footer_tail_history_wrap_and_compact_fallback() {

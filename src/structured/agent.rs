@@ -378,9 +378,12 @@ impl<'a> Parser<'a> {
             || !token.bytes().all(|b| b.is_ascii_digit())
             || (token.len() > 1 && token.starts_with('0'))
         {
-            return Err(error(
-                "FA1 counts require canonical nonnegative decimal integers",
-            ));
+            let offset = token.as_ptr() as usize - self.text.as_ptr() as usize;
+            let before = &self.text[..offset];
+            let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
+            return Err(error(format!(
+                "FA1 counts require canonical nonnegative decimal integers (line {line})"
+            )));
         }
         let count = token
             .parse::<usize>()

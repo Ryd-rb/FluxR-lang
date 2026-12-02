@@ -1,0 +1,155 @@
+fluxr 1
+
+fn str 1 x0 list uint uint do 0  1
+  ret host text uint 1 list uint x0
+
+fn directory_available 1 root uint bool ret host directory_available bool 1 uint root
+
+fn decode 1 x0 uint uint do 0  1
+  ret host parse uint 1 uint x0
+
+fn encode 1 x0 uint uint do 0  1
+  ret host stringify uint 1 uint x0
+
+fn integer 1 x0 int uint do 0  1
+  ret host int uint 1 int x0
+
+fn number 1 x0 uint int do 0  1
+  ret host number int 1 uint x0
+
+fn same 2 x0 uint x1 uint bool do 0  1
+  ret host same bool 2 uint x0 uint x1
+
+fn size 1 x0 uint int do 0  1
+  ret host size int 1 uint x0
+
+fn key 2 x0 uint x1 uint uint do 0  1
+  ret host get uint 2 uint x0 uint x1
+
+fn nth 2 x0 uint x1 int uint do 0  1
+  ret host at uint 2 uint x0 int x1
+
+fn put 3 x0 uint x1 uint x2 uint uint do 0  1
+  ret host put uint 3 uint x0 uint x1 uint x2
+
+fn append 2 x0 uint x1 uint uint do 0  1
+  ret host append uint 2 uint x0 uint x1
+
+fn shape 2 x0 uint x1 uint uint do 0  1
+  ret host template uint 2 uint x0 uint x1
+
+fn cat 2 x0 uint x1 uint uint do 0  1
+  ret host concat uint 2 uint x0 uint x1
+
+fn uid 0  uint do 0  1
+  ret host uuid uint 0
+
+fn hash 1 x0 uint uint do 0  1
+  ret host hash uint 1 uint x0
+
+fn require 2 x0 bool x1 uint uint do 0  1
+  ret host require uint 2 bool x0 uint x1
+
+fn asset 1 x0 uint uint do 0  1
+  ret host asset uint 1 uint x0
+
+fn query 2 x0 uint x1 uint uint do 0  1
+  ret host sql uint 2 uint x0 uint x1
+
+fn schema 1 x0 uint uint do 0  1
+  ret host schema uint 1 uint x0
+
+fn canonical 1 x0 uint uint do 0  1
+  ret host canonical uint 1 uint x0
+
+fn named 3 x0 uint x1 uint x2 uint uint do 0  1
+  ret host find_names uint 3 uint x0 uint x1 uint x2
+
+fn publish 2 x0 uint x1 uint uint do 0  1
+  ret host publish uint 2 uint x0 uint x1
+
+fn baseinfo 1 x0 uint uint do 0  1
+  ret host base64_info uint 1 uint x0
+
+fn lower 1 x0 uint uint do 0  1
+  ret host lower uint 1 uint x0
+
+fn contains 2 x0 uint x1 uint bool do 0  1
+  ret host contains bool 2 uint x0 uint x1
+
+fn slice 3 x0 uint x1 int x2 int uint do 0  1
+  ret host slice uint 3 uint x0 int x1 int x2
+
+fn pathjoin 2 x0 uint x1 uint uint do 0  1
+  ret host pathjoin uint 2 uint x0 uint x1
+
+fn check 2 x0 uint x1 uint uint do 0  1
+  ret host validate uint 2 uint x0 uint x1
+
+fn b64 1 x0 uint uint do 0  1
+  ret host base64 uint 1 uint x0
+
+fn arr 0  uint do 0  1
+  ret call decode 1 call str 1 utf8 "[]"
+
+fn obj 0  uint do 0  1
+  ret call decode 1 call str 1 utf8 "{}"
+
+fn resource 1 path uint uint do 0  1
+  ret call decode 1 call asset 1 path
+
+fn rawbytes 1 x0 uint list uint ret host bytes list uint 1 uint x0
+
+fn bundle 1 path uint uint ret host bundle uint 1 uint path
+
+fn frontmatter 1 body uint uint ret host frontmatter uint 1 uint body
+
+fn keys 1 value uint uint ret host keys uint 1 uint value
+
+fn matches 2 body uint vocab uint uint ret host matches uint 2 uint body uint vocab
+
+fn unpack_format 2 format uint encoded uint uint ret host decode_format uint 2 uint format uint encoded
+
+fn pack_format 2 format uint data uint uint ret host encode_format uint 2 uint format uint data
+
+fn ancestors 2 root uint targets uint uint ret host ancestors uint 2 uint root uint targets
+
+fn git_read 3 root uint op uint args uint uint ret host git_read uint 3 uint root uint op uint args
+
+fn stage 3 scope uint op uint args uint uint ret host stage uint 3 uint scope uint op uint args
+
+fn syntax 2 language uint source uint uint ret host syntax uint 2 uint language uint source
+
+fn regex_spans 2 body uint pattern uint uint ret host regex_spans uint 2 uint body uint pattern
+
+fn worktree_prepare 2 root uint request uint uint ret host worktree_prepare uint 2 uint root uint request
+
+fn worktree_inspect 1 root uint uint ret host worktree_inspect uint 1 uint root
+
+fn git_prepare 2 root uint request uint uint ret host git_prepare uint 2 uint root uint request
+
+fn git_inspect 1 root uint uint ret host git_inspect uint 1 uint root
+
+fn validate_git_remote 2 url uint branch uint uint ret host validate_git_remote uint 2 uint url uint branch
+
+fn git_sha1 1 id uint uint ret host git_sha1 uint 1 uint id
+
+fn scoped_path 3 root uint path uint absolute uint uint ret host source_path uint 3 uint root uint path uint absolute
+
+fn file_range 2 encoded uint spec uint uint ret host byte_range uint 2 uint encoded uint spec
+
+fn patch_transform 1 arg uint uint ret host patch_transform uint 1 uint arg
+
+fn effect_inspect 1 arg uint uint ret host effect_inspect uint 1 uint arg
+
+fn prepare_chat_patch 2 root uint files uint uint ret host prepare_patch uint 2 uint root uint files
+
+fn ui_emit 1 v uint uint ret host ui_emit uint 1 uint v
+
+fn ui_collect 0 uint ret host ui_collect uint 0
+
+fn ui_merge 2 a uint b uint uint ret host merge_records uint 2 uint a uint b
+
+fn ui_show 1 a uint uint ret host display_value uint 1 uint a
+
+fn edit_span 3 old uint body uint caret uint uint ret host edit_span uint 3 uint old uint body uint caret

@@ -13,18 +13,48 @@ thread_local! {pub(super) static EDIT_PASSES:Cell<[u64;3]>=const{Cell::new([0;3]
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
 }
-const CLIENT: u32 = rgb(24, 27, 32);
-const RAIL: u32 = rgb(17, 20, 24);
-const FIELD: u32 = rgb(34, 39, 46);
-const PANEL: u32 = rgb(29, 33, 39);
-const HOVER: u32 = rgb(43, 50, 59);
-const BORDER: u32 = rgb(54, 62, 72);
-const TEXT: u32 = rgb(237, 240, 239);
-const MUTED: u32 = rgb(151, 164, 178);
-const DISABLED: u32 = rgb(113, 130, 141);
-const ACCENT: u32 = rgb(62, 202, 177);
-const PRIMARY: u32 = rgb(21, 117, 105);
-const SELECTED: u32 = rgb(30, 55, 56);
+struct Colors {
+    client: u32,
+    rail: u32,
+    field: u32,
+    panel: u32,
+    hover: u32,
+    border: u32,
+    text: u32,
+    muted: u32,
+    disabled: u32,
+    accent: u32,
+    primary: u32,
+    selected: u32,
+}
+const CLASSIC: Colors = Colors {
+    client: rgb(24, 27, 32),
+    rail: rgb(17, 20, 24),
+    field: rgb(34, 39, 46),
+    panel: rgb(29, 33, 39),
+    hover: rgb(43, 50, 59),
+    border: rgb(54, 62, 72),
+    text: rgb(237, 240, 239),
+    muted: rgb(151, 164, 178),
+    disabled: rgb(113, 130, 141),
+    accent: rgb(62, 202, 177),
+    primary: rgb(21, 117, 105),
+    selected: rgb(30, 55, 56),
+};
+const GRAPHITE: Colors = Colors {
+    client: rgb(23, 24, 30),
+    rail: rgb(17, 18, 24),
+    field: rgb(33, 35, 45),
+    panel: rgb(28, 30, 39),
+    hover: rgb(43, 46, 61),
+    border: rgb(63, 67, 86),
+    text: rgb(239, 240, 247),
+    muted: rgb(166, 173, 194),
+    disabled: rgb(119, 126, 148),
+    accent: rgb(163, 171, 255),
+    primary: rgb(75, 79, 170),
+    selected: rgb(42, 46, 76),
+};
 fn key() -> *const u16 {
     static KEY: OnceLock<Vec<u16>> = OnceLock::new();
     KEY.get_or_init(|| wide("FluxR.NativeSurface.v1")).as_ptr()
@@ -46,6 +76,7 @@ pub(super) fn enabled(theme: Theme, high_contrast: bool) -> bool {
     theme == Theme::Dark && !high_contrast
 }
 pub(super) struct Palette {
+    colors: &'static Colors,
     client: HBRUSH,
     rail: HBRUSH,
     field: HBRUSH,
@@ -53,14 +84,16 @@ pub(super) struct Palette {
     panel: HBRUSH,
 }
 impl Palette {
-    pub(super) fn new() -> Rc<Self> {
+    pub(super) fn new(graphite: bool) -> Rc<Self> {
+        let colors = if graphite { &GRAPHITE } else { &CLASSIC };
         unsafe {
             Rc::new(Self {
-                client: CreateSolidBrush(CLIENT),
-                rail: CreateSolidBrush(RAIL),
-                field: CreateSolidBrush(FIELD),
-                selected: CreateSolidBrush(SELECTED),
-                panel: CreateSolidBrush(PANEL),
+                colors,
+                client: CreateSolidBrush(colors.client),
+                rail: CreateSolidBrush(colors.rail),
+                field: CreateSolidBrush(colors.field),
+                selected: CreateSolidBrush(colors.selected),
+                panel: CreateSolidBrush(colors.panel),
             })
         }
     }
@@ -358,7 +391,7 @@ impl Surface {
         SetTextColor(
             dc,
             if self.active.get() {
-                MUTED
+                self.palette.colors.muted
             } else {
                 GetSysColor(COLOR_GRAYTEXT)
             },
@@ -460,13 +493,13 @@ impl Surface {
     }
     fn background(&self) -> u32 {
         if self.composer.get() || self.role.get() == Role::Tab {
-            PANEL
+            self.palette.colors.panel
         } else if self.side.get() {
-            RAIL
+            self.palette.colors.rail
         } else if self.panel.get() {
-            PANEL
+            self.palette.colors.panel
         } else {
-            CLIENT
+            self.palette.colors.client
         }
     }
     fn brush(&self) -> HBRUSH {
@@ -492,17 +525,17 @@ impl Surface {
         SetTextColor(
             dc,
             if IsWindowEnabled(self.hwnd) == 0 {
-                DISABLED
+                self.palette.colors.disabled
             } else if matches!(self.role.get(), Role::Muted | Role::Caption) {
-                MUTED
+                self.palette.colors.muted
             } else {
-                TEXT
+                self.palette.colors.text
             },
         );
         SetBkColor(
             dc,
             if self.brush() == self.palette.field {
-                FIELD
+                self.palette.colors.field
             } else {
                 self.background()
             },
@@ -519,7 +552,7 @@ impl Surface {
         FillRect(dc, &r, self.palette.client);
         for (rects, radius) in [(&self.sections, 16), (&self.tabs, 12)] {
             for &(l, t, right, bottom) in rects.borrow().iter() {
-                let pen = CreatePen(PS_SOLID, 1, BORDER);
+                let pen = CreatePen(PS_SOLID, 1, self.palette.colors.border);
                 let old_pen = SelectObject(dc, pen);
                 let old_brush = SelectObject(dc, self.palette.panel);
                 RoundRect(
@@ -537,7 +570,7 @@ impl Surface {
             }
         }
         if let Some((left, top, right, bottom)) = self.panel_rect.get() {
-            let pen = CreatePen(PS_SOLID, 1, BORDER);
+            let pen = CreatePen(PS_SOLID, 1, self.palette.colors.border);
             let oldpen = SelectObject(dc, pen);
             let oldbrush = SelectObject(dc, self.palette.panel);
             let radius = self.scale(16);
@@ -567,16 +600,16 @@ impl Surface {
                 top: bottom - 1,
                 ..rect
             };
-            fill(dc, &separator, BORDER);
+            fill(dc, &separator, self.palette.colors.border);
         }
         if let Some((left, top, right, bottom)) = self.footer_card.get() {
             let pen = CreatePen(
                 PS_SOLID,
                 self.scale(1).max(1),
                 if self.composer_focus.get() {
-                    ACCENT
+                    self.palette.colors.accent
                 } else {
-                    BORDER
+                    self.palette.colors.border
                 },
             );
             let oldpen = SelectObject(dc, pen);
@@ -591,7 +624,7 @@ impl Surface {
             r.right = self.rail_width.get();
             FillRect(dc, &r, self.palette.rail);
             r.left = r.right - 1;
-            fill(dc, &r, BORDER);
+            fill(dc, &r, self.palette.colors.border);
         }
     }
     unsafe fn paint(&self, dc: HDC) {
@@ -633,7 +666,14 @@ impl Surface {
                 if selected {
                     FillRect(dc, &item, self.palette.selected);
                 }
-                SetTextColor(dc, if disabled { DISABLED } else { TEXT });
+                SetTextColor(
+                    dc,
+                    if disabled {
+                        self.palette.colors.disabled
+                    } else {
+                        self.palette.colors.text
+                    },
+                );
                 let len = SendMessageW(self.hwnd, LB_GETTEXTLEN, i as usize, 0).max(0) as usize;
                 let mut buf = vec![0u16; len + 1];
                 SendMessageW(self.hwnd, LB_GETTEXT, i as usize, buf.as_mut_ptr() as isize);
@@ -656,7 +696,14 @@ impl Surface {
             let mut label = r;
             label.left += self.scale(12);
             label.right -= self.scale(30);
-            SetTextColor(dc, if disabled { DISABLED } else { TEXT });
+            SetTextColor(
+                dc,
+                if disabled {
+                    self.palette.colors.disabled
+                } else {
+                    self.palette.colors.text
+                },
+            );
             draw_text(
                 dc,
                 &text(self.hwnd),
@@ -666,14 +713,30 @@ impl Surface {
             let x = r.right - self.scale(17);
             let y = (r.bottom + r.top) / 2;
             let d = self.scale(4);
-            let pen = CreatePen(PS_SOLID, 1, if disabled { DISABLED } else { MUTED });
+            let pen = CreatePen(
+                PS_SOLID,
+                1,
+                if disabled {
+                    self.palette.colors.disabled
+                } else {
+                    self.palette.colors.muted
+                },
+            );
             let saved = SelectObject(dc, pen);
             MoveToEx(dc, x - d, y - d / 2, std::ptr::null_mut());
             LineTo(dc, x, y + d / 2);
             LineTo(dc, x + d, y - d / 2);
             SelectObject(dc, saved);
             DeleteObject(pen);
-            border(dc, &r, if focus { ACCENT } else { BORDER });
+            border(
+                dc,
+                &r,
+                if focus {
+                    self.palette.colors.accent
+                } else {
+                    self.palette.colors.border
+                },
+            );
         } else if self.kind == Some(Kind::Check) {
             fill(dc, &r, self.background());
             let side = self.scale(18);
@@ -685,10 +748,26 @@ impl Surface {
                 bottom: cy + side,
             };
             let checked = SendMessageW(self.hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
-            fill(dc, &boxr, if checked { PRIMARY } else { FIELD });
-            border(dc, &boxr, if focus { ACCENT } else { BORDER });
+            fill(
+                dc,
+                &boxr,
+                if checked {
+                    self.palette.colors.primary
+                } else {
+                    self.palette.colors.field
+                },
+            );
+            border(
+                dc,
+                &boxr,
+                if focus {
+                    self.palette.colors.accent
+                } else {
+                    self.palette.colors.border
+                },
+            );
             if checked {
-                let pen = CreatePen(PS_SOLID, self.scale(2).max(1), TEXT);
+                let pen = CreatePen(PS_SOLID, self.scale(2).max(1), self.palette.colors.text);
                 let saved = SelectObject(dc, pen);
                 MoveToEx(
                     dc,
@@ -702,7 +781,14 @@ impl Surface {
                 DeleteObject(pen);
             }
             content.left += side + self.scale(12);
-            SetTextColor(dc, if disabled { DISABLED } else { TEXT });
+            SetTextColor(
+                dc,
+                if disabled {
+                    self.palette.colors.disabled
+                } else {
+                    self.palette.colors.text
+                },
+            );
             draw_text(
                 dc,
                 &text(self.hwnd).replace("&&", "&"),
@@ -719,38 +805,38 @@ impl Surface {
                 role == Role::Selected && self.icon.get() == Some(Icon::Folder);
             let pressed = SendMessageW(self.hwnd, BM_GETSTATE, 0, 0) & BST_PUSHED as isize != 0;
             let bg = if disabled {
-                FIELD
+                self.palette.colors.field
             } else if pressed {
-                SELECTED
+                self.palette.colors.selected
             } else if role == Role::Primary {
-                PRIMARY
+                self.palette.colors.primary
             } else if tab && self.selected.get() {
-                FIELD
+                self.palette.colors.field
             } else if selected_container {
                 if self.hover.get() {
-                    HOVER
+                    self.palette.colors.hover
                 } else {
                     self.background()
                 }
             } else if role == Role::Selected {
-                SELECTED
+                self.palette.colors.selected
             } else if self.hover.get() {
-                HOVER
+                self.palette.colors.hover
             } else if matches!(role, Role::Quiet | Role::Nav | Role::Tab) {
                 self.background()
             } else {
-                FIELD
+                self.palette.colors.field
             };
             fill(dc, &r, self.background());
             let pen = CreatePen(
                 PS_SOLID,
                 1,
                 if focus {
-                    ACCENT
+                    self.palette.colors.accent
                 } else if matches!(role, Role::Quiet | Role::Nav | Role::Selected | Role::Tab) {
                     bg
                 } else {
-                    BORDER
+                    self.palette.colors.border
                 },
             );
             let brush = CreateSolidBrush(bg);
@@ -769,7 +855,7 @@ impl Surface {
                     right: r.left + self.scale(3),
                     bottom: r.bottom - self.scale(10),
                 };
-                fill(dc, &indicator, ACCENT);
+                fill(dc, &indicator, self.palette.colors.accent);
             }
             if tab && self.selected.get() {
                 let indicator = RECT {
@@ -778,16 +864,16 @@ impl Surface {
                     top: r.bottom - self.scale(3),
                     bottom: r.bottom - self.scale(1),
                 };
-                fill(dc, &indicator, ACCENT);
+                fill(dc, &indicator, self.palette.colors.accent);
             }
             SetTextColor(
                 dc,
                 if disabled {
-                    DISABLED
+                    self.palette.colors.disabled
                 } else if role == Role::Selected {
-                    ACCENT
+                    self.palette.colors.accent
                 } else {
-                    TEXT
+                    self.palette.colors.text
                 },
             );
             content.left += self.scale(14);
@@ -796,7 +882,7 @@ impl Surface {
                 let x = content.left + self.scale(3);
                 let y = (r.top + r.bottom) / 2;
                 let d = self.scale(3);
-                let pen = CreatePen(PS_SOLID, self.scale(2).max(1), MUTED);
+                let pen = CreatePen(PS_SOLID, self.scale(2).max(1), self.palette.colors.muted);
                 let saved = SelectObject(dc, pen);
                 if expanded {
                     MoveToEx(dc, x - d, y - d / 2, std::ptr::null_mut());
@@ -819,11 +905,11 @@ impl Surface {
                     (r.top + r.bottom - self.scale(16)) / 2,
                     self.scale(16),
                     if disabled {
-                        DISABLED
+                        self.palette.colors.disabled
                     } else if role == Role::Selected {
-                        ACCENT
+                        self.palette.colors.accent
                     } else {
-                        TEXT
+                        self.palette.colors.text
                     },
                 );
                 content.left += self.scale(24);
@@ -855,7 +941,7 @@ impl Surface {
                 right: side,
                 bottom: (r.bottom + side) / 2,
             };
-            fill(dc, &tile, PRIMARY);
+            fill(dc, &tile, self.palette.colors.primary);
             let label = text(self.hwnd);
             let letter = label
                 .chars()
@@ -863,7 +949,7 @@ impl Surface {
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_else(|| "·".into());
             let mut letterr = tile;
-            SetTextColor(dc, TEXT);
+            SetTextColor(dc, self.palette.colors.text);
             draw_text(
                 dc,
                 &letter,
@@ -1311,7 +1397,15 @@ unsafe extern "system" fn subclass(
                     }
                 }
                 if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_BORDER != 0 {
-                    border(dc, &r, if GetFocus() == hwnd { ACCENT } else { BORDER });
+                    border(
+                        dc,
+                        &r,
+                        if GetFocus() == hwnd {
+                            s.palette.colors.accent
+                        } else {
+                            s.palette.colors.border
+                        },
+                    );
                 }
                 ReleaseDC(hwnd, dc);
             }
@@ -1333,13 +1427,17 @@ unsafe fn edit_outline_rect(s: &Surface, dc: HDC) {
         border(
             dc,
             &rect,
-            if GetFocus() == s.hwnd { ACCENT } else { BORDER },
+            if GetFocus() == s.hwnd {
+                s.palette.colors.accent
+            } else {
+                s.palette.colors.border
+            },
         );
     } else {
         FrameRect(dc, &rect, GetSysColorBrush(COLOR_WINDOWFRAME));
     }
 }
-pub(super) fn title_bar(hwnd: HWND, active: bool) {
+pub(super) fn title_bar(hwnd: HWND, active: bool, palette: &Palette) {
     unsafe {
         let enabled = i32::from(active);
         let _ = DwmSetWindowAttribute(
@@ -1348,7 +1446,11 @@ pub(super) fn title_bar(hwnd: HWND, active: bool) {
             &enabled as *const _ as *const _,
             std::mem::size_of::<i32>() as u32,
         );
-        let caption = if active { RAIL } else { u32::MAX };
+        let caption = if active {
+            palette.colors.rail
+        } else {
+            u32::MAX
+        };
         let _ = DwmSetWindowAttribute(
             hwnd,
             35,

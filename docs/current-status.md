@@ -12,6 +12,8 @@ The Rust embedding API can link checked free functions across source documents w
 
 ## Source and contract map
 
+The optional application host embeds the VM, checked `std/app` bindings, persistent SQLite state, transactional file and Git services, bounded document formats, loopback and provider transports, and native desktop dispatch. It loads a checked application bundle directly. The same executable runs isolated FluxR integration suites. [Application host](application-host.md)
+
 The optional standalone `fluxr-win32` crate supplies a keyed JSON-driven native
 Windows control host, with system controls, DPI/resize layout, docking, native
 selection/IME editing, keyboard focus, scrolling, local file-drop events and
@@ -100,7 +102,7 @@ The table identifies available implementation areas and the documents that defin
 | Development resource supervision | [resource-safety-v1.md](resource-safety-v1.md) | Measured admission, watchdogs and task-owned cleanup are trusted local supervision, not hard kernel quotas, hostile-code isolation or a durable cross-file transaction. |
 | Deterministic clean source packaging | [release-pack.md](release-pack.md); `tools/release_pack.py`, `tests/test_release_pack.py` | Pack 25 validates safe unique paths, canonical modes, source digests, exact extraction and repeated same-runtime ZIP bytes. It preserves pins/licenses/functional fixtures and excludes generated outputs, recovery material and dispatch prompts. Archive consistency does not authenticate producers or complete I22/runtime/platform acceptance. |
 | Current-language syntax highlighting | [highlighting.md](highlighting.md); `syntaxes/fluxr.tmLanguage.json`, `tests/highlighting.cjs` | Lexical current/legacy scope fixtures use real TextMate/Oniguruma. Coloring does not validate source, recover exact native UTF-8 byte spans or implement the proposed language-server/authoring protocol. This editor-support slice leaves compiler, runtime and testing APIs unchanged. |
-| Executable Rust-to-FluxR cookbook and test runner | [cookbook.md](cookbook.md), [testing.md](testing.md); `examples/cookbook/`, `src/testing.rs` | Finite paired examples, bounded checked tests, seeded scalar/flat-list properties and explicit native Cargo test forwarding. This does not establish full Rust framework parity, all-language safety or universal performance/token targets. |
+| Executable Rust-to-FluxR cookbook and test runner | [cookbook.md](cookbook.md), [testing.md](testing.md); `examples/cookbook/`, `src/testing.rs` | Finite paired examples, bounded checked tests, source/directory discovery of zero-argument Boolean `test_` exports, seeded scalar/flat-list properties and explicit native Cargo test forwarding. Cases isolate checked workspaces, not OS processes. This does not establish full Rust framework parity, all-language safety or universal performance/token targets. |
 
 ## Open acceptance boundaries
 

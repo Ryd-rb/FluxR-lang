@@ -1,0 +1,5 @@
+fluxr 1
+pub init 1 arg uint uint ret call schema 1 call str 1 utf8 "CREATE TABLE IF NOT EXISTS counter(value INTEGER)"
+pub increment 1 arg uint uint do 1 discard uint 2
+  set discard call query 2 call str 1 utf8 "INSERT INTO counter VALUES(1)" call arr 0
+  ret call key 2 call nth 2 call query 2 call str 1 utf8 "SELECT count(*) AS total FROM counter" call arr 0 0 call str 1 utf8 "total"

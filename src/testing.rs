@@ -137,7 +137,7 @@ fn max_generated_cells(generator: &Generator) -> usize {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Portable,
@@ -145,7 +145,7 @@ pub enum Mode {
     Prepared,
     Compare,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Output {
     #[default]
@@ -153,7 +153,8 @@ pub enum Output {
     Json,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Options {
     pub filter: Option<String>,
     pub exact: bool,
@@ -386,6 +387,10 @@ fn validate_values(values: &[Value]) -> Result<(), HarnessError> {
 /// Read a strict catalog and retain the exact checked source bytes for the run.
 /// All paths and cases are validated, including cases later ignored/filtered.
 pub fn load(path: &Path) -> Result<Suite, HarnessError> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| error(e.to_string()))?;
+    if metadata.is_dir() || path.extension().is_some_and(|ext| ext == "fluxr") {
+        return discover(path);
+    }
     let bytes = read_file(path, MAX_CATALOG)?;
     let identity = CatalogIdentity {
         sha256: format!("{:x}", Sha256::digest(&bytes)),
@@ -517,12 +522,144 @@ pub fn load(path: &Path) -> Result<Suite, HarnessError> {
     })
 }
 
+/// Discover public `test_` exports in a checked source file or directory tree.
+/// Each test must take no arguments/inputs and return bool; true passes.
+/// Discovery snapshots source bytes and rejects native spans and symlinks.
+pub fn discover(path: &Path) -> Result<Suite, HarnessError> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| error(e.to_string()))?
+            .join(path)
+    };
+    let path = absolute.as_path();
+    let metadata = fs::symlink_metadata(path).map_err(|e| error(e.to_string()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(error("test discovery cannot traverse symlinks"));
+    }
+    let (root, mut pending) = if metadata.is_dir() {
+        (path.to_owned(), vec![(path.to_owned(), 0usize)])
+    } else if metadata.is_file() && path.extension().is_some_and(|ext| ext == "fluxr") {
+        (
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_owned(),
+            vec![(path.to_owned(), 0usize)],
+        )
+    } else {
+        return Err(error("test discovery requires a .fluxr file or directory"));
+    };
+    let mut files = BTreeMap::new();
+    let mut visited = 0usize;
+    let mut total = 0usize;
+    while let Some((entry, depth)) = pending.pop() {
+        visited += 1;
+        if visited > 16_384 || depth > 32 {
+            return Err(error("test discovery exceeds 16,384 entries or depth 32"));
+        }
+        let metadata = fs::symlink_metadata(&entry).map_err(|e| error(e.to_string()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(error("test discovery cannot traverse symlinks"));
+        }
+        if metadata.is_dir() {
+            for child in fs::read_dir(&entry).map_err(|e| error(e.to_string()))? {
+                let child = child.map_err(|e| error(e.to_string()))?;
+                // Bound the pending queue as well as the entries already read.
+                if visited + pending.len() >= 16_384 {
+                    return Err(error("test discovery exceeds 16,384 entries"));
+                }
+                pending.push((child.path(), depth + 1));
+            }
+        } else if metadata.is_file() && entry.extension().is_some_and(|ext| ext == "fluxr") {
+            let relative = entry
+                .strip_prefix(&root)
+                .map_err(|e| error(e.to_string()))?;
+            let name = relative
+                .to_str()
+                .ok_or_else(|| error("test paths must be UTF-8"))?
+                .replace('\\', "/");
+            // Reuse the catalog path contract, including ancestor link checks.
+            let file = source_path(&root, &name)?;
+            let bytes = read_file(&file, MAX_SOURCE)?;
+            total = total
+                .checked_add(bytes.len())
+                .ok_or_else(|| error("source byte overflow"))?;
+            if total > MAX_SOURCE_TOTAL {
+                return Err(error("combined source exceeds 32 MiB"));
+            }
+            let source = String::from_utf8(bytes).map_err(|e| error(e.to_string()))?;
+            files.insert(name, source);
+        }
+    }
+    let mut tests = Vec::new();
+    for (name, source) in &files {
+        let module = match compile(source) {
+            Compiled::Module(module) => module,
+            Compiled::Rejected(message) | Compiled::Unsupported(message) => {
+                return Err(error(format!("{name}: {message}")));
+            }
+        };
+        for (export, (params, result)) in module.export_signatures() {
+            if !export.starts_with("test_") {
+                continue;
+            }
+            if !params.is_empty() || *result != Type::Bool || !module.input_bindings().is_empty() {
+                return Err(error(format!(
+                    "{name}::{export}: discovered tests require no arguments/inputs and a bool result"
+                )));
+            }
+            let test_name = format!("{name}::{export}");
+            if tests.len() >= MAX_TESTS || !text_valid(&test_name, 256) {
+                return Err(error(
+                    "too many discovered tests or test name exceeds 256 bytes",
+                ));
+            }
+            tests.push(TestCase {
+                name: test_name,
+                source: name.clone(),
+                export: export.clone(),
+                arguments: vec![],
+                inputs: vec![],
+                expect: Expectation::Value {
+                    value: Value::Bool(true),
+                },
+                limits: Limits::default(),
+                ignore: None,
+                property: None,
+            });
+        }
+    }
+    let catalog = Catalog {
+        format: "fluxr-tests-v1".into(),
+        tests,
+    };
+    let bytes = serde_json::to_vec(&catalog).map_err(|e| error(e.to_string()))?;
+    Ok(Suite {
+        catalog,
+        identity: CatalogIdentity {
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            bytes: bytes.len(),
+        },
+        sources: files,
+    })
+}
+
 enum Compiled {
     Module(Module),
     Rejected(String),
     Unsupported(String),
 }
 fn compile(source: &str) -> Compiled {
+    // Keep source identities byte-exact while accepting the Windows header spelling.
+    let normalized;
+    let source = if let Some(body) = source.strip_prefix("fluxr 1\r\n") {
+        normalized = format!("fluxr 1\n{body}");
+        normalized.as_str()
+    } else {
+        source
+    };
     let document = match Document::parse(source) {
         Ok(d) => d,
         Err(e) => return Compiled::Rejected(e.to_string()),
@@ -1162,7 +1299,7 @@ fn shrink(
     (shrinker.current, shrinker.evaluations)
 }
 
-pub const USAGE: &str = "usage: fluxr-cli test-suite CATALOG [FILTER] [--exact] [--skip FILTER] [--list]\n       [--ignored | --include-ignored] [--fail-fast] [--allow-empty]\n       [--repeat 1..100] [--test-threads 1..8] [--format text|json]\n       [--mode portable|prepared|compare]\nCatalog: fluxr-tests-v1; source paths are relative to the catalog.\nProperties retain their seed and failure inputs; shrink attempts are bounded.";
+pub const USAGE: &str = "usage: fluxr-cli test-suite CATALOG_OR_SOURCE_OR_DIRECTORY [FILTER] [--exact] [--skip FILTER] [--list]\n       [--ignored | --include-ignored] [--fail-fast] [--allow-empty]\n       [--repeat 1..100] [--test-threads 1..8] [--format text|json]\n       [--mode portable|prepared|compare]\nCatalog: fluxr-tests-v1; source paths are relative to the catalog.\nSources: discover public test_ exports with no arguments/inputs and bool result.\nProperties retain their seed and failure inputs; shrink attempts are bounded.";
 
 /// CLI entry; returns false only for an executed suite containing failures.
 pub fn run_cli(args: &[String]) -> Result<bool, HarnessError> {

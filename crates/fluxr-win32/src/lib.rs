@@ -3,6 +3,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::mpsc::{Receiver, Sender};
+mod graph3d;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 struct Choice {
@@ -22,6 +23,7 @@ enum Kind {
     Detail,
     Multi,
     List,
+    Graph3d,
 }
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -139,6 +141,17 @@ struct Selection {
 }
 #[derive(Debug, Deserialize)]
 struct Frame {
+    /// Select graphite colors for a newly created window.
+    #[serde(default)]
+    graphite: bool,
+    #[serde(default)]
+    shift_enter: bool,
+    /// Opt in to larger native controls and compact handheld spacing.
+    #[serde(default)]
+    touch_targets: bool,
+    /// Opt in to foreground-only XInput navigation.
+    #[serde(default)]
+    gamepad: bool,
     #[serde(default)]
     theme: Theme,
     #[serde(default)]
@@ -204,6 +217,7 @@ fn parse(value: Value) -> Result<Frame> {
             bail!("control width must be between 32 and 1600")
         }
         let valid = match c.kind {
+            Kind::Graph3d => graph3d::Graph::parse(&c.value).is_ok(),
             Kind::Check => c.value.is_null() || c.value.is_boolean(),
             Kind::Multi => {
                 c.value.is_null()
@@ -258,6 +272,13 @@ mod tests {
     use serde_json::json;
     #[test]
     fn validates_typed_keyed_contract() {
+        assert!(validate_frame(&json!({"controls":[{"id":"graph","kind":"graph3d","label":"Knowledge graph","value":{"nodes":[],"edges":[],"selected":null}}]})).is_ok());
+        assert!(
+            validate_frame(
+                &json!({"controls":[{"id":"graph","kind":"graph3d","value":"not a graph"}]})
+            )
+            .is_err()
+        );
         assert!(validate_frame(&json!({"layout":"conversation","controls":[{"id":"header","kind":"heading","area":"header","role":"title","label":"Project"},{"id":"draft","kind":"multiline","caption":false,"placeholder":"Message…"}]})).is_ok());
         assert!(
             validate_frame(&json!({"controls":[{"id":"header","kind":"button","area":"header"}]}))

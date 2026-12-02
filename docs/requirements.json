@@ -10510,6 +10510,8 @@
         "tests/cookbook.rs",
         "src/testing.rs",
         "tests/testing.rs",
+        "crates/fluxr-app-host/src/testing.rs",
+        "crates/fluxr-app-host/tests/checked/framework.fluxr",
         "docs/testing.md",
         "docs/cookbook.md",
         "tools/unified_tests/run_native_tests.py"
@@ -10580,7 +10582,7 @@
         },
         {
           "id": "I19-AC09",
-          "criterion": "The checked test-suite command preserves the released test SOURCE REPLAY interface and validates a bounded versioned catalog, rejects duplicate or unknown fields and unsafe/symlink source paths, isolates case workspaces, distinguishes compile rejection from runtime error and harness failure, and returns nonzero for failures or unintended empty selections. Listed, ignored, filtered and fail-fast-unexecuted cases never count as passes.",
+          "criterion": "The checked test-suite command preserves the released test SOURCE REPLAY interface and validates a bounded versioned catalog, rejects duplicate or unknown fields and unsafe/symlink source paths, isolates case workspaces, distinguishes compile rejection from runtime error and harness failure, and returns nonzero for failures or unintended empty selections. Source/directory discovery admits only checked sources and public test_ exports with zero arguments/inputs and bool results, retains deterministic source identities and case order, enforces traversal/source/case caps, and reports false results and traps as individual failures. Listed, ignored, filtered and fail-fast-unexecuted cases never count as passes.",
           "evidence": "E01"
         },
         {

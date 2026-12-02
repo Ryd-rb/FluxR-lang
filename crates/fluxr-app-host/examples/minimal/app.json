@@ -1,0 +1,1 @@
+{"name":"Counter","libraries":["std/app"],"modules":["counter.fluxr"],"public":["increment"]}

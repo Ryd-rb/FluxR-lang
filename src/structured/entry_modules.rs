@@ -13,6 +13,15 @@ impl SourceDocument {
     pub fn compile_entry_modules<'a>(
         documents: impl IntoIterator<Item = &'a str>,
     ) -> Result<BTreeMap<String, Module>, Error> {
+        Self::compile_selected_entry_modules(documents, |_| true)
+    }
+
+    /// Link only selected public roots. Declarations and cross-document calls
+    /// retain the same checking and per-module execution limits as full bundles.
+    pub fn compile_selected_entry_modules<'a>(
+        documents: impl IntoIterator<Item = &'a str>,
+        select: impl Fn(&str) -> bool,
+    ) -> Result<BTreeMap<String, Module>, Error> {
         let mut combined = Source {
             version: 1,
             inputs: vec![],
@@ -48,7 +57,7 @@ impl SourceDocument {
                 if graph.insert(f.name.clone(), calls).is_some() {
                     return Err(error(format!("duplicate function {}", f.name)));
                 }
-                if f.export {
+                if f.export && select(&f.name) {
                     exports.push(f.name.clone());
                     if exports.len() > 256 {
                         return Err(error("entry bundle export limit"));

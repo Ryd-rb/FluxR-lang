@@ -1,0 +1,64 @@
+fluxr 1
+
+fn write_case 2 path uint body uint uint ret host test_write uint 2 uint path uint body
+fn load_cases 1 path uint uint ret host test_suite_load uint 1 uint path
+fn run_cases 1 options uint uint ret host test_suite_run uint 1 uint options
+
+pub test_state_survives_restart 0 bool do 2 first uint discard uint 3
+  set first host test_invoke uint 2 uint call str 1 utf8 "increment" uint 0u
+  set discard host test_restart uint 0
+  ret and call same 2 first call integer 1 1 call same 2 host test_invoke uint 2 uint call str 1 utf8 "increment" uint 0u call integer 1 2
+
+pub test_discovery_orders_and_snapshots_sources 0 bool do 4 report uint testsval uint discard uint path uint 9
+  set path call str 1 utf8 "a/nested.fluxr"
+  set discard host test_mkdir uint 1 uint call str 1 utf8 "a"
+  set discard call write_case 2 path call str 1 @text r#"fluxr 1
+pub test_b 0 bool ret true
+pub test_a 0 bool ret true
+"#
+  set discard call write_case 2 call str 1 utf8 "z.fluxr" call str 1 @text r#"fluxr 1
+pub helper 0 int ret 7
+pub test_z 0 bool ret true
+"#
+  set discard call load_cases 1 call str 1 utf8 ""
+  set discard call write_case 2 path call str 1 utf8 "invalid"
+  set report call run_cases 1 call decode 1 call str 1 @text r#"{"mode":"compare","repeat":2,"test_threads":2}"#
+  set testsval call key 2 report call str 1 utf8 "tests"
+  ret and eq call size 1 testsval 3 and call same 2 call key 2 call nth 2 testsval 0 call str 1 utf8 "name" call str 1 utf8 "a/nested.fluxr::test_a" and call same 2 call key 2 call nth 2 testsval 1 call str 1 utf8 "name" call str 1 utf8 "a/nested.fluxr::test_b" and call same 2 call key 2 call nth 2 testsval 2 call str 1 utf8 "name" call str 1 utf8 "z.fluxr::test_z" call same 2 call key 2 report call str 1 utf8 "passed" call integer 1 3
+
+pub test_discovery_reports_false_traps_skips_and_filters 0 bool do 4 report uint path uint discard uint err uint 13
+  set path call str 1 utf8 "cases.fluxr"
+  set discard call write_case 2 path call str 1 @text r#"fluxr 1
+pub test_a 0 bool ret false
+pub test_b 0 bool ret eq div 1 0 0
+pub test_c 0 bool ret true
+"#
+  set err call load_cases 1 path
+  set discard call require 2 call same 2 err 0u call str 1 utf8 "admit"
+  set report call run_cases 1 call obj 0
+  set discard call require 2 and eq call number 1 call key 2 report call str 1 utf8 "passed" 1 eq call number 1 call key 2 report call str 1 utf8 "failed" 2 call str 1 utf8 "failures"
+  set report call run_cases 1 call decode 1 call str 1 @text r#"{"fail_fast":true}"#
+  set discard call require 2 eq call number 1 call key 2 report call str 1 utf8 "not_run" 2 call str 1 utf8 "unexecuted"
+  set report call run_cases 1 call decode 1 call str 1 @text r#"{"list":true}"#
+  set discard call require 2 and eq call number 1 call key 2 report call str 1 utf8 "passed" 0 eq call number 1 call key 2 report call str 1 utf8 "selected" 3 call str 1 utf8 "listing"
+  set report call run_cases 1 call decode 1 call str 1 @text r#"{"filter":"cases.fluxr::test_c","exact":true}"#
+  set discard call require 2 eq call number 1 call key 2 report call str 1 utf8 "passed" 1 call str 1 utf8 "selection"
+  ret call same 2 call key 2 report call str 1 utf8 "success" call decode 1 call str 1 utf8 "true"
+
+fn invalid_case 1 source uint bool do 2 path uint discard uint 3
+  set path call str 1 utf8 "case.fluxr"
+  set discard call write_case 2 path source
+  ret not call same 2 call load_cases 1 path 0u
+
+pub test_discovery_rejects_bad_signatures_and_native_declarations 0 bool ret and call invalid_case 1 call str 1 utf8 "fluxr 1\npub test_x 0 int ret 1\n" and call invalid_case 1 call str 1 utf8 "fluxr 1\npub test_x 1 x int bool ret true\n" and call invalid_case 1 call str 1 utf8 "fluxr 1\ninputs 1 x int\npub test_x 0 bool ret true\n" call invalid_case 1 call str 1 utf8 "fluxr 1\nrust 12\nfn main() {}\n"
+
+pub test_empty_and_windows_source 0 bool do 3 path uint discard uint report uint 9
+  set path call str 1 utf8 "cases.fluxr"
+  set discard call write_case 2 path call str 1 utf8 "fluxr 1\npub helper 0 bool ret true\n"
+  set discard call load_cases 1 path
+  set report call run_cases 1 call obj 0
+  set discard call require 2 not call same 2 call key 2 report call str 1 utf8 "error" 0u call str 1 utf8 "empty"
+  set report call run_cases 1 call decode 1 call str 1 @text r#"{"allow_empty":true}"#
+  set discard call require 2 call same 2 call key 2 report call str 1 utf8 "success" call decode 1 call str 1 utf8 "true" call str 1 utf8 "empty"
+  set discard call write_case 2 path call str 1 utf8 "fluxr 1\r\npub test_x 0 bool ret true\r\n"
+  ret call same 2 call load_cases 1 path 0u

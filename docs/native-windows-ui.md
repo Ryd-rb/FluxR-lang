@@ -410,3 +410,7 @@ roots do not retain native child update regions. It checks actual dirty regions,
 WM_PAINT delivery, native erase policy, retained draft state and an undirtied
 fixed shell during scroll. It closes its windows/thread/desktop and neither
 drives user UI nor reads images.
+
+## Optional frame settings
+
+A window's initial frame may set `graphite: true` to select the graphite and indigo palette. Existing dark windows use the classic palette. Each frame can set `touch_targets` for larger controls and compact handheld spacing, `gamepad` for foreground XInput navigation, and `shift_enter` to bind the designated composer action to Shift+Enter. Ctrl+Enter also activates that action. A `graph3d` control takes node and edge arrays plus a selected node ID and emits changes through the normal control event channel.

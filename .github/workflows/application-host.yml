@@ -1,0 +1,47 @@
+name: FluxR Windows application host
+on:
+  push:
+    tags: ['app-host-v*']
+  pull_request:
+    paths:
+      - 'crates/fluxr-app-host/**'
+      - 'crates/fluxr-win32/**'
+      - '.github/workflows/application-host.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - shell: pwsh
+        run: '"CARGO_TARGET_DIR=$env:RUNNER_TEMP/fluxr-app-host" >> $env:GITHUB_ENV'
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --manifest-path crates/fluxr-app-host/Cargo.toml -- --check
+      - run: cargo clippy --locked --manifest-path crates/fluxr-app-host/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path crates/fluxr-app-host/Cargo.toml
+      - run: cargo test --locked --manifest-path crates/fluxr-win32/Cargo.toml
+      - run: cargo build --locked --release --manifest-path crates/fluxr-app-host/Cargo.toml
+      - name: Run checked standard-library tests
+        shell: pwsh
+        run: '& "$env:CARGO_TARGET_DIR/release/fluxr-app-host.exe" test crates/fluxr-app-host/examples/minimal crates/fluxr-app-host/tests/checked'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fluxr-app-host-windows-x64
+          path: ${{ runner.temp }}/fluxr-app-host/release/fluxr-app-host.exe
+  publish:
+    needs: qualify
+    if: github.ref_type == 'tag' && github.repository == 'Ryd-rb/FluxR-lang'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: fluxr-app-host-windows-x64
+      - name: Publish the qualified executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release create "$RELEASE_TAG" fluxr-app-host.exe --verify-tag --repo "$GITHUB_REPOSITORY" --title "FluxR Windows application host $RELEASE_TAG" --notes "Windows x64 application host and checked integration test runner."

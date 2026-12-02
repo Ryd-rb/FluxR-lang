@@ -170,6 +170,10 @@ The [cookbook](docs/cookbook.md) covers checked algorithms, collections, nominal
 values, floating-point bits, inputs and explicit failure cases. Every pair uses
 the same Rust reference file in its correctness checks and measurement harness.
 Run checked-source tests with `fluxr-cli test-suite examples/cookbook/tests.json`.
+Pass a checked `.fluxr` file or test directory to the same command to discover
+zero-argument Boolean `test_` exports without a catalog.
+
+See the [application host](docs/application-host.md) for running a checked application with native standard-library services and testing its exports in FluxR.
 The [testing guide](docs/testing.md) describes filtering, ignored cases,
 resource limits, seeded scalar and flat bool/i64/u64 list properties,
 bounded deterministic shrinking, replay and portable/prepared comparisons.

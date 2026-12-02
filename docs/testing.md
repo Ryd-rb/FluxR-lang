@@ -7,6 +7,52 @@ the language grammar, artifact encoding or JIT implementation. The released
 `fluxr-cli test SOURCE REPLAY` command keeps its rule/timeline replay behavior;
 checked catalogs use the distinct `test-suite` command.
 
+## Discover tests in checked source
+
+Pass a `.fluxr` file or directory instead of a JSON catalog to discover public
+exports named `test_...`. Each discovered test takes zero arguments, declares no
+inputs, and returns `bool`. Return `true` to pass; `false` or a runtime trap fails
+that case. Ordinary helpers remain checked FluxR functions:
+
+```text
+fluxr 1
+fn double 1 x int int ret mul x 2
+pub test_double 0 bool ret eq call double 1 21 42
+pub test_zero 0 bool ret eq call double 1 0 0
+```
+
+```sh
+fluxr-cli test-suite tests/arithmetic.fluxr
+fluxr-cli test-suite tests --mode compare --format json
+fluxr-cli test-suite tests --list
+fluxr-cli test-suite tests arithmetic.fluxr::test_double --exact
+```
+
+Directory discovery recursively reads `.fluxr` files and orders cases by relative
+path and export name. Case names are `relative/path.fluxr::test_name`; a single
+file uses its basename. Every discovered source must compile, even when it has
+no tests or its tests are filtered. Native spans and malformed test signatures
+are admission errors. Discovery rejects symlinks, paths outside the catalog path
+contract, more than 16,384 directory entries, nesting beyond 32 levels, more than
+4,096 cases, source files over 8 MiB, and combined source over 32 MiB. Point it at
+the intended test directory. It does not silently skip build or dependency trees.
+
+Discovered tests reuse the existing selection, output, resource limits and
+execution modes. Each case owns separate portable/prepared workspaces; a trap
+does not stop later cases unless `--fail-fast` is requested. Checked tests have
+no mutable global state or supplied native services. This isolation is checked
+VM state isolation, not an operating-system process boundary. Source bytes are
+snapshotted at admission; later file edits cannot change the run. The report's
+catalog identity hashes the generated deterministic catalog, while source
+identities separately identify the retained bytes. An empty selection fails
+unless `--allow-empty` explicitly permits it.
+
+Use the JSON catalog for arguments, input snapshots, explicit resource limits,
+expected traps/compile failures, ignored cases and generated properties. Native
+integration tests continue to use the compiled Cargo harness.
+
+Checked applications that need real I/O use `fluxr-app-host test BUNDLE SUITE`. Per-case projects, SQLite state, restart and loopback fixtures let tests exercise production exports and assert their receipts in FluxR. [Application host testing](application-host.md#checked-integration-tests)
+
 ## Run the cookbook
 
 Build the CLI with locked dependencies and an external target directory, as in
