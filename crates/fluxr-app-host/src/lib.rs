@@ -386,6 +386,45 @@ pub struct App {
     live: Mutex<watch::LiveSources>,
     _lock: fs::File,
 }
+fn open_database(data: &Path) -> Result<Connection> {
+    let db = Connection::open(data.join("state.sqlite3"))?;
+    let flags = rusqlite::functions::FunctionFlags::SQLITE_UTF8
+        | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
+        | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS;
+    db.create_scalar_function("single_line", 1, flags, |ctx| {
+        Ok(ctx
+            .get::<String>(0)?
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "))
+    })?;
+    db.create_scalar_function("unicode_fold", 1, flags, |ctx| {
+        Ok(resources::fold(&ctx.get::<String>(0)?))
+    })?;
+    db.create_scalar_function("unicode_words", 1, flags, |ctx| {
+        let input: String = ctx.get(0)?;
+        let words: Vec<_> = input
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|s| !s.is_empty())
+            .map(resources::fold)
+            .collect();
+        Ok(serde_json::to_string(&words).expect("strings serialize"))
+    })?;
+    db.create_scalar_function("base64_json_sizes", 1, flags, |ctx| {
+        let encoded = ctx.get_raw(0).as_str()?;
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
+        Ok(json!([
+            encoded.len(),
+            std::str::from_utf8(&bytes).map_or(0, json_string_bytes)
+        ])
+        .to_string())
+    })?;
+    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+    Ok(db)
+}
+
 impl App {
     pub fn open(bundle: &Path, data: &Path) -> Result<Self> {
         Self::start(Program::load(bundle)?, data)
@@ -406,55 +445,7 @@ impl App {
             .open(data.join("app.lock"))?;
         fs2::FileExt::try_lock_exclusive(&lock)
             .context("Another daemon owns the data directory")?;
-        let db = Connection::open(data.join("state.sqlite3"))?;
-        db.create_scalar_function(
-            "single_line",
-            1,
-            rusqlite::functions::FunctionFlags::SQLITE_UTF8
-                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
-                | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
-            |ctx| {
-                Ok(ctx
-                    .get::<String>(0)?
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" "))
-            },
-        )?;
-        db.create_scalar_function(
-            "unicode_fold",
-            1,
-            rusqlite::functions::FunctionFlags::SQLITE_UTF8
-                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
-                | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
-            |ctx| Ok(resources::fold(&ctx.get::<String>(0)?)),
-        )?;
-        let flags = rusqlite::functions::FunctionFlags::SQLITE_UTF8
-            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
-            | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS;
-        db.create_scalar_function("unicode_words", 1, flags, |ctx| {
-            let input: String = ctx.get(0)?;
-            let words: Vec<_> = input
-                .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .filter(|s| !s.is_empty())
-                .map(resources::fold)
-                .collect();
-            Ok(serde_json::to_string(&words).expect("strings serialize"))
-        })?;
-        db.create_scalar_function("base64_json_sizes", 1, flags, |ctx| {
-            let encoded = ctx.get_raw(0).as_str()?;
-            let bytes = STANDARD
-                .decode(encoded)
-                .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
-            Ok(json!([
-                encoded.len(),
-                std::str::from_utf8(&bytes).map_or(0, json_string_bytes)
-            ])
-            .to_string())
-        })?;
-        db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
-        )?;
+        let db = open_database(&data)?;
         let mut app = Self {
             program,
             db,

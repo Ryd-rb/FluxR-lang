@@ -105,8 +105,7 @@ fn case(program: &Arc<Program>, module: &Module, name: &str, live: bool) -> Resu
     fs::create_dir(&project)?;
     let data = dir.path().join("state");
     let app = App::start(program.clone(), &data)?;
-    let db = &mut Connection::open(data.join("state.sqlite3"))?;
-    db.execute_batch("PRAGMA foreign_keys=ON")?;
+    let db = &mut open_database(&data)?;
     let fixture = Fixture {
         live,
         services: Mutex::default(),

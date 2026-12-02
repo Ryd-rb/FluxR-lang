@@ -829,10 +829,16 @@ impl<'a> Parser<'a> {
 
 fn name(token: &str) -> Result<()> {
     let mut bytes = token.bytes();
-    if token.len() > 64
-        || !bytes
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+    if token.len() > 64 {
+        let prefix: String = token.chars().take(32).collect();
+        return Err(error(format!(
+            "invalid FA1 identifier beginning with {prefix:?} is {} bytes (limit 64)",
+            token.len()
+        )));
+    }
+    if !bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
         return Err(error("invalid FA1 identifier"));

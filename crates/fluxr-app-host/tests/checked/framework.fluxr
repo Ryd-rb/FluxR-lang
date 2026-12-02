@@ -62,3 +62,16 @@ pub test_empty_and_windows_source 0 bool do 3 path uint discard uint report uint
   set discard call require 2 call same 2 call key 2 report call str 1 utf8 "success" call decode 1 call str 1 utf8 "true" call str 1 utf8 "empty"
   set discard call write_case 2 path call str 1 utf8 "fluxr 1\r\npub test_x 0 bool ret true\r\n"
   ret call same 2 call load_cases 1 path 0u
+
+pub test_sql_connection_exposes_application_functions 0 bool do 2 row uint discard uint 5
+  set row call nth 2 call query 2 call str 1 @text r#"SELECT unicode_fold('CAFÉ') fold, single_line('a   b') line, unicode_words('First,SECOND') AS "words:json", base64_json_sizes('QUI=') AS "sizes:json" "# call arr 0 0
+  set discard call require 2 call same 2 call key 2 row call str 1 utf8 "fold" call str 1 utf8 "café" call str 1 utf8 "Unexpected Unicode folding"
+  set discard call require 2 call same 2 call key 2 row call str 1 utf8 "line" call str 1 utf8 "a b" call str 1 utf8 "Unexpected single-line result"
+  set discard call require 2 call same 2 call key 2 row call str 1 utf8 "words" call decode 1 call str 1 @text r#"["first","second"]"# call str 1 utf8 "Unexpected tokenization"
+  ret call same 2 call key 2 row call str 1 utf8 "sizes" call decode 1 call str 1 utf8 "[4,4]"
+
+pub test_long_test_names_report_the_identifier_limit 0 bool do 3 path uint discard uint err uint 4
+  set path call str 1 utf8 "names.fluxr"
+  set discard call write_case 2 path call str 1 utf8 "fluxr 1\npub test_overlong_export_name_that_identifies_the_actual_identifier_limit 0 bool ret true\n"
+  set err call key 2 call load_cases 1 path call str 1 utf8 "error"
+  ret and call contains 2 err call str 1 utf8 "test_overlong_export" call contains 2 err call str 1 utf8 "limit 64"
