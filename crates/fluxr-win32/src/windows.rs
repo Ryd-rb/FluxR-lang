@@ -3114,7 +3114,26 @@ mod tests {
             for dpi in [144, 192, 96] {
                 s.dpi = dpi;
                 s.refresh_theme(false, true);
-                MoveWindow(s.hwnd, 0, 0, 1920, 1080, 0);
+                // Bypass the desktop's maximum tracking size when sizing this hidden
+                // fixture. Hosted Windows runners can have a smaller monitor.
+                assert_ne!(
+                    SetWindowPos(
+                        s.hwnd,
+                        0,
+                        0,
+                        0,
+                        1920,
+                        1080,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING,
+                    ),
+                    0
+                );
+                let mut bounds: RECT = std::mem::zeroed();
+                assert_ne!(GetWindowRect(s.hwnd, &mut bounds), 0);
+                assert_eq!(
+                    (bounds.right - bounds.left, bounds.bottom - bounds.top),
+                    (1920, 1080)
+                );
                 s.layout();
                 assert!(s.composer_fixed, "composer at {dpi} DPI");
                 assert!(s.viewport_height >= s.scale(140));
