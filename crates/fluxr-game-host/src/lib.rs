@@ -252,10 +252,6 @@ impl Host {
             cells: manifest.frame_cells,
             frames: 64,
         };
-        let init = snapshot
-            .prepare_export("game_init")
-            .map_err(Fault::runtime)?;
-        let state = init.call(&[], &[], limits).map_err(Fault::runtime)?.value;
         // Prepare the frame export before activation; `PreparedGame` retains it
         // across every logical step of this session.
         snapshot
@@ -285,6 +281,12 @@ impl Host {
                 "1024 retained schema identities exhausted",
             ));
         }
+        // All manifest, ABI, capability, entry and schema admission precedes
+        // checked initialization. A conflicting schema cannot execute user code.
+        let init = snapshot
+            .prepare_export("game_init")
+            .map_err(Fault::runtime)?;
+        let state = init.call(&[], &[], limits).map_err(Fault::runtime)?.value;
         let pin = WorldPin {
             session_id: owner.session_id.clone(),
             world_id: owner.world_id.clone(),

@@ -258,6 +258,10 @@ fn schema_identity_cannot_silently_change_its_descriptor() {
     let boolean = "fluxr 1\nenum Draw 1 Clear int\nrec Frame 3 state bool draws list enum Draw close bool\npub game_init 0 bool ret false\npub game_frame 1 state bool record Frame ret new Frame 3 true list enum Draw 0 true";
     let path = fixture(boolean, |_| {});
     assert!(matches!(host.load(&path), Err(e) if e.code == "state_schema"));
+    let path = fixture(&boolean.replace("ret false", "ret eq div 1 0 0"), |_| {});
+    // Schema rejection wins over an initializer trap: no checked initializer
+    // may run until the complete descriptor has been admitted.
+    assert!(matches!(host.load(&path), Err(e) if e.code == "state_schema"));
     let path = fixture(boolean, |m| {
         m["state_schema_id"] = json!("boolean-state@v1")
     });
