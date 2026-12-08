@@ -5,6 +5,7 @@ use std::{error::Error, future::Future};
 
 mod animation;
 mod application;
+mod application_error;
 mod application_peer;
 mod application_service;
 mod audio;
@@ -15,6 +16,7 @@ mod inspection;
 mod mesh;
 mod swarm;
 pub use application::Application;
+pub use application_error::ApplicationError;
 pub use application_peer::PeerRequest;
 pub use application_service::serve as application_service;
 pub use audio::{Mix, Mixer};
@@ -114,11 +116,55 @@ impl WindowRequest {
             },
         );
     }
+
+    fn open_result(
+        self,
+        draw_capacity: usize,
+        application: impl Future<Output = application_error::Result<()>> + 'static,
+    ) -> application_error::Result<()> {
+        let completion = application_error::Completion::default();
+        self.open(draw_capacity, completion.clone().run(application));
+        completion.take()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "real native window: run explicitly on a supported graphics target"]
+    fn native_backend_close_while_future_is_pending_returns_success() -> Result<(), Box<dyn Error>>
+    {
+        let module = Module::compile_compact(
+            "v2 (rec Settings title:i64 w:i64 h:i64 samples:i64 audio:bool) \
+             (pub open () Settings = (new Settings 0 256 256 1 false))",
+        )?;
+        let context = std::rc::Rc::new(std::cell::RefCell::new(
+            application_error::Context::default(),
+        ));
+        let pending = context.clone();
+        WindowRequest::project(&module, "open", &["Pending close regression"])?.open_result(
+            32768,
+            async move {
+                pending.borrow_mut().pending = Some(serde_json::json!(19));
+                macroquad::miniquad::window::order_quit();
+                std::future::pending().await
+            },
+        )?;
+        let mut replies = 0;
+        context.borrow_mut().reply(|id| {
+            assert_eq!(id, serde_json::json!(19));
+            replies += 1;
+            Ok(())
+        })?;
+        context.borrow_mut().reply(|_| {
+            replies += 1;
+            Ok(())
+        })?;
+        assert_eq!(replies, 1);
+        Ok(())
+    }
 
     #[test]
     fn projects_valid_window_and_rejects_invalid_requests() -> Result<(), Box<dyn Error>> {
