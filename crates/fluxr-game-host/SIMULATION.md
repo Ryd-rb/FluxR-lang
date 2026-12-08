@@ -91,12 +91,15 @@ all draw intents, checks the complete captured `WorldPin`, and commits gameplay,
 clock, input/event cursor, RNG and close state in one root update.
 
 `StepReceipt` contains requested/completed tick counts, last committed tick,
-per-commit pins, semantic hashes, draw-intent counts and close observations, plus
+per-commit pins, semantic hashes, validated draw intents/counts and close observations, plus
 the first fault. A failed precommit tick retains all its prior semantic state;
 earlier successful ticks remain committed. A postcommit device dispatch failure
 counts its tick as completed and sets `fault.committed=true`; never replay that
 tick to retry delivery. Rendered receipts record the actual camera observation;
-headless receipts use null. Closing before all explicitly requested ticks returns
+headless receipts use null. Draw intents retain the already bounded frame Value
+graph through shared ownership. Future control endpoints must additionally reserve
+their negotiated response byte budget before serializing these diagnostic receipts.
+Closing before all explicitly requested ticks returns
 `closed` with exact partial progress rather than silently truncating replay.
 
 Real-time catch-up is separate: elapsed presentation time is clamped to 250 ms,
@@ -164,7 +167,8 @@ fluxr-game-host --replay GAME.json TRACE.json --render-every 8
 
 `--headless` branches before `Window::from_config` and never initializes a window,
 GPU or audio context. It records validated effect intent counts and semantic
-receipts. Rendering uses the same ticks with presentation at declared cadence.
+receipts, including the actual validated commands. Rendering uses the same ticks
+with presentation at declared cadence.
 The existing positional-manifest CLI now drives fixed ticks via bounded live
 catch-up, while the separate legacy native application loop is unchanged.
 

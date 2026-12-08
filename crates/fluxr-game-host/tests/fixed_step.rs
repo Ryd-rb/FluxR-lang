@@ -577,6 +577,11 @@ fn process_fixture(rendered: bool) {
         for event in events.iter().filter(|e| e["event"] == "tick_completed") {
             for tick in event["data"]["ticks"].as_array().unwrap() {
                 assert_eq!(tick["draw_intents"], json!(4));
+                let draws: Vec<Value> = serde_json::from_value(tick["draws"].clone()).unwrap();
+                assert_eq!(draws.len(), 4);
+                assert!(matches!(draws[0], Value::Variant(0, Some(_))));
+                assert!(matches!(draws[1], Value::Variant(4, Some(_))));
+                assert!(matches!(draws[3], Value::Variant(7, None)));
                 assert_eq!(
                     tick["camera"],
                     if rendered {

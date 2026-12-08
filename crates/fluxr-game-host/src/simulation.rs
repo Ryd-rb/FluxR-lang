@@ -77,6 +77,9 @@ pub struct TickReceipt {
     pub world: crate::WorldPin,
     pub semantic_hash: String,
     pub draw_intents: usize,
+    /// Validated logical intents, retained without copying their Value graph.
+    /// These are presentation observations, excluded from semantic state hashes.
+    pub draws: Arc<Vec<Value>>,
     pub close: bool,
     pub camera: Option<bool>,
 }
@@ -305,6 +308,7 @@ impl<'a> Simulation<'a> {
                     world: self.world.pin.clone(),
                     semantic_hash: self.semantic_hash(),
                     draw_intents: self.last_draws.len(),
+                    draws: self.last_draws.clone(),
                     close: self.world.closed,
                     camera: effects.camera,
                 });
