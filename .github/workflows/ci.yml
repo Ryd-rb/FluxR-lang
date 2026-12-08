@@ -195,11 +195,36 @@ jobs:
                   environment.write('ALSA_CONFIG_PATH=' + str(alsa) + '\n')
       - name: Execute display-free native runtime tests
         run: python tools/verify_checkout.py --profile native-runtime --output "${{ runner.temp }}/fluxr-native-evidence"
+      - name: Prepare application-local software OpenGL for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'fluxr-native-setup'
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa3d-26.3.1-release-msvc.7z'
+          $url = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne '64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1') {
+            throw 'Windows Mesa archive digest mismatch'
+          }
+          $staging = Join-Path $env:RUNNER_TEMP 'fluxr-mesa'
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          $libraries = @('x64/opengl32.dll', 'x64/libgallium_wgl.dll', 'x64/dxil.dll')
+          tar.exe -xf $archive -C $staging @libraries
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Mesa extraction failed' }
+          $testDirectory = Join-Path $env:CARGO_TARGET_DIR 'debug/deps'
+          foreach ($library in $libraries) {
+            Copy-Item -LiteralPath (Join-Path $staging $library) -Destination $testDirectory
+          }
+          @{ url = $url; sha256 = $digest; driver = 'llvmpipe'; libraries = $libraries } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $setup 'windows-mesa.json') -Encoding utf8
       - name: Execute bounded current renderer on Linux software OpenGL
         if: runner.os == 'Linux'
         run: xvfb-run -a python tools/verify_checkout.py --profile native-runtime-render --timeout-seconds 180 --output "${{ runner.temp }}/fluxr-render-evidence"
       - name: Execute bounded current renderer on Windows
         if: runner.os == 'Windows'
+        env:
+          GALLIUM_DRIVER: llvmpipe
         run: python tools/verify_checkout.py --profile native-runtime-render --timeout-seconds 180 --output "${{ runner.temp }}/fluxr-render-evidence"
       - name: Retain native evidence including failed setup and execution
         if: always()

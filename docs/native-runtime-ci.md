@@ -43,7 +43,12 @@ the complete Cargo logs retain other package/integration results and failures.
 CI declares Ubuntu and Windows runners for these profiles. Ubuntu installs
 `xvfb`, `xauth`, Mesa GL/GLX, ALSA, Xi and Xcursor development prerequisites;
 `xvfb-run -a` supplies a display and `LIBGL_ALWAYS_SOFTWARE=1` requests software
-OpenGL. Windows uses the hosted runner's available graphics context.
+OpenGL. The hosted Windows runner lacks the WGL pixel-format extension used
+by miniquad. Its render step uses the x64 MSVC Mesa software libraries next
+to the Cargo test executable and selects llvmpipe. CI verifies the SHA-256
+of the 26.3.1 archive and records the digest and library names in
+`fluxr-native-setup/windows-mesa.json`. This gate covers software rendering
+on the hosted runner. [Windows Mesa release](https://github.com/pal1000/mesa-dist-win/releases/tag/26.3.1).
 Macroquad's Linux audio initialization uses a retained job-local ALSA null-sink
 configuration (`ALSA_CONFIG_PATH`); this silent smoke does not qualify audio output.
 Missing graphics support fails required render qualification. macOS, GPU-specific and
