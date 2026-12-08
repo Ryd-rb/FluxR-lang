@@ -288,14 +288,130 @@ void main() {
         prepare_model(model, matrix, None, 1.0)
     }
 
-    pub fn draw_rigid(&self, asset: usize, prepared: &PreparedModel, light: Vec3, eye: Vec3) {
-        self.draw_model(
-            self.models[asset].as_ref().expect("prepared mesh"),
-            prepared,
-            light,
+    pub fn part_count(&self, asset: usize) -> usize {
+        self.models[asset]
+            .as_ref()
+            .expect("loaded mesh")
+            .parts
+            .len()
+    }
+
+    pub fn queue_model(
+        &self,
+        asset: usize,
+        prepared: &PreparedModel,
+        light: Vec3,
+        eye: Vec3,
+        forward: Vec3,
+        coverage: f32,
+        queue: &mut super::render_queue::Plan,
+    ) -> Result<()> {
+        use super::render_queue::{ModelDraw, Submission, depth};
+        let model = self
+            .models
+            .get(asset)
+            .and_then(Option::as_ref)
+            .ok_or("unknown queue model")?;
+        if model.parts.len() != prepared.parts.len() {
+            return Err("queue model transform count mismatch".into());
+        }
+        for (index, (part, transform)) in model.parts.iter().zip(&prepared.parts).enumerate() {
+            let center = transform.world.transform_point3(part.center);
+            queue.push(
+                Submission::Model(ModelDraw {
+                    asset,
+                    part: index,
+                    transform: *transform,
+                    light,
+                    eye,
+                    surface: part.surface,
+                    emission: part.emission,
+                    coverage,
+                    reveal: prepared.reveal.unwrap_or(Vec4::ZERO),
+                }),
+                part.blend,
+                depth(center, eye, forward)?,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn queue_placed(
+        &self,
+        prepared: &PreparedPlacement,
+        command: usize,
+        eye: Vec3,
+        forward: Vec3,
+        queue: &mut super::render_queue::Plan,
+    ) -> Result<()> {
+        if let Some((_, at, _, _)) = prepared.shadow {
+            queue.push(
+                super::render_queue::Submission::Shadow(command),
+                true,
+                super::render_queue::depth(at, eye, forward)?,
+            )?;
+        }
+        self.queue_model(
+            prepared.placed.contact.asset,
+            &prepared.model,
+            prepared.light,
             eye,
-            1.0,
+            forward,
+            prepared.coverage,
+            queue,
+        )
+    }
+
+    pub fn submit_model(&self, draw: &super::render_queue::ModelDraw, blended: bool) {
+        let materials = self.material.as_ref().expect("prepared material");
+        let material = if blended { &materials.1 } else { &materials.0 };
+        set_material(
+            material,
+            draw.transform.normal,
+            draw.light,
+            draw.eye,
+            draw.surface,
+            draw.emission,
+            draw.coverage,
         );
+        material.set_uniform("Reveal", draw.reveal);
+        unsafe {
+            get_internal_gl()
+                .quad_gl
+                .push_model_matrix(draw.transform.world)
+        };
+        draw_mesh(
+            &self.models[draw.asset]
+                .as_ref()
+                .expect("pinned model")
+                .parts[draw.part]
+                .mesh,
+        );
+        unsafe { get_internal_gl().quad_gl.pop_model_matrix() };
+        gl_use_default_material();
+    }
+
+    pub fn submit_shadow(&self, prepared: &PreparedPlacement, eye: Vec3) {
+        if let Some((floor, at, size, opacity)) = prepared.shadow {
+            self.draw_shadow(
+                &self.geometry.fields[floor],
+                at,
+                size,
+                prepared.light,
+                eye,
+                opacity,
+            );
+        }
+    }
+
+    pub fn swarm_center(source: &Placed, product: &Placed) -> Vec3 {
+        let source = source
+            .root
+            .transform_point3((source.low + source.high) * 0.5);
+        let product = product
+            .root
+            .transform_point3((product.low + product.high) * 0.5);
+        source * 0.5 + product * 0.5
     }
 
     pub fn draw_prepared_field(
@@ -373,7 +489,7 @@ void main() {
         self.prepare_material()
     }
 
-    pub fn draw_prepared_sphere(&self, sphere: Sphere, prepared: DrawTransform, eye: Vec3) {
+    pub fn draw_prepared_sphere(&self, sphere: &Sphere, prepared: DrawTransform, eye: Vec3) {
         let material = &self.material.as_ref().expect("prepared material").0;
         let Sphere {
             texture,
@@ -381,7 +497,7 @@ void main() {
             light,
             emission,
             ..
-        } = sphere;
+        } = *sphere;
         let model = prepared.world;
         material.set_uniform("Bands", vec4(color.r, color.g, color.b, color.a));
         set_material(
@@ -429,7 +545,7 @@ void main() {
     #[cfg(test)]
     pub fn draw_sphere(&self, sphere: Sphere, eye: Vec3) -> Result<()> {
         let transform = sphere_transform(&sphere)?;
-        self.draw_prepared_sphere(sphere, transform, eye);
+        self.draw_prepared_sphere(&sphere, transform, eye);
         Ok(())
     }
 
@@ -524,29 +640,6 @@ void main() {
         })
     }
 
-    pub fn draw_placed(&self, prepared: PreparedPlacement, eye: Vec3) -> Placed {
-        let PreparedPlacement {
-            model,
-            placed,
-            shadow,
-            light,
-            coverage,
-        } = prepared;
-        if let Some((floor, at, size, opacity)) = shadow {
-            self.draw_shadow(&self.geometry.fields[floor], at, size, light, eye, opacity);
-        }
-        self.draw_model(
-            self.models[placed.contact.asset]
-                .as_ref()
-                .expect("prepared mesh"),
-            &model,
-            light,
-            eye,
-            coverage,
-        );
-        placed
-    }
-
     pub fn prepare_swarm(&mut self) -> Result<()> {
         if self.swarm.is_none() {
             self.swarm = Some(Swarm::new()?);
@@ -556,12 +649,11 @@ void main() {
 
     pub fn draw_swarm(
         &self,
-        placed: &[Placed],
-        indices: [usize; 2],
+        source: &Placed,
+        product: &Placed,
         camera: &Camera3D,
         clouds: &[SwarmSample],
     ) {
-        let [source, product] = indices.map(|index| &placed[index]);
         let [first, second] = source.anchors;
         let first = first.unwrap_or_else(|| {
             let mut center = (source.low + source.high) * 0.5;
@@ -646,6 +738,7 @@ void main() {
         gl_use_default_material();
     }
 
+    #[cfg(test)]
     fn draw_model(
         &self,
         model: &Model,
@@ -655,10 +748,6 @@ void main() {
         coverage: f32,
     ) {
         let (opaque, blend) = self.material.as_ref().expect("prepared material");
-        if let Some(reveal) = prepared.reveal {
-            opaque.set_uniform("Reveal", reveal);
-            blend.set_uniform("Reveal", reveal);
-        }
         let draw = |part: &Part, transform: &DrawTransform, material: &Material| {
             set_material(
                 material,
@@ -669,6 +758,7 @@ void main() {
                 part.emission,
                 coverage,
             );
+            material.set_uniform("Reveal", prepared.reveal.unwrap_or(Vec4::ZERO));
             // Restore the renderer's stack before the next independent draw.
             unsafe {
                 get_internal_gl().quad_gl.push_model_matrix(transform.world);
@@ -714,7 +804,7 @@ pub(super) fn sphere_transform(sphere: &Sphere) -> Result<DrawTransform> {
 
 pub(super) struct PreparedPlacement {
     model: PreparedModel,
-    placed: Placed,
+    pub placed: Placed,
     shadow: Option<(usize, Vec3, Vec3, f32)>,
     light: Vec3,
     coverage: f32,
@@ -788,6 +878,7 @@ fn set_material(
     emission: Vec3,
     coverage: f32,
 ) {
+    material.set_uniform("Reveal", Vec4::ZERO);
     material.set_uniform("NormalMatrix", normal);
     material.set_uniform("Light", light);
     material.set_uniform("Eye", eye);
@@ -983,3 +1074,7 @@ impl Model {
         Ok(model)
     }
 }
+
+#[cfg(test)]
+#[path = "mesh_queue_fixture.rs"]
+mod queue_fixture;
