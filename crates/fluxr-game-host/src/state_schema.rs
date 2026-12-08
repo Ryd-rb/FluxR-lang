@@ -93,6 +93,7 @@ impl Schema {
             v: &Value,
             path: &mut Vec<usize>,
             declared: &[Vec<usize>],
+            marked: &mut std::collections::BTreeSet<Vec<usize>>,
         ) -> Result<()> {
             match (s, v) {
                 (Shape::Handle(Kind::Entity), _) if !declared.contains(path) => {
@@ -100,17 +101,20 @@ impl Schema {
                         "entity marker absent from explicit state_entities paths",
                     ));
                 }
+                (Shape::Handle(Kind::Entity), _) => {
+                    marked.insert(path.clone());
+                }
                 (Shape::Record(fields), Value::Record(values)) => {
                     for (i, (f, v)) in fields.iter().zip(values.iter()).enumerate() {
                         path.push(i);
-                        walk(&f.shape, v, path, declared)?;
+                        walk(&f.shape, v, path, declared, marked)?;
                         path.pop();
                     }
                 }
                 (Shape::List { item, .. }, Value::List(values)) => {
                     for (i, v) in values.iter().enumerate() {
                         path.push(i);
-                        walk(item, v, path, declared)?;
+                        walk(item, v, path, declared, marked)?;
                         path.pop();
                     }
                 }
@@ -119,13 +123,21 @@ impl Schema {
                     v,
                     &mut vec![usize::MAX],
                     declared,
+                    marked,
                 )?,
                 _ => (),
             }
             Ok(())
         }
         self.validate(value)?;
-        walk(&self.shape, value, &mut vec![], paths)
+        let mut marked = std::collections::BTreeSet::new();
+        walk(&self.shape, value, &mut vec![], paths, &mut marked)?;
+        if marked != paths.iter().cloned().collect() {
+            return Err(crate::checkpoint::unsupported(
+                "explicit state_entities path lacks an entity schema marker",
+            ));
+        }
+        Ok(())
     }
     pub fn matches_type(
         &self,

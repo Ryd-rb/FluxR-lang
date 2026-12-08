@@ -42,7 +42,8 @@ publication remain in the existing Coordinator/FLX-017 APIs; FLX-016 Quotas
 provide global, per-owner, per-world task dimensions and outstanding work limits.
 The normal FLX-016 Control remains available for its existing protocol. The new
 adapter binds complete game roots through FLX-018 instead of creating another
-independent task-memory owner. Native jobs are zero in this profile.
+independent task-memory owner. The CPU provider profile admits one private
+semantic-asset import worker per world; setting `native_jobs=0` disables it.
 
 ## Lifecycle, accounting and effects
 
@@ -90,8 +91,9 @@ and are recorded, with no external dispatch. `select_interactive` explicitly
 selects one world; `present` accepts a host-owned renderer only for that owner
 and re-presents committed intents without running gameplay/RNG. GPU/device pools
 belong to that explicitly supplied sink; this experiment profile admits zero
-per-world GPU uploads. Audio, file, network and asynchronous asset jobs have no
-experiment dispatch route. Conformance provider job/assets/audio permissions are
+per-world GPU uploads. Semantic CPU asset requests have an explicit authenticated
+owner route. External audio, file and network effects have no experiment dispatch
+route in this profile. Conformance provider job/assets/audio permissions are
 removed. Effects already emitted by an external interactive sink remain emitted;
 rollback has FLX-019's existing logical-state guarantee.
 
@@ -100,21 +102,21 @@ rollback has FLX-019's existing logical-state guarantee.
 `Coordinator::fork_checkpoint` consumes the locally retained FLX-019 checkpoint
 capability and canonical Data envelope. It creates fresh session/world authority,
 service registries, resource incarnations and task contexts. It restores the
-actual empty Rapier snapshot (including native tick/configuration), reissues
-conformance handles, and remaps only schema-marked cells. It does not rerun game
+actual Rapier snapshot (including bodies, contacts, controller state and native
+tick/configuration), imports retained CPU assets with independent leases, reissues
+conformance handles, and remaps only declared references. It does not rerun game
 initialization, copy a mutable native registry, rewind task lifetime charges or
 copy pending work. Historical task code is rebound to the new services too.
 Immutable state descriptors/paths may share Arc storage; mutable scene/physics
 roots never share storage. Asset catalog bytes are copied.
 
-FLX-019's production restore exclusions remain. A nonempty production physics
-world, state entity markers, semantic asset pins or unsupported production host
-closure rejects checkpoint/fork with `unsupported_checkpoint_capability`.
-`fork_with_provider(ProductionPhysics|ProductionAssets)` explicitly rejects even
-an otherwise empty checkpoint. Conformance tests and the independent actual
-Rapier provider-body fixture do **not** qualify complete production world fork.
-`capabilities().experiments.fork_providers` advertises that distinction. FLX-027/025
-must run the final host/provider composition and only then extend those gates.
+The composed production profile supports nonempty physics and semantic CPU
+mesh/audio bindings together; see [PROVIDER_PROFILE.md](PROVIDER_PROFILE.md).
+`fork_with_provider(ProductionPhysics|ProductionAssets)` requires the selected
+provider to be present in the retained checkpoint. An empty profile cannot stand
+in for that qualification. Unsupported host closures and external/device state
+still reject with `unsupported_checkpoint_capability`. Conformance tests and the
+independent provider-body fixture alone do **not** qualify production composition.
 
 An owner may issue a session-bound proposal-only grant. It permits capture,
 checked preparation and promotion through the existing FLX-018 authority/epoch
@@ -126,7 +128,8 @@ preserves FLX-018 StatePolicy and native/service identity checks; asset/schema
 migrations use Manager `transition_capture` / `StateDraft::prepare` / `migrate`,
 retaining FLX-019's explicit qualified transition APIs and the original world
 capability. Their complete 4,000,000-instruction maximum is conservatively charged
-before migration. Native asset promotion remains explicitly unsupported here.
+before migration. Semantic-asset publication uses its own exact-pin route and
+complete paused provider transaction.
 
 ## Executable handoff and qualification
 
@@ -150,9 +153,11 @@ FLX-024/027 should consume `examples/experiments/fixture.rs`,
 fixture runs the same fork/mutation/foreign/stale/forged/teardown assertions
 against MemoryService and actual Rapier bodies. The asset fixture exports the
 immutable binding/reload/ownership/retirement assertions over an adapter; production
-Assets has no qualified world snapshot/fork hook yet. An unsupported adapter
-must return an explicit error, never a successful substitute. Asset gate remains
-closed until the actual body fixture and integrated scenario pass FLX-027/025.
+Assets uses `retain_bindings/import_fork` in the composed coordinator route.
+`production_provider_fixture.rs` and `production_provider_qualification` exercise
+that actual Manager route with nonempty physics, geometry-only GLB and CPU audio.
+An unsupported adapter must return an explicit error, never a successful
+substitute. FLX-027/025 must run the fixture against their final frozen executable.
 
 Checked traps/fuel failures are terminal task outcomes. Other worlds keep their
 own roots and continue. Native aborts, segmentation faults, process termination

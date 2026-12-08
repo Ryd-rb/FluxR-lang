@@ -299,7 +299,27 @@ fn supports(name: &str) -> bool {
     )
 }
 pub(crate) fn checkpoint_supported(name: &str) -> bool {
-    supports(name) || matches!(name, "game_random_next" | "game_input_snapshot")
+    // Keep this qualified closure explicit: adding a runtime service must not
+    // silently qualify new external state for checkpoint/fork composition.
+    matches!(
+        name,
+        "game_entity_create"
+            | "game_entity_snapshot"
+            | "game_entity_move"
+            | "game_entity_destroy"
+            | "game_counter_add"
+            | "game_camera_set"
+            | "game_physics_query"
+            | "game_physics_box"
+            | "game_physics_capsule"
+            | "game_character_move"
+            | "game_character_grounded"
+            | "game_physics_ray"
+            | "game_physics_events"
+            | "game_physics_event_count"
+            | "game_random_next"
+            | "game_input_snapshot"
+    )
 }
 
 #[cfg(test)]

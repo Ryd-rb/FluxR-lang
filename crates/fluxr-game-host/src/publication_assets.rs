@@ -83,7 +83,10 @@ impl Coordinator {
             .as_ref()
             .ok_or_else(|| fault("not_found", "no semantic asset provider"))?;
         let handle = provider.binding_handle(id)?;
-        Ok((handle, provider.pin(handle)?))
+        Ok((
+            handle,
+            provider.pin(handle)?.retain_root(self.active.clone()),
+        ))
     }
     pub fn validate_asset(&self, handle: Handle) -> Result<()> {
         if self.game.stopped
