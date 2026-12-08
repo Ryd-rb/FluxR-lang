@@ -205,10 +205,25 @@ impl Tools<'_> {
         let world = entry.world.clone();
         let owner = entry.owner.clone();
         self.idle(&Self::key(&expected))?;
-        let output = Output::reserve(&world, MAX_BYTES as u64, self.manager.budget.output_bytes)?;
+        let recovery = matches!(
+            &operation,
+            Operation::Asset {
+                operation: AssetOperation::Cancel { .. },
+                ..
+            }
+        );
+        let output = if recovery {
+            None
+        } else {
+            Some(Output::reserve(
+                &world,
+                MAX_BYTES as u64,
+                self.manager.budget.output_bytes,
+            )?)
+        };
         // Publication checks its original captured base through FLX-018/019.
         // All other commands require the exact actual committed boundary.
-        if !matches!(&operation, Operation::Publish { .. }) {
+        if !recovery && !matches!(&operation, Operation::Publish { .. }) {
             matches(
                 try_lock(&world.0.owned)?.coordinator.game.world.pin(),
                 &expected,
@@ -440,7 +455,9 @@ impl Tools<'_> {
             },
             _ => unreachable!(),
         };
-        output.finish(bounded_json(&result, MAX_BYTES)?.len() as u64)?;
+        if let Some(output) = output {
+            output.finish(bounded_json(&result, MAX_BYTES)?.len() as u64)?;
+        }
         Ok(result)
     }
     fn asset_lease(&self, client: &Client, expected: &WorldPin, ticket: &str) -> Result<()> {
@@ -501,6 +518,10 @@ impl Tools<'_> {
     }
     pub fn reap_author_retirements(&mut self, now: u64) {
         self.time(now);
+        let _ = self.manager.reap();
+        self.authoring
+            .assets
+            .retain(|_, a| a.world.0.alive.load(Ordering::Acquire));
         let detached: Vec<_> = self
             .jobs
             .iter()

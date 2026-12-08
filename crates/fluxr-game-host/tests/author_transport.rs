@@ -379,6 +379,35 @@ fn semantic_geometry_candidate_is_private_until_publication_and_foreign_tickets_
     assert_ne!(published["resource_generation"], w["resource_generation"]);
     assert_eq!(state(&mut s, 0, &published), state(&mut s, 1, &foreign));
     assert!(request(&mut s,0,author(json!({"op":"asset","expected":published,"operation":{"op":"publish","ticket":ticket}}))).error.is_some());
+    std::fs::write(
+        manifest.parent().unwrap().join("assets/triangle.glb"),
+        triangle(2.),
+    )
+    .unwrap();
+    let prepared = call(
+        &mut s,
+        0,
+        author(
+            json!({"op":"asset","expected":published,"operation":{"op":"request","asset_id":7,"source":{"path":"triangle.glb","format":"Glb","clips":[],"anchors":[],"semantic":true}}}),
+        ),
+    );
+    let stale_ticket = prepared["ticket"].as_str().unwrap();
+    let current = call(
+        &mut s,
+        0,
+        tool(json!({"op":"pause","expected":published,"paused":true})),
+    )["world"]
+        .clone();
+    assert!(request(&mut s,0,author(json!({"op":"asset","expected":published,"operation":{"op":"publish","ticket":stale_ticket}}))).error.is_some());
+    assert_eq!(latest(&mut s, 0, &current), current);
+    assert_eq!(current["asset_revision"], published["asset_revision"]);
+    call(
+        &mut s,
+        0,
+        author(
+            json!({"op":"asset","expected":published,"operation":{"op":"cancel","ticket":stale_ticket}}),
+        ),
+    );
 }
 
 #[test]
@@ -439,4 +468,50 @@ fn prebuilt_stdio_front_door_patches_without_rust_toolchain_and_preserves_binary
     println!(
         "prebuilt authoring PID {pid}; 4 protocol identities available; empty PATH; unchanged executable; harness only, no real authors started"
     );
+}
+
+#[test]
+fn asset_cancel_and_disconnect_remain_available_after_ordinary_output_exhaustion() {
+    let mut budget = Budget::default();
+    budget.output_bytes = 1 << 20;
+    let m = manager(budget);
+    let p = projects();
+    let manifest = p["game"].manifest.clone();
+    std::fs::write(
+        manifest.parent().unwrap().join("assets/triangle.glb"),
+        triangle(1.),
+    )
+    .unwrap();
+    let tools = Tools::new(&m, p, None, false).unwrap();
+    let mut s = Session::new(&m, tools, &credentials());
+    connect(&mut s, 0);
+    let w = spawn(&mut s, 0);
+    let candidate = call(
+        &mut s,
+        0,
+        author(
+            json!({"op":"asset","expected":w,"operation":{"op":"request","asset_id":7,"source":{"path":"triangle.glb","format":"Glb","semantic":true}}}),
+        ),
+    );
+    for attempt in 0..2000 {
+        let response = request(
+            &mut s,
+            0,
+            author(json!({"op":"source","expected":w,"offset":0,"limit":32768})),
+        );
+        if response.error.is_some() {
+            break;
+        }
+        assert!(attempt < 1999, "output quota was not enforced");
+    }
+    call(
+        &mut s,
+        0,
+        author(
+            json!({"op":"asset","expected":w,"operation":{"op":"cancel","ticket":candidate["ticket"]}}),
+        ),
+    );
+    assert_eq!(latest(&mut s, 0, &w), w);
+    call(&mut s, 0, json!({"kind":"disconnect"}));
+    assert_eq!(m.pressure().unwrap().worlds, 0);
 }
