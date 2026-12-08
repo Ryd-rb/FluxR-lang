@@ -153,8 +153,9 @@ pub fn validate_bindings(bindings: &[Channel; 4]) -> Result<()> {
     Ok(())
 }
 
-pub fn project(input: &InputSnapshot, bindings: &[Channel; 4], tick: u64) -> [f32; 4] {
-    bindings.each_ref().map(|channel| match channel {
+pub fn project(input: &InputSnapshot, bindings: &[Channel; 4], tick: u64) -> Result<[f32; 4]> {
+    validate_bindings(bindings)?;
+    Ok(bindings.each_ref().map(|channel| match channel {
         Channel::Axis(n) => f32::from_bits(input.axes[*n as usize]),
         Channel::Held(n) => ((input.held >> n) & 1) as f32,
         Channel::Pressed(n) => ((input.pressed >> n) & 1) as f32,
@@ -165,5 +166,5 @@ pub fn project(input: &InputSnapshot, bindings: &[Channel; 4], tick: u64) -> [f3
         Channel::Tick => tick as f32,
         Channel::Seconds => (tick as f64 / 60.) as f32,
         Channel::Delta => 1. / 60.,
-    })
+    }))
 }

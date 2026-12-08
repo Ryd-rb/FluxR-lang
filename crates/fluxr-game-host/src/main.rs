@@ -60,6 +60,11 @@ async fn run_game(game: &mut Game) -> Result<bool, Fault> {
                 json!({"discarded_tick_units":outcome.discarded_tick_units.to_string()}),
             );
         }
+        // Preserve the first tick/dispatch fault; a later presentation attempt
+        // must never replace it or perform more effects after rejection.
+        if let Some(fault) = outcome.step.fault {
+            return Err(fault);
+        }
         // Re-present without ticking when display rate exceeds 60 Hz.
         simulation.present(&mut effects)?;
         next_frame().await;
@@ -69,9 +74,6 @@ async fn run_game(game: &mut Game) -> Result<bool, Fault> {
                 json!({"world_id": tick.world.world_id, "tick": tick.world.tick,
                     "semantic_hash": tick.semantic_hash, "camera": tick.camera, "draw_intents": tick.draw_intents}),
             );
-        }
-        if let Some(fault) = outcome.step.fault {
-            return Err(fault);
         }
         if outcome.step.ticks.last().is_some_and(|tick| tick.close) {
             return Ok(false);

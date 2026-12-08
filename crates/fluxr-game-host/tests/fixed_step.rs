@@ -306,6 +306,19 @@ fn admission_budgets_catchup_and_no_replay_truncation() {
 
 #[test]
 fn strict_provenance_and_input_rejections() {
+    assert!(
+        input::project(
+            &InputSnapshot::default(),
+            &[
+                Channel::Axis(255),
+                Channel::Tick,
+                Channel::Seconds,
+                Channel::Delta
+            ],
+            1
+        )
+        .is_err()
+    );
     let path = fixture(SOURCE, 100000);
     let mut host = Host::new();
     let mut game = host.load(&path).unwrap();
@@ -469,11 +482,9 @@ fn matched_release_host_step_baseline() {
     let start = std::time::Instant::now();
     for tick in 1..=1000 {
         direct
-            .begin_step(input::project(
-                &InputSnapshot::default(),
-                &configuration().bindings,
-                tick,
-            ))
+            .begin_step(
+                input::project(&InputSnapshot::default(), &configuration().bindings, tick).unwrap(),
+            )
             .unwrap();
         let candidate = prepared.evaluate(&direct.world).unwrap();
         renderer.validate(&candidate.draws).unwrap();

@@ -338,7 +338,7 @@ impl<'a> Simulation<'a> {
                 .lock()
                 .map_err(|_| Fault::new("poisoned", "input", "service lock poisoned"))?;
             services.begin(
-                input::project(input, &self.configuration.bindings, next),
+                input::project(input, &self.configuration.bindings, next)?,
                 self.world.rng,
             )?;
             services.input_snapshot = input.clone();
