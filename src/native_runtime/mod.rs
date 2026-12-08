@@ -15,6 +15,7 @@ mod geometry;
 mod heightfield;
 mod inspection;
 mod mesh;
+mod render_queue;
 mod swarm;
 mod transform_math;
 pub use application::Application;

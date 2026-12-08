@@ -460,6 +460,7 @@ enum PreparedExtra {
 }
 
 pub(super) struct Validated<'a> {
+    queue: super::render_queue::Plan,
     draws: Vec<Draw<'a>>,
     extras: Vec<PreparedExtra>,
     mesh_draws: usize,
@@ -484,24 +485,30 @@ pub(super) fn validate<'a>(
     let mut placed = Vec::new();
     let mut camera = false;
     let mut mesh_draws = 0;
-    for draw in &draws {
+    let mut queue_items = 0;
+    for (command, draw) in draws.iter().enumerate() {
         let mut extra = PreparedExtra::None;
         match draw {
             Draw::Mesh(asset, at, yaw, scale, ground, _) => {
                 meshes.load(*asset)?;
+                admit_queue_items(&mut queue_items, meshes.part_count(*asset))?;
                 extra =
                     PreparedExtra::Rigid(meshes.prepare_rigid(*asset, *at, *yaw, *scale, *ground)?);
                 mesh_draws += 1;
             }
             Draw::Placed(p) => {
                 meshes.load(p.asset)?;
+                // Reserve a conservative extra shadow item before allocating
+                // per-part transforms. This bounds all prepared model storage.
+                admit_queue_items(&mut queue_items, meshes.part_count(p.asset) + 1)?;
                 extra = PreparedExtra::Placed(
                     meshes.prepare_placed(p, geometry.unwrap_or(&meshes.geometry))?,
                 );
-                placed.push(p.id);
+                placed.push((p.id, command));
                 mesh_draws += 1;
             }
             Draw::Field(index, ..) => {
+                admit_queue_items(&mut queue_items, 1)?;
                 geometry
                     .unwrap_or(&meshes.geometry)
                     .fields
@@ -510,6 +517,7 @@ pub(super) fn validate<'a>(
                 mesh_draws += 1;
             }
             Draw::Grid(index, ..) => {
+                admit_queue_items(&mut queue_items, 1)?;
                 geometry
                     .unwrap_or(&meshes.geometry)
                     .grids
@@ -518,6 +526,7 @@ pub(super) fn validate<'a>(
                 mesh_draws += 1;
             }
             Draw::Sphere(sphere) => {
+                admit_queue_items(&mut queue_items, 1)?;
                 super::geometry::texture(&meshes.textures, sphere.texture)?;
                 extra = PreparedExtra::Sphere(super::mesh::sphere_transform(sphere)?);
                 mesh_draws += 1;
@@ -525,24 +534,189 @@ pub(super) fn validate<'a>(
             Draw::Camera(_) => camera = true,
             Draw::Overlay => camera = false,
             Draw::Swarm(ids, _) => {
+                admit_queue_items(&mut queue_items, 1)?;
                 if !camera {
                     return Err("swarm requires a perspective camera".into());
                 }
-                let indices = ids.map(|id| placed.iter().position(|p| *p == id));
+                let indices = ids.map(|id| placed.iter().find(|p| p.0 == id).map(|p| p.1));
                 let [Some(source), Some(product)] = indices else {
                     return Err("swarm references an absent posed mesh".into());
                 };
                 extra = PreparedExtra::Swarm([source, product]);
             }
+            Draw::Box(..) | Draw::Line(..) => admit_queue_items(&mut queue_items, 1)?,
             _ => {}
         }
         extras.push(extra);
     }
+    let queue = build_queue(
+        &draws,
+        &extras,
+        meshes,
+        geometry.unwrap_or(&meshes.geometry),
+    )?;
     Ok(Validated {
+        queue,
         draws,
         extras,
         mesh_draws,
     })
+}
+
+fn admit_queue_items(count: &mut usize, additional: usize) -> Result<()> {
+    *count = count
+        .checked_add(additional)
+        .ok_or("scene queue item count overflow")?;
+    if *count > super::render_queue::MAX_QUEUE_ITEMS {
+        return Err("scene queue item admission limit exceeded".into());
+    }
+    Ok(())
+}
+
+// Bounds-center proxy for a complete terrain/grid submission. It deliberately
+// does not promise triangle-level ordering within intersecting surfaces.
+fn surface_center(meshes: &[Mesh]) -> Vec3 {
+    let mut low = Vec3::splat(f32::INFINITY);
+    let mut high = Vec3::splat(f32::NEG_INFINITY);
+    for vertex in meshes.iter().flat_map(|mesh| &mesh.vertices) {
+        low = low.min(vertex.position);
+        high = high.max(vertex.position);
+    }
+    if low.is_finite() {
+        low * 0.5 + high * 0.5
+    } else {
+        Vec3::ZERO
+    }
+}
+
+fn build_queue(
+    draws: &[Draw<'_>],
+    extras: &[PreparedExtra],
+    meshes: &super::mesh::Catalog,
+    geometry: &super::geometry::Geometry,
+) -> Result<super::render_queue::Plan> {
+    use super::render_queue::{Plan, Submission, depth};
+    let mut queue = Plan::new(draws.len());
+    let mut eye = Vec3::ZERO;
+    let mut forward = -Vec3::Z;
+    let mut perspective = false;
+    for (i, (draw, extra)) in draws.iter().zip(extras).enumerate() {
+        let mut command = None;
+        match (draw, extra) {
+            (Draw::Mesh(asset, .., light), PreparedExtra::Rigid(model)) => {
+                meshes.queue_model(*asset, model, *light, eye, forward, 1.0, &mut queue)?;
+            }
+            (Draw::Placed(_), PreparedExtra::Placed(p)) => {
+                meshes.queue_placed(p, i, eye, forward, &mut queue)?;
+            }
+            (Draw::Field(index, _, opacity, edge), _) => {
+                command = Some((
+                    *opacity < 1.0 || *edge > 0.0,
+                    surface_center(&geometry.fields[*index].meshes),
+                ));
+            }
+            (Draw::Grid(index, _, opacity), _) => {
+                command = Some((
+                    *opacity < 1.0 || geometry.grids[*index].translucent,
+                    surface_center(&geometry.grids[*index].meshes),
+                ));
+            }
+            // Spheres use the existing depth-writing pipeline, including its
+            // texture alpha behavior; preserve it as an opaque/cutout item.
+            (Draw::Sphere(sphere), _) => command = Some((false, sphere.center)),
+            // Built-in primitives retain their existing depth-writing pipeline.
+            (Draw::Box(center, ..), _) => command = Some((false, *center)),
+            (Draw::Line(a, b, _), _) => command = Some((false, *a * 0.5 + *b * 0.5)),
+            (Draw::Swarm(..), PreparedExtra::Swarm([source, product])) => {
+                command = Some((
+                    true,
+                    super::mesh::Catalog::swarm_center(
+                        placement(extras, *source),
+                        placement(extras, *product),
+                    ),
+                ));
+            }
+            _ => {
+                queue.barrier(i);
+                match draw {
+                    Draw::Camera(camera) => {
+                        eye = camera.position;
+                        let delta = camera.target.as_dvec3() - eye.as_dvec3();
+                        forward = delta.normalize().as_vec3();
+                        perspective = true;
+                    }
+                    Draw::Overlay => perspective = false,
+                    _ => {}
+                }
+            }
+        }
+        if let Some((blend, center)) = command {
+            queue.push(Submission::Command(i), blend, depth(center, eye, forward)?)?;
+        }
+        // Outside a perspective pass preserve the original source ordering.
+        if !perspective {
+            queue.barrier(i + 1);
+        }
+    }
+    queue.barrier(draws.len());
+    Ok(queue)
+}
+
+fn placement(extras: &[PreparedExtra], command: usize) -> &super::mesh::Placed {
+    let PreparedExtra::Placed(p) = &extras[command] else {
+        unreachable!("validated placement")
+    };
+    &p.placed
+}
+
+fn submit_batch(
+    items: &[super::render_queue::Item],
+    draws: &[Draw<'_>],
+    extras: &[PreparedExtra],
+    meshes: &super::mesh::Catalog,
+    eye: Vec3,
+    camera: Option<&Camera3D>,
+) {
+    use super::render_queue::Submission;
+    for item in items {
+        match item.submission {
+            Submission::Model(model) => meshes.submit_model(&model, item.blended),
+            Submission::Shadow(i) => {
+                let PreparedExtra::Placed(p) = &extras[i] else {
+                    unreachable!()
+                };
+                meshes.submit_shadow(p, eye);
+            }
+            Submission::Command(i) => match &draws[i] {
+                Draw::Box(p, size, color) => draw_cube(*p, *size, None, *color),
+                Draw::Line(a, b, color) => draw_line_3d(*a, *b, *color),
+                Draw::Field(index, light, opacity, edge) => {
+                    meshes.draw_prepared_field(*index, *light, eye, *opacity, *edge)
+                }
+                Draw::Grid(index, light, opacity) => {
+                    meshes.draw_prepared_grid(*index, *light, eye, *opacity)
+                }
+                Draw::Sphere(sphere) => {
+                    let PreparedExtra::Sphere(transform) = &extras[i] else {
+                        unreachable!()
+                    };
+                    meshes.draw_prepared_sphere(sphere, *transform, eye);
+                }
+                Draw::Swarm(_, clouds) => {
+                    let PreparedExtra::Swarm(indices) = &extras[i] else {
+                        unreachable!()
+                    };
+                    meshes.draw_swarm(
+                        placement(extras, indices[0]),
+                        placement(extras, indices[1]),
+                        camera.expect("validated camera"),
+                        clouds,
+                    );
+                }
+                _ => unreachable!("prepared queue command"),
+            },
+        }
+    }
 }
 
 pub(super) fn prepare<'a, 'r>(
@@ -625,16 +799,21 @@ impl Prepared<'_, '_> {
             draws,
             extras,
             mesh_draws,
+            queue,
         } = validated;
         set_default_camera();
         let mut eye = Vec3::ZERO;
         let mut perspective = None;
         let mut receipt = None;
-        for ((draw, (scale, width)), extra) in draws.into_iter().zip(sizes).zip(extras) {
+        for (i, (draw, (scale, width))) in draws.iter().zip(sizes).enumerate() {
+            submit_batch(&queue.batches[i], &draws, &extras, meshes, eye, perspective);
             match draw {
-                Draw::Clear(rgba) => clear_background(rgba),
-                Draw::Rect(r, rgba) => draw_rectangle(r.x, r.y, r.w, r.h, rgba),
-                Draw::Border(r, rgba) => draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, rgba),
+                Draw::Clear(rgba) => {
+                    unsafe { get_internal_gl().flush() };
+                    clear_background(*rgba);
+                }
+                Draw::Rect(r, rgba) => draw_rectangle(r.x, r.y, r.w, r.h, *rgba),
+                Draw::Border(r, rgba) => draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, *rgba),
                 Draw::Text(text, p, size, color, _, alignment) => {
                     let snap = |v: f32| (v * dpi).round() / dpi;
                     let offset = match alignment {
@@ -648,9 +827,9 @@ impl Prepared<'_, '_> {
                         snap(p.y),
                         TextParams {
                             font,
-                            font_size: size,
+                            font_size: *size,
                             font_scale: scale,
-                            color,
+                            color: *color,
                             ..Default::default()
                         },
                     );
@@ -667,56 +846,33 @@ impl Prepared<'_, '_> {
                             far: camera.z_far,
                         });
                     }
-                    set_camera(&camera);
+                    set_camera(camera);
                     perspective = Some(camera);
                 }
-                Draw::Box(p, size, color) => draw_cube(p, size, None, color),
-                Draw::Line(a, b, color) => draw_line_3d(a, b, color),
                 Draw::Overlay => {
                     perspective = None;
                     set_default_camera();
                 }
-                Draw::Mesh(asset, _, _, _, _, light) => {
-                    let PreparedExtra::Rigid(model) = extra else {
-                        unreachable!("validated rigid transform")
-                    };
-                    meshes.draw_rigid(asset, &model, light, eye);
-                }
-                Draw::Field(field, light, opacity, edge) => {
-                    meshes.draw_prepared_field(field, light, eye, opacity, edge)
-                }
-                Draw::Grid(index, light, opacity) => {
-                    meshes.draw_prepared_grid(index, light, eye, opacity)
-                }
-                Draw::Sphere(sphere) => {
-                    let PreparedExtra::Sphere(transform) = extra else {
-                        unreachable!("validated sphere transform")
-                    };
-                    meshes.draw_prepared_sphere(sphere, transform, eye);
-                }
-                Draw::Placed(_) => {
-                    let PreparedExtra::Placed(placement) = extra else {
-                        unreachable!("validated placement")
-                    };
-                    placed.push(meshes.draw_placed(placement, eye));
-                }
-                Draw::Swarm(_, clouds) => {
-                    let PreparedExtra::Swarm(indices) = extra else {
-                        unreachable!("validated swarm")
-                    };
-                    meshes.draw_swarm(
-                        &placed,
-                        indices,
-                        perspective.as_ref().expect("validated perspective camera"),
-                        &clouds,
-                    );
-                }
                 Draw::Stroke(points, width, color) => {
                     for segment in points.windows(2) {
                         let [a, b] = [segment[0], segment[1]];
-                        draw_line(a.x, a.y, b.x, b.y, width, color);
+                        draw_line(a.x, a.y, b.x, b.y, *width, *color);
                     }
                 }
+                _ => {} // Every 3D submission was prepared into the scene queue.
+            }
+        }
+        submit_batch(
+            &queue.batches[draws.len()],
+            &draws,
+            &extras,
+            meshes,
+            eye,
+            perspective,
+        );
+        for extra in extras {
+            if let PreparedExtra::Placed(p) = extra {
+                placed.push(p.placed);
             }
         }
         if let Some(contacts) = contacts {
@@ -750,3 +906,7 @@ pub(super) struct CameraReceipt {
     near: f32,
     far: f32,
 }
+
+#[cfg(test)]
+#[path = "canvas_queue_tests.rs"]
+mod queue_tests;
