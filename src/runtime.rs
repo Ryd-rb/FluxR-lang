@@ -313,6 +313,11 @@ impl PreparedExport<'_> {
 }
 
 impl ModuleSnapshot {
+    /// Validate a caller-owned invocation budget against this retained host's
+    /// ceilings without executing code or resolving a newer registry revision.
+    pub fn admit_limits(&self, limits: Limits) -> Result<()> {
+        self.config.admit_limits(limits)
+    }
     pub fn revision(&self) -> u64 {
         self.revision.number
     }

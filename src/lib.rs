@@ -21,6 +21,7 @@ pub mod runtime;
 pub mod structured;
 pub use fluxr_entry::program;
 pub mod structured_series;
+pub mod tasks;
 pub mod telemetry;
 pub mod testing;
 mod timeline_compact;

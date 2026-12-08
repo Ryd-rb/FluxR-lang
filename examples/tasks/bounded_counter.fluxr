@@ -1,0 +1,43 @@
+fluxr 1
+rec TaskState 2 schema uint cells list int
+rec TaskCommand 3 op uint id list uint value int
+rec TaskYield 2 state record TaskState commands list record TaskCommand
+rec TaskWait 4 state record TaskState commands list record TaskCommand selector list uint deadline list uint
+enum TaskOutcome 3 Continue record TaskYield Waiting record TaskWait Done record TaskYield
+pub step 2 state record TaskState eventdata list int enum TaskOutcome
+  ret wrap TaskOutcome Continue new TaskYield 2
+    new TaskState 2 17u list int 1 add at field state cells 0u at eventdata 0u
+    list record TaskCommand 1 new TaskCommand 3 0u utf8 "counter" 1
+pub wait 2 state record TaskState eventdata list int enum TaskOutcome do 0 1
+  if eq at field state cells 0u 0
+    1 ret wrap TaskOutcome Waiting new TaskWait 4
+      new TaskState 2 17u list int 1 1 list record TaskCommand 0 utf8 "go" list uint 1 10u
+    1 ret wrap TaskOutcome Continue new TaskYield 2
+      new TaskState 2 17u list int 1 add at field state cells 0u 1 list record TaskCommand 0
+pub waitagain 2 state record TaskState eventdata list int enum TaskOutcome
+  ret wrap TaskOutcome Waiting new TaskWait 4 state list record TaskCommand 0 utf8 "go" list uint 0
+pub done 2 state record TaskState eventdata list int enum TaskOutcome
+  ret wrap TaskOutcome Done new TaskYield 2 state list record TaskCommand 0
+pub wrongschema 2 state record TaskState eventdata list int enum TaskOutcome
+  ret wrap TaskOutcome Continue new TaskYield 2
+    new TaskState 2 18u list int 1 99 list record TaskCommand 0
+pub badcommand 2 state record TaskState eventdata list int enum TaskOutcome
+  ret wrap TaskOutcome Continue new TaskYield 2 state
+    list record TaskCommand 2 new TaskCommand 3 0u utf8 "counter" 1 new TaskCommand 3 99u utf8 "counter" 1
+pub missingobject 2 state record TaskState eventdata list int enum TaskOutcome
+  ret wrap TaskOutcome Continue new TaskYield 2 state
+    list record TaskCommand 2 new TaskCommand 3 0u utf8 "counter" 1 new TaskCommand 3 0u utf8 "absent" 1
+pub malformed 2 state record TaskState eventdata list int uint ret 99u
+pub spin 2 state record TaskState eventdata list int enum TaskOutcome do 1 intents list record TaskCommand 3
+  set intents list record TaskCommand 1 new TaskCommand 3 0u utf8 "counter" 1
+  while true 0
+  ret wrap TaskOutcome Continue new TaskYield 2 state intents
+pub fuelafter 2 state record TaskState eventdata list int enum TaskOutcome do 0 1
+  if eq at eventdata 0u 0
+    1 ret call spin 2 state eventdata
+    1 ret call step 2 state eventdata
+pub bounded 2 state record TaskState eventdata list int enum TaskOutcome do 1 i uint 3
+  set i 0u
+  while lt i 100u 1 set i add i 1u
+  ret wrap TaskOutcome Continue new TaskYield 2
+    new TaskState 2 17u list int 1 add at field state cells 0u 100 list record TaskCommand 0
