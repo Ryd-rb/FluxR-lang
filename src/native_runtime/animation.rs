@@ -173,3 +173,91 @@ impl Clip {
         world
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::transform_math::{DrawTransform, TransformError};
+    use super::*;
+
+    #[test]
+    fn sampled_scale_hierarchy_uses_the_composed_world_normal() {
+        let local = |scale, rotation| gltf::scene::Transform::Decomposed {
+            translation: [0.0; 3],
+            rotation,
+            scale,
+        };
+        let parent = Mat4::from_rotation_y(0.7);
+        let nodes = [
+            Node::new(
+                None,
+                parent,
+                local([1.0; 3], Quat::from_rotation_y(0.7).to_array()),
+            ),
+            Node::new(Some(0), parent, local([1.0; 3], Quat::IDENTITY.to_array())),
+        ];
+        let clip = Clip {
+            start: 0.0,
+            end: 1.0,
+            channels: vec![Channel {
+                node: 1,
+                times: vec![0.0, 1.0],
+                keys: Keys::Scale(vec![Vec3::ONE, vec3(3.0, 0.5, 1.0)]),
+                step: false,
+            }],
+        };
+        let pose = clip.matrices(&nodes, Sample::Fraction(0.5));
+        let placement = Mat4::from_scale(vec3(1.0, 0.4, 1.0));
+        let world = placement * pose[1];
+        let a = vec3(1.0, -1.0, 0.0);
+        let b = vec3(0.0, 1.0, -1.0);
+        let expected = world
+            .transform_vector3(a)
+            .cross(world.transform_vector3(b))
+            .normalize();
+        let actual = DrawTransform::prepare(world)
+            .unwrap()
+            .normal
+            .transform_vector3(a.cross(b).normalize())
+            .normalize();
+        assert!(actual.distance(expected) < 2e-6);
+        assert!(
+            pose[1]
+                .transform_vector3(Vec3::X)
+                .distance(parent.transform_vector3(Vec3::X * 2.0))
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn sampled_zero_crossing_and_nonfinite_composition_are_rejected() {
+        let node = Node::new(
+            None,
+            Mat4::IDENTITY,
+            gltf::scene::Transform::Decomposed {
+                translation: [0.0; 3],
+                rotation: Quat::IDENTITY.to_array(),
+                scale: [1.0; 3],
+            },
+        );
+        let clip = Clip {
+            start: 0.0,
+            end: 1.0,
+            channels: vec![Channel {
+                node: 0,
+                times: vec![0.0, 1.0],
+                keys: Keys::Scale(vec![Vec3::ONE, vec3(-1.0, 1.0, 1.0)]),
+                step: false,
+            }],
+        };
+        let sampled = clip.matrices(&[node], Sample::Fraction(0.5));
+        assert_eq!(
+            DrawTransform::prepare(sampled[0]).unwrap_err(),
+            TransformError::Singular
+        );
+        let large = Mat4::from_scale(Vec3::splat(1e30));
+        assert_eq!(
+            DrawTransform::prepare(large * large).unwrap_err(),
+            TransformError::NonFinite
+        );
+    }
+}

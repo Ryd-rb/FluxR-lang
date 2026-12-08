@@ -14,6 +14,7 @@ mod heightfield;
 mod inspection;
 mod mesh;
 mod swarm;
+mod transform_math;
 pub use application::Application;
 pub use application_peer::PeerRequest;
 pub use application_service::serve as application_service;

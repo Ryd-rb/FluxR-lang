@@ -539,13 +539,13 @@ pub(super) fn render(
                 set_default_camera();
             }
             Draw::Mesh(asset, at, yaw, scale, ground, light) => {
-                meshes.draw(asset, at, yaw, scale, ground, [light, eye])
+                meshes.draw(asset, at, yaw, scale, ground, [light, eye])?
             }
             Draw::Field(field, light, opacity, edge) => {
                 meshes.draw_field(field, light, eye, opacity, edge)?
             }
             Draw::Grid(index, light, opacity) => meshes.draw_grid(index, light, eye, opacity)?,
-            Draw::Sphere(sphere) => meshes.draw_sphere(sphere, eye),
+            Draw::Sphere(sphere) => meshes.draw_sphere(sphere, eye)?,
             Draw::Placed(placement) => {
                 placed.push(meshes.draw_placed(placement, eye)?);
             }
