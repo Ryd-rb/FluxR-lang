@@ -9,6 +9,7 @@ pub mod experiments;
 pub use experiments::inspection;
 pub mod input;
 pub mod inspection_transport;
+pub mod live_input;
 pub mod manifest;
 pub mod migration;
 pub mod physics;
@@ -69,7 +70,7 @@ pub fn native_identity() -> String {
 }
 
 pub fn capabilities() -> serde_json::Value {
-    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities(), "experiments": experiments::capabilities()})
+    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities(), "experiments": experiments::capabilities(), "authoring": author_transport::capabilities()})
 }
 
 #[derive(Clone, Debug, Serialize)]

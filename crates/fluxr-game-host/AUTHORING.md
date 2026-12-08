@@ -164,6 +164,16 @@ through a grant to another world. CPU readiness is not GPU/device qualification.
 
 ## Rendering, cleanup and scope
 
+Normal playable `GAME.json` mode uses these live controls: axis 0 is D minus A,
+axis 1 is W minus S, axis 2 is right-arrow minus left-arrow, and axis 3 is Space
+minus R. Each axis is -1, 0 or +1; holding both keys cancels that axis. Held bits
+0–7 are D, A, W, S, Right, Left, Space, R. Pressed/released bits refer to the last
+committed held snapshot, and catch-up delivers edges only on its first tick.
+The pure `live_input::snapshot` helper supplies the exact mapping to the native
+collector and snapshot tests without OS key injection. Tools worlds stay
+recorded-only even with `--render`; neither display mode nor capture polls live
+gameplay keys. Normal gameplay and deterministic Tools input remain separate.
+
 Headless mode reports capture unavailable. `--render` creates one real native
 window and uses the existing capture implementation after actual presentation
 boundaries. Configure a dedicated existing capture directory. A normal FLX-024

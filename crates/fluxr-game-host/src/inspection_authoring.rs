@@ -164,7 +164,7 @@ impl Tools<'_> {
         self.manager.client(client).is_ok()
     }
     pub fn author_capabilities(&self) -> Json {
-        json!({"protocol":"fluxr-game-authoring-v1","tools_protocol":PROTOCOL,"patch":true,"migration":true,"checkpoint_rollback":"inherits qualified Manager providers",
+        json!({"transport":crate::author_transport::capabilities(),"protocol":"fluxr-game-authoring-v1","tools_protocol":PROTOCOL,"patch":true,"migration":true,"checkpoint_rollback":"inherits qualified Manager providers",
             "semantic_assets":"Manager production profile: request/status/publish/cancel; qualification gates preserved","retained_artifacts":MAX_RETAINED,"per_client":MAX_PER_CLIENT,
             "preparation":"bounded synchronous owner operation using existing Rust checked frontend; no hard wall-clock preemption",
             "request_bytes":MAX_BYTES,"source_page_bytes":32768,"capture_available":self.rendering&&self.render_ready})

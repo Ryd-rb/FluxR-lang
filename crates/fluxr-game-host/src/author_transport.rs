@@ -17,6 +17,11 @@ use std::{
 };
 
 pub const PROTOCOL: &str = "fluxr-game-authoring-v1";
+pub fn capabilities() -> Json {
+    json!({"protocol":PROTOCOL,"schema":serde_json::from_str::<Json>(include_str!("../../../schemas/game-authoring-v1.json")).expect("authoring schema"),
+        "authentication":"trusted local named authors; credential required on every envelope","request_bytes":inspection::MAX_BYTES,
+        "stdio_queue":4,"rust_compilation_during_edits":false,"native_fault_sandbox":false})
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
