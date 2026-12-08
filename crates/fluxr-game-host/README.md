@@ -95,8 +95,9 @@ executable's own digest can be retained separately for deployment qualification.
 active game; stop is idempotent and expires its FLX-013 arena, releasing all
 resource slots. A fresh arena scope rejects old handles in the next session.
 Host shutdown/drop also invalidates a retained game's lease and resources.
-The publication module supplies local typed mutation handlers; network authority
-and a negotiated agent transport remain downstream.
+The publication module supplies local typed mutation handlers. The trusted-local
+[authoring front door](AUTHORING.md) exposes the accepted Manager/Tools APIs to
+authenticated local clients. Remote network authority remains downstream.
 
 `Game` retains `CodeGeneration`, `WorldGeneration`, immutable source/catalog bytes,
 the canonical asset root, typed service bindings and a primitive resource identity.
@@ -124,9 +125,11 @@ projection into the unchanged generated ABI, RNG, pause/step/reset/replay,
 provenance, state hashing, partial-progress receipts, catch-up overload and the
 explicit downstream boundary for FLX-018/019/020/021/024. Production effects must
 stage every service and reserve bounded resources before publication. Shared
-service roots, multiple worlds, migration, checkpoint recovery,
-checkpoint migration, experiment orchestration and an agent transport remain
-downstream work. Native physics hooks are implemented as described in PHYSICS.md.
+provider admission remains governed by [STATE.md](STATE.md) and
+[PROVIDER_PROFILE.md](PROVIDER_PROFILE.md). Multiple isolated worlds use
+[EXPERIMENTS.md](EXPERIMENTS.md); the additive [AUTHORING.md](AUTHORING.md) adapter
+provides checked patches/migrations, checkpoint/rollback and semantic assets over
+one bounded stdio owner pump. Native physics is described in PHYSICS.md.
 
 ## Outcomes and validation
 
@@ -158,3 +161,12 @@ Staged asset imports, generation lifetimes, headless admission and the no-build
 replacement fixture are documented in [ASSETS.md](ASSETS.md). The base executable
 manifest remains the primitive profile; native coordinators use the additive
 asset/Effects API without changing checked draw encodings.
+
+The executable accepts `--authoring CONFIG.json [--render]`. Four independently
+authenticated local clients can use one unchanged prebuilt host; the standard
+library broker, persistent SDK, CLI and external wire fixture are in
+`examples/authoring/`. This is trusted local development with logical world
+isolation, not a native fault sandbox. Normal playable `GAME.json` controls are
+D/A, W/S, Right/Left and Space/R on axes 0-3. Authoring/Tools worlds always use
+recorded input, including in rendered mode. See AUTHORING.md for bounds, exact
+key bits, credentials and provider/render qualification exclusions.
