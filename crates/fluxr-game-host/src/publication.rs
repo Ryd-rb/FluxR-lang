@@ -68,11 +68,20 @@ pub struct Generation {
     pub events: Vec<(String, i32)>,
     pub tasks: BTreeMap<String, TaskObservation>,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct TaskObservation {
     pub pin: TaskPin,
+    pub code_pin: fluxr::runtime::ModulePin,
+    pub code_revision: CodeRevision,
+    /// Historical tasks retain their actual code, including after publication.
+    #[serde(skip)]
+    pub code_generation: Arc<CodeGeneration>,
+    pub export: String,
+    pub interface_sha256: String,
+    pub state_schema_id: String,
     pub lifecycle: &'static str,
     pub state: Vec<i64>,
+    pub terminal_result: Option<Vec<i64>>,
 }
 impl Generation {
     pub fn task_world(&self) -> tasks::WorldPin {
@@ -280,9 +289,19 @@ impl Capture {
         let pinned = runtime
             .capture_pinned(&snapshot.pin())
             .map_err(|e| Fault::runtime(e.error))?;
+        let revision = CodeRevision {
+            program_snapshot: candidate.snapshot().id().to_string(),
+            modules: vec![ModulePin {
+                name: info.name,
+                revision: info.revision.to_string(),
+                source_sha256: info.source_sha256,
+                native_digest: info.native_digest,
+            }],
+        };
         let code = Arc::new(CodeGeneration {
             snapshot,
             pinned,
+            revision: revision.clone(),
             owner: self.code.owner.clone(),
             source: source.to_string(),
             state_descriptor: descriptor,
@@ -297,15 +316,6 @@ impl Capture {
                 "prepared closure exceeds code reservation",
             ));
         }
-        let revision = CodeRevision {
-            program_snapshot: candidate.snapshot().id().to_string(),
-            modules: vec![ModulePin {
-                name: info.name,
-                revision: info.revision.to_string(),
-                source_sha256: info.source_sha256,
-                native_digest: info.native_digest,
-            }],
-        };
         Ok(PreparedPatch {
             candidate,
             code,
@@ -370,6 +380,7 @@ pub struct Coordinator {
     queue: VecDeque<(String, PreparedPatch)>,
     audit: VecDeque<Decision>,
     tasks: BTreeMap<String, Task>,
+    task_codes: BTreeMap<String, Arc<CodeGeneration>>,
     bounds: Bounds,
     serial: u64,
     accepted: u64,
@@ -430,6 +441,7 @@ impl Coordinator {
             queue: VecDeque::new(),
             audit: VecDeque::new(),
             tasks: BTreeMap::new(),
+            task_codes: BTreeMap::new(),
             bounds,
             serial: 0,
             accepted: 0,
@@ -494,6 +506,15 @@ impl Coordinator {
         Ok(id)
     }
     fn reserve(&mut self) -> Result<()> {
+        if self.game.stopped
+            || !self
+                .game
+                .world
+                .alive
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(fault("stopped", "world session has stopped"));
+        }
         self.history.retain(|w| w.strong_count() > 0);
         self.codes.retain(|w| w.strong_count() > 0);
         let retained = self.history.len() + 1 + usize::from(Arc::strong_count(&self.active) > 1);
@@ -522,6 +543,12 @@ impl Coordinator {
                     id.clone(),
                     TaskObservation {
                         pin: t.pin().clone(),
+                        code_pin: t.code_pin(),
+                        code_revision: self.task_codes[id].revision.clone(),
+                        code_generation: self.task_codes[id].clone(),
+                        export: t.export().into(),
+                        interface_sha256: t.interface_sha256().into(),
+                        state_schema_id: t.schema().id.clone(),
                         lifecycle: match t.lifecycle() {
                             tasks::Lifecycle::Runnable => "runnable",
                             tasks::Lifecycle::Running => "running",
@@ -531,6 +558,7 @@ impl Coordinator {
                             tasks::Lifecycle::Cancelled => "cancelled",
                         },
                         state: t.state().cells.clone(),
+                        terminal_result: t.terminal_result().map(|s| s.cells.clone()),
                     },
                 )
             })
@@ -748,6 +776,7 @@ impl Coordinator {
         )
         .map_err(task_fault)?;
         self.tasks.insert(id.clone(), task);
+        self.task_codes.insert(id.clone(), self.game.code.clone());
         self.refresh(self.active.memory.clone(), self.active.events.clone());
         Ok(id)
     }

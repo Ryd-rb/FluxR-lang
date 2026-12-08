@@ -151,6 +151,9 @@ audit decisions. Configurable maxima are checked. Logical effects retain at most
 1,024 memory IDs and 1,024 events; task state/commands/fuel retain FLX-017 bounds.
 Old observation retention applies backpressure before mutation. Generations and
 assets are released by ordinary reference ownership, never forced reclamation.
+Task records and their immutable observations retain the actual historical code
+owner, complete code revision, interface/schema identity and terminal outcome;
+those code owners remain charged to the same code-byte reservation after patches.
 There is no unbounded completed-result history or implicit task-ID reuse.
 
 Accounted code bytes are an explicit budget measure, not allocator or process

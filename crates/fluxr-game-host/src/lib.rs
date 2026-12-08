@@ -137,6 +137,7 @@ pub struct WorldPin {
 pub struct CodeGeneration {
     snapshot: ModuleSnapshot,
     pinned: fluxr::runtime::PinnedSnapshot,
+    pub revision: CodeRevision,
     owner: Owner,
     pub source: String,
     pub state_descriptor: Vec<u8>,
@@ -362,6 +363,7 @@ impl Host {
             code: Arc::new(CodeGeneration {
                 snapshot,
                 pinned,
+                revision: pin.code_revision.clone(),
                 owner,
                 source,
                 state_descriptor,

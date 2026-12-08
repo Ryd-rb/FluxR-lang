@@ -436,6 +436,65 @@ fn terminal_task_fault_commits_control_revision_and_preserves_gameplay() {
 }
 
 #[test]
+fn terminal_outcomes_retain_historical_code_identity_and_code_reservation() {
+    let (_host, mut c) = coordinator(Bounds::default());
+    let initial_bytes = c.inspect().retained_code_bytes;
+    let old = c.generation().world.pin().code_revision.clone();
+    let id = c
+        .admit_task(
+            "done".into(),
+            StateSchema {
+                id: "counter@v1".into(),
+                tag: 17,
+                cells: 1,
+            },
+            State {
+                schema_id: "counter@v1".into(),
+                cells: vec![4],
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let work = c
+        .begin_task(&id, tasks::Input::Ready(vec![]), Default::default())
+        .unwrap();
+    let commit = c.prepare_task(&id, work.execute()).unwrap();
+    c.publish_task(&id, commit).unwrap();
+    c.queue(patch(&c.capture(), 9, StatePolicy::Independent))
+        .unwrap();
+    assert!(c.activate_next().unwrap().accepted);
+    tick(&mut c);
+    let current = c.generation();
+    let historical = &current.tasks[&id];
+    assert_eq!(historical.lifecycle, "done");
+    assert_eq!(historical.terminal_result, Some(vec![4]));
+    assert_eq!(historical.code_revision, old);
+    assert_eq!(historical.code_generation.revision, old);
+    assert_ne!(historical.code_revision, current.world.pin().code_revision);
+    assert!(c.inspect().retained_code_bytes > initial_bytes);
+}
+
+#[test]
+fn expired_session_cannot_publish_delayed_task_or_admit_more_work() {
+    let (mut host, mut c) = coordinator(Bounds::default());
+    let id = task(&mut c);
+    let work = c
+        .begin_task(&id, tasks::Input::Ready(vec![8]), Default::default())
+        .unwrap();
+    let commit = c.prepare_task(&id, work.execute()).unwrap();
+    let before = c.generation();
+    host.shutdown();
+    assert!(c.publish_task(&id, commit).is_err());
+    assert!(
+        c.begin_task(&id, tasks::Input::Ready(vec![8]), Default::default())
+            .is_err()
+    );
+    assert_eq!(c.generation().world.pin(), before.world.pin());
+    assert_eq!(c.generation().memory, before.memory);
+    assert_eq!(c.task(&id).unwrap().state().cells, vec![0]);
+}
+
+#[test]
 fn retained_generations_and_audit_are_bounded_and_measured_under_repeated_patches() {
     let (_host, mut c) = coordinator(Bounds {
         retained_generations: 2,
