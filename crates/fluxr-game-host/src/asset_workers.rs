@@ -21,6 +21,7 @@ pub(crate) struct Progress {
 }
 pub(crate) struct Job {
     pub id: u64,
+    pub device: bool,
     pub root: PathBuf,
     pub source: Source,
     pub cancel: Arc<AtomicBool>,
@@ -33,6 +34,7 @@ pub(crate) struct Completion {
 }
 pub(crate) struct Imported {
     pub cpu: CpuAsset,
+    pub presentation_bytes: usize,
     pub digest: String,
     pub lease: Lease,
     pub snapshot_ns: u64,
@@ -135,7 +137,11 @@ fn import(mut job: Job) -> Result<Imported, String> {
         progress.digest = Some(digest.clone());
         progress.snapshot_ns = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
     }
-    let charge = asset_data::inspect(&bytes, job.source.format)?;
+    let mut charge = asset_data::inspect(&bytes, job.source.format)?;
+    let presentation_bytes = charge.device;
+    if !job.device {
+        charge.device = 0;
+    }
     if !charge.fits(job.lease.charge()) {
         return Err("decoded asset admission budget".into());
     }
@@ -157,10 +163,17 @@ fn import(mut job: Job) -> Result<Imported, String> {
     drop(bytes);
     job.lease.shrink(Charge {
         source: 0,
+        // Audio decoder samples/setup scratch have been dropped. The retained
+        // normalized PCM Vec is the only owned CPU allocation in this variant.
+        cpu: match &cpu {
+            CpuAsset::Audio(pcm) => pcm.capacity().saturating_add(128).min(charge.cpu),
+            _ => charge.cpu,
+        },
         ..charge
     });
     Ok(Imported {
         cpu,
+        presentation_bytes,
         digest,
         lease: job.lease,
         snapshot_ns,

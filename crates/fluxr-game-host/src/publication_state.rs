@@ -1245,4 +1245,181 @@ mod tests {
         c.publish_task(&id, commit).unwrap();
         assert_eq!(c.task(&id).unwrap().state().cells, vec![4]);
     }
+
+    #[test]
+    fn composed_provider_final_authority_failure_keeps_native_assets_and_work() {
+        use crate::assets::{Source, Status};
+        use fluxr::native_runtime::asset_data::Format;
+        // Build an independent actual physics/audio world; test order cannot
+        // supply resources, and no device or image initialization is needed.
+        let root = std::path::PathBuf::from(std::env::var_os("FLUXR_GAME_TEST_ROOT").unwrap())
+            .join(format!("provider-final-cas-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        let source = format!(
+            "{}\nrec TaskState 2 schema uint cells list int\nrec TaskCommand 3 op uint id list uint value int\nrec TaskYield 2 state record TaskState commands list record TaskCommand\nenum TaskOutcome 3 Continue record TaskYield Waiting record TaskYield Done record TaskYield\npub keep 2 state record TaskState eventdata list int enum TaskOutcome ret wrap TaskOutcome Continue new TaskYield 2 state list record TaskCommand 0\n",
+            include_str!("../tests/physics_script.fluxr")
+        );
+        std::fs::write(root.join("game.fluxr"), &source).unwrap();
+        std::fs::write(
+            root.join("assets/catalog.json"),
+            include_bytes!("../examples/minimal/assets/catalog.json"),
+        )
+        .unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/minimal/game.json")).unwrap();
+        manifest["state_schema_id"] = "physics@v1".into();
+        manifest["state_entities"] = serde_json::json!([[0]]);
+        manifest["required_capabilities"] = serde_json::json!([
+            "render.primitives",
+            "game_entity_create",
+            "game_entity_snapshot",
+            "game_physics_box",
+            "game_physics_capsule",
+            "game_character_move"
+        ]);
+        std::fs::write(
+            root.join("game.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        // An actual CPU audio asset uses no renderer/device and no image data.
+        let mut wav = b"RIFF".to_vec();
+        wav.extend(40u32.to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(3u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(44100u32.to_le_bytes());
+        wav.extend((44100u32 * 4).to_le_bytes());
+        wav.extend(4u16.to_le_bytes());
+        wav.extend(32u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(4u32.to_le_bytes());
+        wav.extend(0.1f32.to_le_bytes());
+        std::fs::write(root.join("assets/cue.wav"), wav).unwrap();
+        let mut host = crate::Host::new();
+        let game = host.load(&root.join("game.json")).unwrap();
+        let mut c = Coordinator::new(game, Default::default()).unwrap();
+        let game_schema = schema(
+            "physics@v1",
+            vec![
+                ("entity", Shape::Handle(fluxr::game_api::Kind::Entity)),
+                ("steps", Shape::I64),
+                ("health", Shape::I64),
+                ("pickup", Shape::I64),
+                (
+                    "position",
+                    Shape::List {
+                        item: Box::new(Shape::F32),
+                        max: 3,
+                    },
+                ),
+            ],
+        );
+        c.configure_checkpoints(game_schema.clone(), BTreeMap::new())
+            .unwrap();
+        let base = c.game.world.pin.clone();
+        let ticket = c
+            .asset_request(
+                &base,
+                8,
+                Source {
+                    path: "cue.wav".into(),
+                    format: Format::Audio,
+                    clips: vec![],
+                    anchors: vec![],
+                    semantic: true,
+                },
+                Default::default(),
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let receipt = c.asset_status(&ticket).unwrap();
+            if receipt.status != Status::Loading {
+                assert_eq!(receipt.status, Status::Ready, "{receipt:?}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        c.asset_publish(&base, &ticket).unwrap();
+        let (asset, pin) = c.asset_pin(8).unwrap();
+        let entity = c.game.world.physics.logical_resources[&2];
+        let id = c
+            .admit_task(
+                "keep".into(),
+                tasks::step::StateSchema {
+                    id: "physics@v1".into(),
+                    tag: 17,
+                    cells: 2,
+                },
+                tasks::step::State {
+                    schema_id: "physics@v1".into(),
+                    cells: vec![entity as i64, asset.to_wire() as i64],
+                },
+                Default::default(),
+            )
+            .unwrap();
+        let task_schema = schema(
+            "physics@v1",
+            vec![
+                ("entity", Shape::Handle(fluxr::game_api::Kind::Entity)),
+                ("asset", Shape::Handle(fluxr::game_api::Kind::Asset)),
+            ],
+        );
+        c.configure_checkpoints(game_schema, BTreeMap::from([(id.clone(), task_schema)]))
+            .unwrap();
+        let before = c.generation();
+        let native_before = c
+            .game
+            .services
+            .lock()
+            .unwrap()
+            .physics
+            .snapshot(crate::physics::MAX_BYTES)
+            .unwrap();
+        let data = c.checkpoint_data().unwrap();
+        let capture = c.asset_capture().unwrap();
+        let doc = SourceDocument::parse(&source).unwrap();
+        let foreign = VersionedProgram::new(c.program.snapshot().clone());
+        let candidate = foreign
+            .capture()
+            .prepare_replacement(authoring_snapshot(&doc).unwrap());
+        let work = c
+            .begin_task(&id, tasks::Input::Ready(vec![]), Default::default())
+            .unwrap();
+        let error = c
+            .restore_data(
+                data,
+                c.game.code.clone(),
+                candidate,
+                None,
+                capture,
+                c.game.world.state_entities.clone(),
+                RollbackMode::LogicalState,
+                &Cancellation::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "publication_conflict");
+        assert_eq!(c.generation().world.pin(), before.world.pin());
+        assert_eq!(
+            c.game
+                .services
+                .lock()
+                .unwrap()
+                .physics
+                .snapshot(crate::physics::MAX_BYTES)
+                .unwrap(),
+            native_before
+        );
+        c.validate_asset(asset).unwrap();
+        assert!(pin.generation().device().is_none());
+        let commit = c.prepare_task(&id, work.execute()).unwrap();
+        c.publish_task(&id, commit).unwrap();
+        assert_eq!(
+            c.task(&id).unwrap().state().cells,
+            vec![entity as i64, asset.to_wire() as i64]
+        );
+    }
 }

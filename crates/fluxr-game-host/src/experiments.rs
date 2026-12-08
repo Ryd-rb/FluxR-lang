@@ -79,6 +79,8 @@ pub struct Budget {
     pub checkpoint_bytes: usize,
     pub native_jobs: usize,
     pub asset_bytes: usize,
+    /// Private source/decode workspace; committed CPU pins charge state roots.
+    pub asset_import_bytes: usize,
     pub gpu_bytes: usize,
     pub global_reserved_bytes: usize,
     pub bytes_per_agent: usize,
@@ -120,6 +122,7 @@ impl Default for Budget {
             // One authenticated, private CPU-asset preparation; no VM job route.
             native_jobs: 1,
             asset_bytes: 4 * 1024 * 1024,
+            asset_import_bytes: 80 * 1024 * 1024,
             gpu_bytes: 0,
             global_reserved_bytes: 3 * 1024 * 1024 * 1024,
             bytes_per_agent: 768 * 1024 * 1024,
@@ -140,7 +143,7 @@ impl Budget {
             )
             .saturating_add(self.checkpoint_bytes)
             .saturating_add(self.asset_bytes)
-            .saturating_add(self.native_jobs.saturating_mul(self.asset_bytes))
+            .saturating_add(self.native_jobs.saturating_mul(self.asset_import_bytes))
             .saturating_add(self.output_bytes.min(usize::MAX as u64) as usize)
             .saturating_add(self.checked_quantum.cells.saturating_mul(128))
             .saturating_add(crate::physics::MAX_BYTES * 8)
@@ -264,6 +267,12 @@ pub struct Pressure {
     pub reserved_tasks: usize,
     pub outstanding_quanta: u64,
     pub rejected: u64,
+}
+#[derive(Debug, Serialize)]
+pub struct ProviderRetention {
+    pub retained_state_bytes: usize,
+    pub retained_generations: usize,
+    pub state_limit_bytes: usize,
 }
 struct Registry {
     worlds: Vec<Weak<Lifetime>>,
@@ -738,17 +747,18 @@ impl Manager {
         }
         charge(&world.0.revisions, 1, self.budget.revisions)?;
         let _running = self.quantum(world, self.budget.checked_quantum.instructions)?;
-        let half = self.budget.asset_bytes / 2;
-        let quarter = (half / 2).min(32 << 20);
+        let source_bytes = (self.budget.asset_import_bytes / 5).min(32 << 20);
+        let cpu_bytes = self.budget.asset_import_bytes.saturating_sub(source_bytes);
         let budget = crate::assets::Budget {
             total: fluxr::native_runtime::asset_data::Charge {
-                source: half,
-                cpu: half,
+                source: source_bytes,
+                cpu: cpu_bytes,
                 device: 0,
             },
             per_asset: fluxr::native_runtime::asset_data::Charge {
-                source: quarter,
-                cpu: quarter,
+                source: source_bytes,
+                // Leave aggregate room for the imported current bindings.
+                cpu: cpu_bytes / 4 * 3,
                 device: 0,
             },
             tickets: 32,
@@ -819,6 +829,16 @@ impl Manager {
         self.authorize(client, world)?;
         try_lock(&world.0.owned)?.coordinator.asset_pin(asset_id)
     }
+    pub fn provider_retention(&self, client: &Client, world: &World) -> Result<ProviderRetention> {
+        self.authorize(client, world)?;
+        let owned = try_lock(&world.0.owned)?;
+        let inspection = owned.coordinator.inspect();
+        Ok(ProviderRetention {
+            retained_state_bytes: inspection.retained_state_bytes,
+            retained_generations: inspection.retained_generations,
+            state_limit_bytes: self.budget.coordinator.retained_state_bytes,
+        })
+    }
     pub fn validate_semantic_asset(
         &self,
         client: &Client,
@@ -827,6 +847,21 @@ impl Manager {
     ) -> Result<()> {
         self.authorize(client, world)?;
         try_lock(&world.0.owned)?.coordinator.validate_asset(handle)
+    }
+    /// Exact-pin, read-only view of the last committed intents. Asset/code/state
+    /// publication must clear this cache before exposing its new observation.
+    pub fn committed_scene(
+        &self,
+        client: &Client,
+        world: &World,
+        expected: &WorldPin,
+    ) -> Result<Arc<Vec<Value>>> {
+        self.authorize(client, world)?;
+        let owned = try_lock(&world.0.owned)?;
+        if owned.coordinator.game.world.pin() != expected {
+            return Err(fault("state_conflict", "scene input pin changed"));
+        }
+        Ok(lock(&world.0.draws)?.clone())
     }
     pub fn fork(&self, client: &Client, checkpoint: &Checkpoint) -> Result<World> {
         self.fork_with_provider(client, checkpoint, ForkProvider::QualifiedCheckpoint)
@@ -899,12 +934,14 @@ impl Manager {
         }
         let _running = self.quantum(world, 4_000_000)?;
         let mut owned = try_lock(&world.0.owned)?;
+        let mut draws = lock(&world.0.draws)?;
+        let mut cached = lock(&world.0.cached)?;
+        let empty = Arc::new(vec![]);
         let receipt = owned
             .coordinator
             .migrate(proposal.transition, cancellation, progress)?;
-        owned.coordinator.mute_conformance_jobs()?;
-        *lock(&world.0.draws)? = Arc::new(vec![]);
-        self.update(world, &owned.coordinator)?;
+        *draws = empty;
+        *cached = observe(&owned.coordinator, world.0.reserved);
         Ok(receipt)
     }
     /// An owner grants only proposal authority, never the mutable registry or
