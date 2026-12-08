@@ -22,6 +22,13 @@ Generated from `schemas/game-api-v1.json`. Conformance bodies are bounded in-mem
 | `game_job_cancel` | `(ticket uint) -> unit` | Transaction | jobs |
 | `game_events_take` | `(count uint) -> list uint` | Transaction | gameplay |
 | `game_diagnostic` | `(code uint) -> unit` | Transaction | diagnostics |
+| `game_physics_box` | `(entity uint half_x float half_y float half_z float membership uint filter uint sensor uint) -> unit` | Transaction | physics |
+| `game_physics_capsule` | `(entity uint radius float half_segment float membership uint filter uint) -> unit` | Transaction | physics |
+| `game_character_move` | `(entities list uint xs list float ys list float zs list float) -> unit` | Transaction | physics |
+| `game_character_grounded` | `(entity uint) -> uint` | Snapshot | physics |
+| `game_physics_ray` | `(x float y float z float dx float dy float dz float distance float membership_mask uint) -> list uint` | Snapshot | physics |
+| `game_physics_events` | `(count uint) -> list uint` | Transaction | physics |
+| `game_physics_event_count` | `() -> uint` | Snapshot | physics |
 
 ## Per-service behavior and examples
 
@@ -134,3 +141,45 @@ Example arguments: `[1]`.
 Append bounded event; no native logging before commit.
 
 Example arguments: `[1]`.
+
+### `game_physics_box`
+
+Attach one axis-aligned static box; positive half extents [0.001,1000] metres; 32-bit reciprocal collision masks; sensor 0 or 1. Reject existing collider.
+
+Example arguments: `["entity", 1.0, 1.0, 1.0, 1, 4294967295, 0]`.
+
+### `game_physics_capsule`
+
+Attach one Y-up kinematic capsule; radius and half segment [0.001,1000] metres. Rapier move-and-slide; no implicit gravity, autostep or dynamics.
+
+Example arguments: `["entity", 0.5, 0.5, 1, 4294967295]`.
+
+### `game_character_move`
+
+Queue one displacement per capsule per tick, applied in logical-ID order at 60 Hz. Equal lengths, unique capsules, at most 1000 metres per component. Entire batch preflighted. Include downward movement to model gravity in checked gameplay.
+
+Example arguments: `[["entity"], [0.1], [-0.1], [0.0]]`.
+
+### `game_character_grounded`
+
+0 airborne, 1 grounded after the last accepted backend tick. Movement/query callbacks before step observe the previous result.
+
+Example arguments: `["entity"]`.
+
+### `game_physics_ray`
+
+Closest solid or sensor hit, normalized nonzero direction, distance [0,100000] metres; empty means miss. Membership mask is 32 bits; equal-distance ties use smallest logical ID. Queries see staged teleports/creation and previous accepted capsule movement.
+
+Example arguments: `[0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 100.0, 4294967295]`.
+
+### `game_physics_events`
+
+Consume up to count <=51 complete FIFO events; each is [tick, entity_a, entity_b, trigger_0_or_1, began_0_or_1]. Events ordered by tick, logical entity pair, trigger, end before begin. Destruction purges all references to that entity. Event queue capacity 1024 rejects entire tick with game_busy, never silently drops. Read game_physics_event_count for remaining events.
+
+Example arguments: `[1]`.
+
+### `game_physics_event_count`
+
+Number of unread complete contact/trigger events; use with bounded event reads to detect remaining backlog.
+
+Example arguments: `[]`.

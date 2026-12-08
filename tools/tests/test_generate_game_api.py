@@ -34,7 +34,7 @@ class GeneratorTests(unittest.TestCase):
 
     def test_catalog_has_all_profile_contracts(self):
         schema = json.loads((ROOT / "schemas/game-api-v1.json").read_text())
-        self.assertEqual(len(schema["services"]),18)
+        self.assertEqual(len(schema["services"]),25)
         for service in schema["services"]:
             self.assertEqual(len(service["params"]),len(service["example"]))
             self.assertTrue(service["permission"])

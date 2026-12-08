@@ -65,6 +65,7 @@ pub struct Arena<T> {
     alive: bool,
     slots: Vec<Slot<T>>,
     max: usize,
+    revision: u64,
 }
 static NEXT_SCOPE: AtomicU32 = AtomicU32::new(1);
 impl<T> Arena<T> {
@@ -99,15 +100,37 @@ impl<T> Arena<T> {
             alive: true,
             slots: Vec::new(),
             max,
+            revision: 0,
         })
     }
     pub fn owner(&self) -> &Owner {
         &self.owner
     }
+    pub fn validate_live(&self) -> Result<(), ApiError> {
+        if self.alive {
+            Ok(())
+        } else {
+            Err(ApiError::ExpiredSession)
+        }
+    }
+    /// Synchronize a coordinator's global resource counter after another native
+    /// service published a resource generation. Never permit a rewind.
+    pub fn synchronize_resource_generation(&mut self, generation: u64) -> Result<(), ApiError> {
+        self.validate_live()?;
+        if generation < self.owner.resource_generation {
+            return Err(ApiError::StaleResult);
+        }
+        if generation != self.owner.resource_generation {
+            self.revision = self.revision.checked_add(1).ok_or(ApiError::Exhausted)?;
+            self.owner.resource_generation = generation;
+        }
+        Ok(())
+    }
     pub fn insert(&mut self, kind: Kind, logical: u64, value: T) -> Result<Handle, ApiError> {
         if !self.alive {
             return Err(ApiError::ExpiredSession);
         }
+        let revision = self.revision.checked_add(1).ok_or(ApiError::Exhausted)?;
         if self
             .slots
             .iter()
@@ -133,6 +156,7 @@ impl<T> Arena<T> {
         };
         let slot = &mut self.slots[index];
         slot.value = Some((kind, logical, value));
+        self.revision = revision;
         Ok(Handle(
             (u64::from(self.scope) << 40)
                 | ((kind as u64) << 32)
@@ -170,11 +194,14 @@ impl<T> Arena<T> {
     }
     pub fn get_mut(&mut self, handle: Handle, kind: Kind) -> Result<&mut T, ApiError> {
         let index = self.index(handle, kind)?;
+        self.revision = self.revision.checked_add(1).ok_or(ApiError::Exhausted)?;
         Ok(&mut self.slots[index].value.as_mut().unwrap().2)
     }
     pub fn remove(&mut self, handle: Handle, kind: Kind) -> Result<(), ApiError> {
         let index = self.index(handle, kind)?;
+        let revision = self.revision.checked_add(1).ok_or(ApiError::Exhausted)?;
         self.advance_resource_generation()?;
+        self.revision = revision;
         let slot = &mut self.slots[index];
         slot.value = None;
         slot.generation = slot.generation.saturating_add(1);
@@ -207,6 +234,20 @@ impl<T> Arena<T> {
 }
 
 impl<T: Clone> Arena<T> {
+    /// Capture a private service transaction. This is deliberately not Clone:
+    /// a transaction can only be installed into its originating incarnation.
+    pub fn prepare_transaction(&self) -> ArenaTransaction<T> {
+        ArenaTransaction(self.clone_for_staging(), self.revision)
+    }
+    pub fn commit_transaction(&mut self, staged: ArenaTransaction<T>) -> Result<(), ApiError> {
+        if !self.same_incarnation(&staged.0) || self.revision != staged.1 {
+            return Err(ApiError::StaleResult);
+        }
+        let revision = self.revision.checked_add(1).ok_or(ApiError::Exhausted)?;
+        *self = staged.0;
+        self.revision = self.revision.max(revision);
+        Ok(())
+    }
     pub(crate) fn clone_for_staging(&self) -> Self {
         Self {
             owner: self.owner.clone(),
@@ -214,7 +255,23 @@ impl<T: Clone> Arena<T> {
             alive: self.alive,
             slots: self.slots.clone(),
             max: self.max,
+            revision: self.revision,
         }
+    }
+}
+
+/// Staged table access for native service adapters. No conversion into an
+/// independent owning arena is provided; restore/fork must issue a fresh scope.
+pub struct ArenaTransaction<T>(Arena<T>, u64);
+impl<T> std::ops::Deref for ArenaTransaction<T> {
+    type Target = Arena<T>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl<T> std::ops::DerefMut for ArenaTransaction<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
     }
 }
 

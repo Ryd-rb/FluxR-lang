@@ -7,7 +7,7 @@ mod generated;
 mod handles;
 use crate::runtime::{Runtime, RuntimeError, Type, Value};
 pub use generated::*;
-pub use handles::{Arena, Handle, Kind, Owner};
+pub use handles::{Arena, ArenaTransaction, Handle, Kind, Owner};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
