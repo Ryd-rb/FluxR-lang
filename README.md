@@ -32,7 +32,11 @@ emission directories. Fetch the locked dependencies before using offline build
 mode. The builder's `--online` option permits dependency retrieval when needed.
 The emitted executable runs without Python, Cargo or rustc.
 
-The Python command `python3 -B tools/fluxr.py build` provides the same builder.
+The Python command `python3 -B tools/fluxr.py build` provides the same builder;
+supply `--compiler` or `FLUXR_COMPILER` with an already built compatible CLI.
+`python3 -B tools/fluxr.py check PROJECT --compiler CLI` checks through Rust
+without Cargo, rustc or generated Rust. Legacy `emit`/`export` are explicitly
+unchecked projections. See the [frontend contract](docs/frontend-v1.md).
 It includes the exact runtime, validates the source catalog, binds eligible AOT
 exports to their checked source identity, and enters the application. Exports
 outside the AOT subset use the VM and report that execution route.

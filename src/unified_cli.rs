@@ -21,6 +21,7 @@ const MAX_WIRE: usize = 2 * 1024 * 1024;
 
 pub const USAGE: &str = "FluxR — one language, one injectable runtime\n\
 usage: fluxr-cli version\n\
+       fluxr-cli frontend-json < REQUEST.json\n\
        fluxr-cli run SOURCE EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
        fluxr-cli test-suite CATALOG [OPTIONS]\n\
        fluxr-cli test SOURCE REPLAY\n\
@@ -60,6 +61,7 @@ pub fn accepts(args: &[String]) -> bool {
                     | "import"
                     | "build"
                     | "internal-emit-aot"
+                    | "frontend-json"
             )
         })
 }
@@ -329,6 +331,7 @@ fn emit_aot(path: &str, output: &str) -> Result<(), Box<dyn Error>> {
         &mut io::stdout().lock(),
         &serde_json::json!({
             "language_version":fluxr::runtime::LANGUAGE_VERSION,
+            "compiler_contract":fluxr::structured::frontend::COMPILER_CONTRACT,
             "source_sha256":format!("{:x}",Sha256::digest(text.as_bytes())),
             "exports":exports,"output":output
         }),
@@ -343,6 +346,15 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     };
     let rest = &args[1..];
     match (command.as_str(), rest) {
+        ("frontend-json", []) => {
+            use fluxr::structured::frontend::{MAX_REQUEST_BYTES, handle_json};
+            let mut input = Vec::new();
+            io::stdin()
+                .take(MAX_REQUEST_BYTES as u64 + 1)
+                .read_to_end(&mut input)?;
+            let output = handle_json(&input);
+            io::stdout().lock().write_all(&output)?;
+        }
         ("help" | "--help" | "-h", []) => println!("{USAGE}"),
         ("version" | "--version", []) => {
             write_json(

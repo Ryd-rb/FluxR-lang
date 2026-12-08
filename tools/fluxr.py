@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import time
 
@@ -51,6 +52,127 @@ BINARY = {"add": "+", "sub": "-", "mul": "*", "div": "/", "rem": "%",
 
 class NativeError(ValueError):
     pass
+
+
+FRONTEND_CONTRACT = "fluxr-checked-frontend-v1"
+FRONTEND_LIMITS = {"documents": 256, "source_bytes": MAX_SOURCE,
+                   "request_bytes": 6 * MAX_SOURCE + 128 * 1024,
+                   "response_bytes": 2 * 1024 * 1024, "diagnostics": 1}
+
+
+class FrontendError(NativeError):
+    def __init__(self, message, diagnostic=None):
+        self.diagnostic = diagnostic
+        super().__init__(message)
+
+
+def compiler_exchange(command, request, timeout):
+    """Bound both pipes while the supplied compiler runs; never invoke a shell."""
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise FrontendError("frontend tooling: timeout must be finite and positive")
+    if len(request) > FRONTEND_LIMITS["request_bytes"]:
+        raise FrontendError("frontend tooling: request exceeds byte limit")
+    chunks, overflow, failures = {}, threading.Event(), []
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as error:
+        raise FrontendError(f"frontend transport: cannot start supplied compiler: {error}") from error
+    def read(name, stream, limit):
+        try:
+            data = bytearray()
+            while True:
+                part = stream.read1(min(65536, limit + 1 - len(data)))
+                if not part: break
+                data.extend(part)
+                if len(data) > limit:
+                    overflow.set(); process.kill(); break
+            chunks[name] = bytes(data)
+        except OSError as error: failures.append(error)
+        finally: stream.close()
+    def write():
+        try:
+            process.stdin.write(request); process.stdin.close()
+        except (BrokenPipeError, OSError):
+            process.stdin.close()
+    workers = [threading.Thread(target=read, args=("stdout", process.stdout, FRONTEND_LIMITS["response_bytes"]), daemon=True),
+               threading.Thread(target=read, args=("stderr", process.stderr, 65536), daemon=True),
+               threading.Thread(target=write, daemon=True)]
+    for worker in workers: worker.start()
+    try:
+        code = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        process.kill(); process.wait()
+        raise FrontendError("frontend transport: compiler timeout") from error
+    finally:
+        for worker in workers: worker.join(timeout=1)
+    if any(worker.is_alive() for worker in workers) or failures:
+        raise FrontendError("frontend transport: incomplete compiler pipes")
+    if overflow.is_set(): raise FrontendError("frontend transport: oversized compiler response/log")
+    if code != 0: raise FrontendError(f"frontend transport: compiler exited {code}")
+    return chunks["stdout"]
+
+
+def frontend_type(value, depth=0):
+    if depth >= 32: return False
+    if isinstance(value, str): return value in {"unit", "bool", "i64", "u64", "f32"}
+    if not isinstance(value, dict) or len(value) != 1: return False
+    tag, child = next(iter(value.items()))
+    return (tag == "list" and frontend_type(child, depth + 1) or
+            tag in {"record", "enum"} and isinstance(child, str) and
+            re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", child) is not None)
+
+
+class Frontend:
+    """Reusable client for an installed, explicitly selected compiler contract."""
+    def __init__(self, compiler=None, timeout=30):
+        selected = compiler or os.environ.get("FLUXR_COMPILER")
+        if not selected:
+            raise FrontendError("frontend tooling: supply --compiler or FLUXR_COMPILER with an already built fluxr-cli; bootstrap is a separate installation step")
+        self.compiler = Path(selected).resolve()
+        if not self.compiler.is_file() or not os.access(self.compiler, os.X_OK):
+            raise FrontendError("frontend tooling: supplied compiler is unavailable; install/build fluxr-cli separately")
+        self.timeout = timeout
+        self.identity = {"path": str(self.compiler), "sha256": sha(read_regular(self.compiler, 128 * 1024 * 1024)),
+                         "contract": FRONTEND_CONTRACT, "protocol": 1}
+        self.request("contract", [])
+
+    def request(self, operation, documents):
+        request = json.dumps({"protocol": 1, "operation": operation, "documents": documents}, ensure_ascii=False).encode()
+        raw = compiler_exchange([str(self.compiler), "frontend-json"], request, self.timeout)
+        try:
+            result = json.loads(raw, object_pairs_hook=no_duplicates,
+                                parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+        except (ValueError, UnicodeError) as error:
+            raise FrontendError("frontend transport: malformed/truncated JSON response") from error
+        fields = {"protocol", "compiler_contract", "language_version", "diagnostic_schema", "limits", "ok", "status", "documents", "diagnostic", "error"}
+        if (not isinstance(result, dict) or set(result) != fields or type(result["protocol"]) is not int or
+            result["protocol"] != 1 or result["compiler_contract"] != FRONTEND_CONTRACT or
+            type(result["language_version"]) is not int or result["language_version"] != 1 or
+            type(result["diagnostic_schema"]) is not int or result["diagnostic_schema"] != 1 or
+            result["limits"] != FRONTEND_LIMITS or type(result["ok"]) is not bool):
+            raise FrontendError("frontend tooling: incompatible compiler contract; install a compatible prebuilt compiler")
+        if not result["ok"]:
+            if result["documents"] != []: raise FrontendError("frontend transport: failure returned metadata")
+            diagnostic = result["diagnostic"]
+            if result["status"] == "rejected" and isinstance(diagnostic, dict) and diagnostic.get("schema_version") == 1:
+                raise FrontendError(json.dumps(diagnostic, ensure_ascii=False), diagnostic)
+            if result["status"] == "error" and diagnostic is None and isinstance(result["error"], str):
+                raise FrontendError("frontend tooling: " + result["error"])
+            raise FrontendError("frontend transport: malformed failure response")
+        expected = {"contract": "contract", "parse": "unchecked", "check": "checked"}[operation]
+        if (result["status"] != expected or result["diagnostic"] is not None or result["error"] is not None or
+            not isinstance(result["documents"], list) or len(result["documents"]) != len(documents)):
+            raise FrontendError("frontend transport: invalid success receipt")
+        return result
+
+    def check(self, sources):
+        if not 1 <= len(sources) <= FRONTEND_LIMITS["documents"] or sum(len(data) for _, data in sources) > MAX_SOURCE:
+            raise FrontendError("frontend tooling: aggregate source/document limit")
+        documents = [{"document": name, "source": data.decode("utf-8")} for name, data in sources]
+        result = self.request("check", documents)
+        return [authoritative_document(data, name, metadata) for (name, data), metadata in zip(sources, result["documents"])]
 
 
 def sha(data: bytes) -> str:
@@ -332,10 +454,62 @@ class Document:
     native_digest: str
     native_spans: list[tuple[int, int]]
     checked_exports: list[str]
+    status: str = "unchecked"
+    metadata: dict | None = None
+
+
+def authoritative_document(source, name, metadata):
+    fields = {"source", "semantic_version", "has_checked", "exports", "native_spans", "native_digest"}
+    if (not isinstance(metadata, dict) or set(metadata) != fields or
+        metadata["source"] != {"document": name, "revision": sha(source)} or
+        type(metadata["semantic_version"]) is not int or metadata["semantic_version"] != 2 or
+        type(metadata["has_checked"]) is not bool):
+        raise FrontendError("frontend transport: metadata does not bind source/semantic contract")
+    exports = metadata["exports"]
+    if not isinstance(exports, dict) or len(exports) > 512:
+        raise FrontendError("frontend transport: invalid export inventory")
+    for export, signature in exports.items():
+        if (not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", export) or
+            not isinstance(signature, list) or len(signature) != 2 or
+            not isinstance(signature[0], list) or len(signature[0]) > 256 or
+            not all(frontend_type(value) for value in [*signature[0], signature[1]])):
+            raise FrontendError("frontend transport: invalid export signature")
+    if not isinstance(metadata["native_spans"], list) or len(metadata["native_spans"]) > MAX_COUNT:
+        raise FrontendError("frontend transport: invalid native spans")
+    extensions, spans, checked_parts = [], [], []
+    digest, previous = hashlib.sha256(NATIVE_DOMAIN), len(HEADER)
+    # Native emission alone retains its existing explicit Rust projection grammar.
+    # Checked declarations never pass through SourceParser on this path.
+    parser = Parser(source)
+    for span in metadata["native_spans"]:
+        if (not isinstance(span, dict) or set(span) != {"start", "end"} or
+            any(type(span[key]) is not int for key in span) or
+            not previous <= span["start"] < span["end"] <= len(source)):
+            raise FrontendError("frontend transport: invalid native byte boundary")
+        start, end = span["start"], span["end"]
+        checked_parts.append(source[previous:start])
+        parser.pos = start
+        extensions.append(parser.native_item(parser.token()))
+        if parser.pos != end: raise FrontendError("frontend transport: native emission boundary mismatch")
+        framed = source[start:end]
+        digest.update(len(framed).to_bytes(8, "little")); digest.update(framed)
+        spans.append((start, end)); previous = end
+    if digest.hexdigest() != metadata["native_digest"]:
+        raise FrontendError("frontend transport: native digest mismatch")
+    native = "\n".join(extensions).encode()
+    if len(native) > MAX_OUTPUT: raise NativeError("generated native items exceed limit")
+    checked_parts.append(source[previous:])
+    # Strip only reader-supplied native spans/header. Preserve checked bytes and
+    # literal spellings without parsing declarations or converting any float.
+    checked = b"".join(checked_parts).strip(WHITESPACE)
+    if bool(checked) != metadata["has_checked"]:
+        raise FrontendError("frontend transport: checked presence disagrees with native spans")
+    return Document(source, checked, native,
+                    metadata["native_digest"], spans, sorted(exports), "checked", metadata)
 
 
 class SourceParser(Parser):
-    """One document tokenizer; native extensions and checked declarations share it.
+    """Legacy, unchecked syntax-only projection. Never used for build admission.
 
     This syntactic admission does not replace the Rust Runtime's semantic
     checker. The identical source is embedded and admitted there before main.
@@ -577,6 +751,7 @@ class SourceParser(Parser):
 
 
 def parse_source(source: bytes) -> Document:
+    """Legacy syntax-only projection; returned status is always unchecked."""
     return SourceParser(source).document()
 
 
@@ -693,14 +868,15 @@ def split_inner_attributes(source: bytes) -> tuple[bytes, bytes]:
     return text[:prefix_end].encode(), text[prefix_end:].encode()
 
 
-def emit(source: bytes, *, name="main.fluxr", role="binary", catalog=None, aot_initializer="") -> bytes:
+def emit(source: bytes, *, name="main.fluxr", role="binary", catalog=None, aot_initializer="", document=None) -> bytes:
     """Project syntax into runtime-bound Rust without claiming semantic validity.
 
     build separately invokes the Rust checked compiler before application
     compilation. Direct emit/export retain source bytes for runtime admission
     before user main, including structurally valid decimal overflow spellings.
     """
-    document = parse_source(source)
+    document = parse_source(source) if document is None else document
+    if document.source != source: raise NativeError("emission document source mismatch")
     if role not in {"binary", "module", "test", "build-script"}: raise NativeError("invalid emission role")
     if role == "build-script":
         if document.checked: raise NativeError("foreign build scripts cannot contain checked application declarations")
@@ -885,7 +1061,8 @@ class Project:
     catalog: list[tuple[str, Document]]
 
 
-def load_project(manifest: Path, *, testing=False) -> Project:
+def load_project(manifest: Path, *, testing=False, compiler=None, timeout=30, require_checked=False, check_only=False) -> Project | dict:
+    if check_only: require_checked = True
     raw = read_regular(manifest, 1024 * 1024)
     config = json.loads(raw, object_pairs_hook=no_duplicates)
     if not isinstance(config, dict) or set(config) != {"format", "files", "rustflags"} or config["format"] != "fluxr-project-v1":
@@ -913,17 +1090,30 @@ def load_project(manifest: Path, *, testing=False) -> Project:
         modes[key] = 0o755 if entry["executable"] else 0o644
         total += len(original)
         if total > MAX_PROJECT: raise NativeError("project input exceeds byte budget")
-        if entry["mode"] == "source": parsed[key] = parse_source(original)
+        if entry["mode"] == "source": parsed[key] = None
         rows.append({**entry, "source_sha256": sha(original)})
     for key in inputs:
         if any(parent.as_posix().casefold() in names for parent in PurePosixPath(key).parents if str(parent) != "."):
             raise NativeError("project file/directory collision")
+    frontend = None
+    if require_checked:
+        frontend = Frontend(compiler, timeout)
+        source_rows = [row for row in rows if row["output"] in parsed]
+        admitted = frontend.check([(row["source"], inputs[row["output"]]) for row in source_rows])
+        parsed.update((row["output"], doc) for row, doc in zip(source_rows, admitted))
+    else:
+        parsed.update((key, parse_source(inputs[key])) for key in parsed)
     if "Cargo.toml" not in inputs or "Cargo.lock" not in inputs: raise NativeError("unified project requires explicit Cargo.toml and Cargo.lock")
     cargo = tomllib.loads(inputs["Cargo.toml"].decode())
     roles = cargo_targets(cargo, set(inputs), testing=testing)
     for path, role in roles.items():
         if path not in parsed:
             raise NativeError("Cargo target must originate from canonical FluxR source: " + path)
+        if role == "build-script" and parsed[path].checked:
+            raise NativeError("foreign build scripts cannot contain checked application declarations")
+    if check_only:
+        return {"status": "checked", "compiler": frontend.identity,
+                "documents": [doc.metadata for doc in parsed.values()]}
     catalog = [(row["source"], parsed[row["output"]]) for row in rows if row["output"] in parsed and roles[row["output"]] != "build-script"]
     runtime = runtime_snapshot()
     files = {}
@@ -931,7 +1121,7 @@ def load_project(manifest: Path, *, testing=False) -> Project:
         key = row["output"]
         if key in parsed:
             role = roles[key]
-            files[key] = emit(inputs[key], name=row["source"], role=role, catalog=catalog if role in {"binary", "test"} else [])
+            files[key] = emit(inputs[key], name=row["source"], role=role, catalog=catalog if role in {"binary", "test"} else [], document=parsed[key])
             row.update(role=role, native_digest=parsed[key].native_digest, checked_exports=parsed[key].checked_exports)
         else: files[key] = inputs[key]
     files["Cargo.toml"] = inputs["Cargo.toml"] + b'\n# Mandatory unified FluxR Runtime, supplied by the compiler.\n[dependencies.fluxr]\npath = ".fluxr-runtime"\nversion = "=0.1.0"\n'
@@ -954,6 +1144,9 @@ def load_project(manifest: Path, *, testing=False) -> Project:
     receipt["execution"] = {"status": "source-export", "modules": [
         {"name": name, "exports": [{"name": export, "status": "pending-build"} for export in doc.checked_exports]}
         for name, doc in catalog]}
+    receipt["admission"] = {"status": "checked" if frontend else "unchecked",
+                            "compiler": frontend.identity if frontend else None,
+                            "documents": [doc.metadata for doc in parsed.values()] if frontend else []}
     return Project(files, modes, receipt, flags, catalog)
 
 
@@ -984,7 +1177,9 @@ def run_logged(command, cwd: Path, output: Path, timeout: float, env=None):
         try: code = process.wait(timeout=timeout)
         except BaseException as error:
             timed_out = isinstance(error, subprocess.TimeoutExpired)
-            try: os.killpg(process.pid, signal.SIGKILL)
+            try:
+                if os.name == "nt": process.kill()
+                else: os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError: pass
             code = process.wait()
             if not timed_out: raise
@@ -1000,25 +1195,19 @@ def compile_checked_bindings(project: Project, output: Path, target: Path, logs:
     explicit VM status from the Rust compiler; no independent Python semantics or
     unchecked fallback participates in this decision.
     """
+    admission = project.receipt.get("admission", {})
+    if admission.get("status") != "checked": raise NativeError("AOT requires authoritative checked admission")
     checked = [(name, doc) for name, doc in project.catalog if doc.checked]
     report = {"status": "compiled", "compiler": None, "modules": []}
     if not checked:
         report["modules"] = [{"name": name, "exports": []} for name, _ in project.catalog]
         project.receipt["execution"] = report
-        (output / "fluxr-receipt.json").write_text(json.dumps(project.receipt, indent=2) + "\n")
         return
-    compiler = args.compiler.resolve() if args.compiler else target / ".fluxr-compiler" / "debug" / "fluxr-cli"
-    if args.compiler is None:
-        command = [args.cargo, "build", "--bin", "fluxr-cli", "--locked", "--jobs", str(args.jobs), "--target-dir", str(target / ".fluxr-compiler")]
-        if not args.online: command.append("--offline")
-        bootstrap_env = env.copy()
-        # Application architecture tuning must not mutate the compiler's ABI.
-        bootstrap_env.pop("CARGO_ENCODED_RUSTFLAGS", None)
-        bootstrap = run_logged(command, output / ".fluxr-runtime", logs / "compiler-bootstrap", args.timeout, bootstrap_env)
-        if bootstrap["exit_code"] != 0 or bootstrap["timed_out"]:
-            raise NativeError("checked compiler bootstrap failed; see compiler-bootstrap logs")
+    compiler = Path(admission["compiler"]["path"])
     if not compiler.is_file() or not os.access(compiler, os.X_OK): raise NativeError("checked compiler executable is unavailable")
     report["compiler"] = {"path": str(compiler), "sha256": sha(read_regular(compiler, 128 * 1024 * 1024))}
+    if report["compiler"]["sha256"] != admission["compiler"]["sha256"]:
+        raise NativeError("checked compiler changed after admission")
     scratch = output / ".fluxr-aot"
     scratch.mkdir()
     initializers = []
@@ -1027,12 +1216,16 @@ def compile_checked_bindings(project: Project, output: Path, target: Path, logs:
         source = scratch / f"source-{index}.fluxr"
         generated = scratch / f"binding-{index}.rs"
         source.write_bytes(document.source)
-        result = run_logged([str(compiler), "internal-emit-aot", str(source), str(generated)], output, logs / f"aot-{index}", args.timeout, env)
-        if result["exit_code"] != 0 or result["timed_out"]:
-            raise NativeError(f"checked compilation failed for {name}; see aot-{index} logs")
-        summary = json.loads(read_regular(logs / f"aot-{index}" / "stdout.log"), object_pairs_hook=no_duplicates)
+        command = [str(compiler), "internal-emit-aot", str(source), str(generated)]
+        aot_logs = logs / f"aot-{index}"
+        aot_logs.mkdir(parents=True, exist_ok=False)
+        raw = compiler_exchange(command, b"", args.timeout)
+        (aot_logs / "stdout.log").write_bytes(raw)
+        (aot_logs / "command.json").write_text(json.dumps({"argv": command, "exit_code": 0}) + "\n")
+        summary = json.loads(raw, object_pairs_hook=no_duplicates)
         statuses = summary.get("exports")
-        if summary.get("language_version") != LANGUAGE_VERSION or summary.get("source_sha256") != sha(document.source):
+        if (summary.get("language_version") != LANGUAGE_VERSION or summary.get("source_sha256") != sha(document.source) or
+            summary.get("compiler_contract") != FRONTEND_CONTRACT):
             raise NativeError("checked compiler receipt does not bind the admitted source")
         if not isinstance(statuses, list) or sorted(row.get("name") for row in statuses) != sorted(document.checked_exports):
             raise NativeError("checked compiler export inventory disagrees")
@@ -1049,12 +1242,11 @@ def compile_checked_bindings(project: Project, output: Path, target: Path, logs:
     documents = dict(project.catalog)
     for row in project.receipt["files"]:
         if row.get("role") in {"binary", "test"}:
-            generated = emit(documents[row["source"]].source, name=row["source"], role=row["role"], catalog=project.catalog, aot_initializer=initializer)
+            document = documents[row["source"]]
+            generated = emit(document.source, name=row["source"], role=row["role"], catalog=project.catalog, aot_initializer=initializer, document=document)
             project.files[row["output"]] = generated
-            (output / row["output"]).write_bytes(generated)
             row.update(output_sha256=sha(generated), output_bytes=len(generated))
     project.receipt["execution"] = report
-    (output / "fluxr-receipt.json").write_text(json.dumps(project.receipt, indent=2) + "\n")
 
 
 def resolve_pinned_lock(project: Project, output: Path, logs: Path, args, env):
@@ -1103,6 +1295,10 @@ def main(argv=None):
     for name in ("emit", "wrap", "import-native"):
         command = sub.add_parser(name); command.add_argument("source", type=Path); command.add_argument("output", type=Path)
     command = sub.add_parser("export"); command.add_argument("manifest", type=Path); command.add_argument("output", type=Path)
+    command = sub.add_parser("check", help="authoritative project admission using an installed compiler; writes no generated Rust")
+    command.add_argument("manifest", type=Path)
+    command.add_argument("--compiler", type=Path)
+    command.add_argument("--timeout", type=float, default=30)
     command = sub.add_parser("build", epilog="Forward native libtest options with --test -- FILTER --exact --test-threads 1.")
     command.add_argument("manifest", type=Path); command.add_argument("output", type=Path)
     command.add_argument("--target-dir", required=True, type=Path); command.add_argument("--logs", required=True, type=Path)
@@ -1112,16 +1308,19 @@ def main(argv=None):
     command.add_argument("--no-run", action="store_true", help="compile test executables without running them")
     command.add_argument("--profile", choices=["dev", "release"], default="release", help="Cargo optimization profile; the language and Runtime are identical")
     command.add_argument("--message-format", choices=["human", "json"], default="human")
-    command.add_argument("--compiler", type=Path, help="existing FluxR 1 compiler; otherwise bootstrap the exact bundled Rust source")
+    command.add_argument("--compiler", type=Path, help="already built compatible fluxr-cli (or FLUXR_COMPILER); no automatic bootstrap")
     args = parser.parse_args(argv)
     try:
         if args.command in {"emit", "wrap", "import-native"}:
             data = read_regular(args.source)
             result = {"emit": emit, "wrap": wrap_rust, "import-native": import_native}[args.command](data)
             with args.output.open("xb") as out: out.write(result)
-            print(json.dumps({"language_version": 1, "source_sha256": sha(data), "output_sha256": sha(result), "bytes": len(result), "runtime_required": args.command == "emit"}))
+            print(json.dumps({"language_version": 1, "source_sha256": sha(data), "output_sha256": sha(result), "bytes": len(result), "runtime_required": args.command == "emit", "admission": "unchecked"}))
         elif args.command == "export":
             print(json.dumps(export_project(args.manifest, args.output).receipt))
+        elif args.command == "check":
+            print(json.dumps(load_project(args.manifest, compiler=args.compiler, timeout=args.timeout,
+                                          require_checked=True, check_only=True)))
         else:
             if not 1 <= args.jobs <= 64 or not math.isfinite(args.timeout) or args.timeout <= 0: raise NativeError("invalid jobs/timeout")
             if args.no_run and not args.test: raise NativeError("--no-run requires --test")
@@ -1130,14 +1329,20 @@ def main(argv=None):
             source_root, output, target = args.manifest.parent.resolve(), args.output.resolve(), args.target_dir.resolve()
             if target.is_relative_to(source_root) or target.is_relative_to(output) or source_root.is_relative_to(target) or output.is_relative_to(target):
                 raise NativeError("Cargo artifacts must be separate from source/emission trees")
-            project = load_project(args.manifest, testing=args.test)
-            project = export_project(args.manifest, args.output, project)
+            project = load_project(args.manifest, testing=args.test, compiler=args.compiler,
+                                   timeout=args.timeout, require_checked=True)
             env = os.environ.copy()
             for key in list(env):
                 if key == "RUSTFLAGS" or key.startswith("FLUXR_CONTROL_"): env.pop(key)
             env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(project.rustflags); env["CARGO_INCREMENTAL"] = "0"
+            if args.output.exists() or args.output.is_symlink(): raise NativeError("destination already exists")
+            target.mkdir(parents=True, exist_ok=True)
+            # Validate every compiler receipt before making any output public.
+            # Scratch/AOT code remains in external, explicitly selected build storage.
+            with tempfile.TemporaryDirectory(prefix=".fluxr-admit-", dir=target) as preparation:
+                compile_checked_bindings(project, Path(preparation), target, args.logs, args, env)
+            project = export_project(args.manifest, args.output, project)
             resolve_pinned_lock(project, output, args.logs, args, env)
-            compile_checked_bindings(project, output, target, args.logs, args, env)
             command = [args.cargo, "test" if args.test else "build", "--locked", "--jobs", str(args.jobs), "--target-dir", str(target)]
             if args.profile == "release": command.append("--release")
             if args.no_run: command.append("--no-run")

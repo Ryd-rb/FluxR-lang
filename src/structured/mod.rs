@@ -6,6 +6,7 @@ mod compact_print;
 mod compile;
 pub mod diagnostics;
 mod entry_modules;
+pub mod frontend;
 #[cfg(all(
     feature = "typed-jit",
     target_os = "linux",

@@ -1,0 +1,89 @@
+[
+  {
+    "name": "scalar",
+    "source": "fluxr 1\npub main 0 int ret 7",
+    "accepted": true
+  },
+  {
+    "name": "signed-zero",
+    "source": "fluxr 1\npub main 0 float ret -0.0f",
+    "accepted": true
+  },
+  {
+    "name": "binary32-rounding",
+    "source": "fluxr 1\npub main 0 float ret 1.0000000596046448f",
+    "accepted": true
+  },
+  {
+    "name": "finite-overflow",
+    "source": "fluxr 1\npub main 0 float ret 3.4028236e38f",
+    "accepted": false
+  },
+  {
+    "name": "type-error",
+    "source": "fluxr 1\npub main 0 int ret true",
+    "accepted": false
+  },
+  {
+    "name": "malformed-count",
+    "source": "fluxr 1\npub main 00 int ret 1",
+    "accepted": false
+  },
+  {
+    "name": "513-declarations",
+    "source": "fluxr 1\n",
+    "repeat": "rec R{index} 0\n",
+    "count": 513,
+    "accepted": false
+  },
+  {
+    "name": "raw-multiline-utf8",
+    "source": "fluxr 1\npub main 0 list uint ret @text r##\"café 雪\nline \"#\"##",
+    "accepted": true
+  },
+  {
+    "name": "escaped-utf8",
+    "source": "fluxr 1\npub main 0 list uint ret utf8 \"café \\u96ea\\n\"",
+    "accepted": true
+  },
+  {
+    "name": "invalid-escape",
+    "source": "fluxr 1\npub main 0 list uint ret utf8 \"bad\\x00\"",
+    "accepted": false
+  },
+  {
+    "name": "nested-build",
+    "source": "fluxr 1\nfn sum 2 a int b int int ret add a b\npub main 0 int ret @build sum 1 2 @build sum 1 2 0 1 2 3 4",
+    "accepted": true
+  },
+  {
+    "name": "source-limit",
+    "source": "fluxr 1\n",
+    "repeat": " ",
+    "count": 8388608,
+    "accepted": false
+  },
+  {
+    "name": "depth-limit",
+    "source": "fluxr 1\npub main 0 bool ret ",
+    "repeat": "not ",
+    "count": 97,
+    "suffix": "true",
+    "accepted": false
+  },
+  {
+    "name": "node-limit",
+    "source": "fluxr 1\npub a 0 list int ret list int 32768 ",
+    "repeat": "1 ",
+    "count": 32768,
+    "suffix": "\npub b 0 list int ret list int 32768 ",
+    "accepted": false,
+    "suffix_repeat": "1 ",
+    "suffix_count": 32768
+  },
+  {
+    "name": "native-boundaries",
+    "source": "fluxr 1\npub value 0 int ret 1\nrust 30\nfn main() { let _ = \"雪\\n\"; }\npub main 0 int ret 2",
+    "accepted": true
+  }
+]
