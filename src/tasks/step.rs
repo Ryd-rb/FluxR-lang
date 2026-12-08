@@ -8,7 +8,8 @@ pub const STEP_CODEC: &str = "fluxr-task-step-v1";
 pub const MAX_BYTES: usize = 65_536;
 pub const MAX_COMMANDS: usize = 256;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StateSchema {
     pub id: String,
     pub tag: u64,
@@ -100,9 +101,11 @@ pub struct Command {
     pub logical_id: String,
     pub value: i32,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WakeCondition {
     pub selector: String,
+    #[serde(with = "super::control::optional_counter")]
     pub deadline_tick: Option<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

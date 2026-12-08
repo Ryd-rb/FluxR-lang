@@ -27,6 +27,7 @@ usage: fluxr-cli version\n\
        fluxr-cli test-suite CATALOG [OPTIONS]\n\
        fluxr-cli test SOURCE REPLAY\n\
        fluxr-cli serve\n\
+       fluxr-cli serve-tasks CONFIG.json\n\
        fluxr-cli install ADDRESS NAME <new|REVISION> SOURCE\n\
        fluxr-cli call ADDRESS NAME EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
        fluxr-cli call-pinned ADDRESS PIN_JSON EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
@@ -53,6 +54,7 @@ pub fn accepts(args: &[String]) -> bool {
                     | "run"
                     | "test-suite"
                     | "serve"
+                    | "serve-tasks"
                     | "install"
                     | "call"
                     | "call-pinned"
@@ -246,6 +248,62 @@ fn serve(
     }
 }
 
+/// Host-owned bootstrap, independent of released synchronous v1 requests.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskServerConfig {
+    listen: SocketAddr,
+    control_listen: SocketAddr,
+    credentials: std::collections::BTreeMap<String, String>,
+    modules: Vec<TaskModuleConfig>,
+    worlds: Vec<TaskWorldConfig>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskModuleConfig {
+    name: String,
+    source: String,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskWorldConfig {
+    owner: String,
+    pin: fluxr::tasks::WorldPin,
+    schema: fluxr::tasks::step::StateSchema,
+    memory: std::collections::BTreeMap<String, i32>,
+}
+fn serve_tasks(path: &str) -> Result<(), Box<dyn Error>> {
+    let config: TaskServerConfig =
+        serde_json::from_slice(&read_bounded(fs::File::open(path)?, MAX_SOURCE)?)?;
+    if config.modules.len() > 256 || config.worlds.len() > 128 || config.credentials.len() > 128 {
+        return Err("task bootstrap exceeds bounds".into());
+    }
+    let runtime = std::sync::Arc::new(Runtime::new());
+    for module in config.modules {
+        runtime.install(&module.name, None, &module.source)?;
+    }
+    let control = fluxr::tasks::control::Control::new(runtime, Default::default())?;
+    for world in config.worlds {
+        control.register_world(world.owner, world.pin, world.schema, world.memory)?;
+    }
+    let (server, reserved) = fluxr::tasks::transport::Server::start(
+        control,
+        config.listen,
+        config.control_listen,
+        config.credentials,
+        Default::default(),
+    )?;
+    write_json(
+        &mut io::stdout().lock(),
+        &serde_json::json!({"protocol":fluxr::tasks::control::PROTOCOL,"address":server.address(),"control_address":reserved}),
+    )?;
+    // The parent owns session lifetime through inherited stdin. No checked code
+    // executes here, and shutdown joins the finite checked worker lane.
+    io::copy(&mut io::stdin().lock(), &mut io::sink())?;
+    drop(server);
+    Ok(())
+}
+
 fn build_arguments(
     args: &[String],
     default_compiler: impl FnOnce() -> io::Result<PathBuf>,
@@ -437,6 +495,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 return Err("FluxR test suite failed; see the test results".into());
             }
         }
+        ("serve-tasks", [config]) => return serve_tasks(config),
         ("serve", []) => {
             return serve(
                 &fluxr::runtime::global(),
