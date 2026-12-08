@@ -22,6 +22,7 @@ const MAX_WIRE: usize = 2 * 1024 * 1024;
 pub const USAGE: &str = "FluxR — one language, one injectable runtime\n\
 usage: fluxr-cli version\n\
        fluxr-cli frontend-json < REQUEST.json\n\
+       fluxr-cli edit-context SOURCE DECLARATION_JSON\n\
        fluxr-cli run SOURCE EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
        fluxr-cli test-suite CATALOG [OPTIONS]\n\
        fluxr-cli test SOURCE REPLAY\n\
@@ -62,6 +63,7 @@ pub fn accepts(args: &[String]) -> bool {
                     | "build"
                     | "internal-emit-aot"
                     | "frontend-json"
+                    | "edit-context"
             )
         })
 }
@@ -346,6 +348,53 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     };
     let rest = &args[1..];
     match (command.as_str(), rest) {
+        ("edit-context", [path, declaration]) => {
+            // Offline inspection only. Persistent hosts retain the actual
+            // CurrentContext ticket and use the library preparation API.
+            use fluxr::collaboration::{DeclarationKey, Mode, Snapshot, Target, VersionedProgram};
+            use fluxr::structured::{
+                SourceDocument,
+                authoring::{
+                    Cancellation, QueryLimits,
+                    current::{CurrentSource, MAX_REPORT_BYTES, SourcePins},
+                },
+            };
+            use sha2::{Digest, Sha256};
+            if declaration.len() > 1024 {
+                return Err("declaration selector exceeds byte limit".into());
+            }
+            let key: DeclarationKey = serde_json::from_str(declaration)?;
+            let text = source(path)?;
+            let document = SourceDocument::parse_named(path, &text)?;
+            document.compile()?;
+            let compiler = Sha256::digest(fs::read(std::env::current_exe()?)?).into();
+            let pins = SourcePins::from_document(&document, 0, compiler)?;
+            let targets = document
+                .source
+                .functions
+                .iter()
+                .map(|f| {
+                    let id = serde_json::to_string(&DeclarationKey {
+                        receiver: f.receiver.clone(),
+                        name: f.name.clone(),
+                    })
+                    .expect("declaration key");
+                    Target {
+                        id,
+                        function: f.name.clone(),
+                        receiver: f.receiver.clone(),
+                        mode: Mode::Exclusive,
+                    }
+                })
+                .collect();
+            let program = VersionedProgram::new(Snapshot::new(document.source, targets)?);
+            let cancel = Cancellation::default();
+            let current = CurrentSource::open(program.capture(), &text, &pins, &cancel)?;
+            let draft = current.begin(std::slice::from_ref(&key), &cancel)?;
+            let context =
+                draft.context(draft.binding(), &key, &[], QueryLimits::default(), &cancel)?;
+            println!("{}", context.to_json_limited(MAX_REPORT_BYTES)?);
+        }
         ("frontend-json", []) => {
             use fluxr::structured::frontend::{MAX_REQUEST_BYTES, handle_json};
             let mut input = Vec::new();

@@ -571,7 +571,7 @@ impl<'a> Parser<'a> {
         start: usize,
     ) -> Result<Function> {
         let first = self.node_spans.len();
-        let function = self.function_inner(export, receiver)?;
+        let (function, body_start) = self.function_inner(export, receiver)?;
         if let Some(identity) = &self.identity {
             self.function_sources.push(FunctionSource {
                 identity: identity.clone(),
@@ -579,16 +579,26 @@ impl<'a> Parser<'a> {
                     start,
                     end: self.last_span.end,
                 },
+                body: ByteSpan {
+                    start: body_start,
+                    end: self.last_span.end,
+                },
                 nodes: self.node_spans.drain(first..).collect(),
             });
         }
         Ok(function)
     }
-    fn function_inner(&mut self, export: bool, receiver: Option<String>) -> Result<Function> {
+    fn function_inner(
+        &mut self,
+        export: bool,
+        receiver: Option<String>,
+    ) -> Result<(Function, usize)> {
         let name = self.name()?;
         let params = self.bindings()?;
         let result = self.ty(0)?;
-        let (mut locals, body) = match self.word()? {
+        let form = self.word()?;
+        let body_start = self.last_span.start;
+        let (mut locals, body) = match form {
             "ret" => {
                 let ret_start = self.last_span.start;
                 let index = self.begin_span();
@@ -612,15 +622,18 @@ impl<'a> Parser<'a> {
                 return Err(error("WK1 expanded binding count exceeds limit"));
             }
         }
-        Ok(Function {
-            name,
-            receiver,
-            export,
-            params,
-            result,
-            locals,
-            body,
-        })
+        Ok((
+            Function {
+                name,
+                receiver,
+                export,
+                params,
+                result,
+                locals,
+                body,
+            },
+            body_start,
+        ))
     }
     fn block(&mut self, depth: usize) -> Result<Vec<Stmt>> {
         self.node(depth)?;

@@ -5,6 +5,7 @@
 //! compilation admits a completed candidate. Hashes bind observations but do
 //! not authenticate the caller's compiler identity or authorize publication.
 use super::{Binding, BodyChecker, Function, Module, Source, Stmt, Type};
+pub mod current;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -249,9 +250,30 @@ impl AuthoringDraft {
                 "holes and compiler identity required",
             ));
         }
-        let mut source = Source::parse_agent(text).map_err(|e| fail(ErrorKind::Parse, e))?;
+        let source = Source::parse_agent(text).map_err(|e| fail(ErrorKind::Parse, e))?;
         cancel.check()?;
         let checked = Module::compile_borrowed(&source).map_err(|e| fail(ErrorKind::Type, e))?;
+        Self::open_checked(
+            text,
+            source,
+            &checked,
+            buffer_version,
+            compiler_sha256,
+            holes,
+            cancel,
+        )
+    }
+
+    // Both source projections use exactly the same hole identities and checker.
+    fn open_checked(
+        text: &str,
+        mut source: Source,
+        checked: &Module,
+        buffer_version: u64,
+        compiler_sha256: [u8; 32],
+        holes: &[BodyTarget],
+        cancel: &Cancellation,
+    ) -> Result<Self> {
         cancel.check()?;
         let source_sha256 = Sha256::digest(text.as_bytes()).into();
         let base_semantic_sha256 = Sha256::digest(checked.canonical_source()).into();
@@ -647,7 +669,24 @@ impl AuthoringDraft {
             return Err(fail(ErrorKind::ResourceLimit, "body byte limit exceeded"));
         }
         let body = Stmt::parse_agent_body(text).map_err(|e| fail(ErrorKind::Parse, e))?;
+        self.fill_parsed_body(context, body, cancel)
+    }
+
+    fn fill_parsed_body(
+        &self,
+        context: &BodyContext,
+        body: Vec<Stmt>,
+        cancel: &Cancellation,
+    ) -> Result<Self> {
         cancel.check()?;
+        self.check_binding(&context.binding)?;
+        let index = locate(&self.sketch, &context.target)?;
+        if index != context.index || !self.holes.contains(&index) {
+            return Err(fail(
+                ErrorKind::Stale,
+                "context no longer names an unresolved body",
+            ));
+        }
         let mut checker = BodyChecker::new(&self.sketch).map_err(|e| fail(ErrorKind::Type, e))?;
         checker
             .check(index, &body)

@@ -231,6 +231,7 @@ fn bounded(text: &str, maximum: usize) -> (String, bool) {
 pub struct FunctionSource {
     pub(crate) identity: Arc<SourceIdentity>,
     pub(crate) span: ByteSpan,
+    pub(crate) body: ByteSpan,
     pub(crate) nodes: Vec<ByteSpan>,
 }
 impl FunctionSource {
@@ -239,6 +240,11 @@ impl FunctionSource {
     }
     pub fn span(&self) -> ByteSpan {
         self.span
+    }
+    /// Exact `ret ...` or `do LOCALS BLOCK` tail in the original document.
+    /// Locals remain part of the declaration environment, even inside this span.
+    pub fn body_span(&self) -> ByteSpan {
+        self.body
     }
     /// Statement/expression spans in preorder; synthetic entries use the
     /// documented sugar policy. Function order matches Source::functions.

@@ -15,6 +15,14 @@ emit/export remain explicitly unchecked projections with mandatory runtime
 admission. The frontend corpus and transport tests cover this implementation;
 broader product and platform qualification remains separate.
 
+The [current-source body-edit adapter](current-source-edits-v1.md) now reuses AH1,
+checked composition and VersionedProgram captures. It exposes bounded context
+and conflict reports, a prebuilt CLI inspection command and an executable
+conflict/refresh example. Local semantic tests cover legacy byte equivalence,
+identity and dependency fencing, source round trips and capability preservation.
+World safe-point publication, state coupling and release-repository parity remain
+downstream integration work; this does not complete a qualification scope.
+
 The Rust embedding API can link checked free functions across source documents with `SourceDocument::compile_entry_modules`. Each public entry receives its own compiled module and transitive host signature set. The bundle profile accepts explicit arguments, limits aggregate source and symbol counts, and compiles the reachable bodies under the ordinary VM limits.
 
 ## Source and contract map

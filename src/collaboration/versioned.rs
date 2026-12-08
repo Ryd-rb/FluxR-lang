@@ -31,6 +31,9 @@ pub struct VersionedSnapshot {
 }
 
 impl VersionedSnapshot {
+    pub(crate) fn same_capture(&self, other: &Self) -> bool {
+        self.version == other.version && Arc::ptr_eq(&self.authority, &other.authority)
+    }
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }

@@ -1,0 +1,772 @@
+use fluxr::{
+    collaboration::{DeclarationKey, Mode, Snapshot, Target, VersionedProgram},
+    structured::{
+        Invocation, Limits, Module, SourceDocument, Stmt, Value,
+        authoring::{
+            AuthoringDraft, BodyTarget, Cancellation, QueryLimits,
+            current::{
+                CurrentDraft, CurrentProposal, CurrentSource, EditFailure, FailureKind,
+                MAX_REPORT_BYTES, SourcePins,
+            },
+        },
+        diagnostics::DiagnosticCode,
+    },
+};
+
+const BASE: &str =
+    "fluxr 1\npub main 0 int ret call leaf 0\nfn leaf 0 int ret 1\npub other 0 int ret 8\n";
+fn key(name: &str) -> DeclarationKey {
+    DeclarationKey {
+        receiver: None,
+        name: name.into(),
+    }
+}
+fn setup(text: &str) -> (VersionedProgram, SourcePins) {
+    let doc = SourceDocument::parse_named("game.fluxr", text).unwrap();
+    doc.compile().unwrap();
+    let pins = SourcePins::from_document(&doc, 7, [19; 32]).unwrap();
+    let targets = doc
+        .source
+        .functions
+        .iter()
+        .map(|f| Target {
+            id: f.name.clone(),
+            receiver: f.receiver.clone(),
+            function: f.name.clone(),
+            mode: Mode::Exclusive,
+        })
+        .collect();
+    (
+        VersionedProgram::new(Snapshot::new(doc.source, targets).unwrap()),
+        pins,
+    )
+}
+fn source(program: &VersionedProgram, text: &str, pins: &SourcePins) -> CurrentSource {
+    CurrentSource::open(program.capture(), text, pins, &Cancellation::default()).unwrap()
+}
+fn fill(draft: &CurrentDraft, name: &str, tail: &str) -> CurrentDraft {
+    let cancel = Cancellation::default();
+    let context = draft
+        .context(
+            draft.binding(),
+            &key(name),
+            &[],
+            QueryLimits::default(),
+            &cancel,
+        )
+        .unwrap();
+    draft.replace_body(&context, tail, &cancel).unwrap()
+}
+fn proposal(base: &CurrentSource, name: &str, tail: &str, author: &str) -> CurrentProposal {
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key(name)], &cancel).unwrap();
+    fill(&draft, name, tail).finish(author, &cancel).unwrap()
+}
+fn failure<T>(result: Result<T, EditFailure>) -> EditFailure {
+    result.err().expect("must fail")
+}
+fn run(module: &Module, export: &str) -> Value {
+    module
+        .run(Invocation {
+            export,
+            inputs: &[],
+            arguments: &[],
+            limits: Limits::default(),
+        })
+        .unwrap()
+}
+
+#[test]
+fn equivalent_legacy_current_edits_preserve_exact_released_artifacts_and_rules() {
+    let (program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let change = proposal(&base, "main", "ret add call leaf 0 2", "agent");
+    let mut legacy = change.checked_change().clone();
+    if let fluxr::collaboration::Edit::ReplaceBody { body, .. } = &mut legacy.change.edits[0] {
+        *body = Stmt::parse_agent_body("fa1 body 1 ret add call leaf 0 2").unwrap();
+    }
+    assert_eq!(legacy.id().unwrap(), change.id());
+    let legacy_candidate = program.capture().prepare_checked(&[legacy]).unwrap();
+    let current = base.prepare(&[change], &Cancellation::default()).unwrap();
+    assert_eq!(
+        legacy_candidate.snapshot().module().encode(),
+        current.candidate().snapshot().module().encode()
+    );
+    assert_eq!(
+        run(current.candidate().snapshot().module(), "main"),
+        Value::I64(3)
+    );
+    let fa1 = program.snapshot().module().agent_text().unwrap();
+    let target = BodyTarget::function("main");
+    let ah1 = AuthoringDraft::open_fa1(
+        &fa1,
+        7,
+        [19; 32],
+        &[target.clone()],
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let context = ah1
+        .query(
+            ah1.binding(),
+            &target,
+            QueryLimits::default(),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    let filled = ah1
+        .fill_body(
+            &context,
+            "fa1 body 1 ret call leaf 0",
+            &Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        filled
+            .admit(filled.binding(), &Cancellation::default())
+            .unwrap()
+            .encode(),
+        program.snapshot().module().encode()
+    );
+    assert_eq!(
+        Module::compile_agent(&fa1).unwrap().encode(),
+        program.snapshot().module().encode()
+    );
+    let unchanged = base
+        .prepare(
+            &[proposal(&base, "main", "ret call leaf 0", "unchanged")],
+            &Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(unchanged.source(), BASE);
+    assert_eq!(
+        unchanged.candidate().snapshot().module().encode(),
+        program.snapshot().module().encode()
+    );
+}
+
+#[test]
+fn concurrent_same_base_independent_and_overlapping_edits_are_order_independent() {
+    let (program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| proposal(&base, "main", "ret add call leaf 0 2", "alice"));
+        let b = s.spawn(|| proposal(&base, "other", "ret 9", "bob"));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let first = base
+        .prepare(&[a.clone(), b.clone()], &Cancellation::default())
+        .unwrap();
+    let reversed = base
+        .prepare(&[b, a.clone()], &Cancellation::default())
+        .unwrap();
+    assert_eq!(first.report().accepted.len(), 2);
+    assert_eq!(first.report().accepted, reversed.report().accepted);
+    assert_eq!(first.source(), reversed.source());
+    assert_eq!(
+        run(first.candidate().snapshot().module(), "other"),
+        Value::I64(9)
+    );
+    let overlapping = proposal(&base, "main", "ret 99", "charlie");
+    let conflict = base
+        .prepare(&[a.clone(), overlapping.clone()], &Cancellation::default())
+        .unwrap();
+    let reversed = base
+        .prepare(&[overlapping, a], &Cancellation::default())
+        .unwrap();
+    assert!(conflict.report().accepted.is_empty());
+    assert_eq!(conflict.report().rejected.len(), 2);
+    assert!(
+        conflict
+            .report()
+            .rejected
+            .iter()
+            .all(|r| r.failure.kind == FailureKind::SourceConflict)
+    );
+    assert_eq!(
+        conflict.report().to_json_limited(MAX_REPORT_BYTES).unwrap(),
+        reversed.report().to_json_limited(MAX_REPORT_BYTES).unwrap()
+    );
+    assert_eq!(conflict.source(), BASE);
+    assert_eq!(program.version().epoch, 0);
+}
+
+#[test]
+fn caller_pins_callee_including_new_calls_and_truncated_context() {
+    for text in [
+        BASE,
+        "fluxr 1\npub main 0 int ret 0\nfn leaf 0 int ret 1\npub other 0 int ret 8\n",
+    ] {
+        let (program, pins) = setup(text);
+        let base = source(&program, text, &pins);
+        let draft = base
+            .begin(&[key("main")], &Cancellation::default())
+            .unwrap();
+        let ctx = draft
+            .context(
+                draft.binding(),
+                &key("main"),
+                &[],
+                QueryLimits {
+                    max_bytes: 4096,
+                    max_items: 0,
+                },
+                &Cancellation::default(),
+            )
+            .unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&ctx.to_json_limited(MAX_REPORT_BYTES).unwrap()).unwrap();
+        assert_eq!(json["truncated"], true);
+        assert_eq!(json["base_epoch"], "0");
+        assert_eq!(json["binding"]["buffer_version"], "7");
+        let caller = draft
+            .replace_body(&ctx, "ret add call leaf 0 2", &Cancellation::default())
+            .unwrap()
+            .finish("reader", &Cancellation::default())
+            .unwrap();
+        assert!(
+            caller
+                .checked_change()
+                .behavior_requires
+                .contains_key("leaf")
+        );
+        let callee = proposal(&base, "leaf", "ret 4", "writer");
+        let result = base
+            .prepare(&[caller, callee], &Cancellation::default())
+            .unwrap();
+        assert_eq!(result.report().accepted.len(), 1);
+        assert_eq!(
+            result.report().rejected[0].failure.kind,
+            FailureKind::DependencyConflict
+        );
+        assert_eq!(
+            run(result.candidate().snapshot().module(), "main"),
+            if text == BASE {
+                Value::I64(4)
+            } else {
+                Value::I64(0)
+            }
+        );
+    }
+}
+
+#[test]
+fn new_calls_through_unregistered_helpers_protect_registered_dependencies() {
+    let text =
+        "fluxr 1\npub main 0 int ret 0\nfn helper 0 int ret call leaf 0\nfn leaf 0 int ret 1";
+    let doc = SourceDocument::parse_named("game.fluxr", text).unwrap();
+    let pins = SourcePins::from_document(&doc, 1, [1; 32]).unwrap();
+    let targets = ["main", "leaf"]
+        .iter()
+        .map(|name| Target {
+            id: (*name).into(),
+            function: (*name).into(),
+            receiver: None,
+            mode: Mode::Exclusive,
+        })
+        .collect();
+    let program = VersionedProgram::new(Snapshot::new(doc.source, targets).unwrap());
+    let base = source(&program, text, &pins);
+    let reader = proposal(&base, "main", "ret call helper 0", "reader");
+    assert!(
+        reader
+            .checked_change()
+            .behavior_requires
+            .contains_key("leaf")
+    );
+    let result = base
+        .prepare(
+            &[reader, proposal(&base, "leaf", "ret 2", "writer")],
+            &Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        result.report().rejected[0].failure.kind,
+        FailureKind::DependencyConflict
+    );
+}
+
+#[test]
+fn atomic_multi_target_proposals_can_update_mutually_dependent_bodies() {
+    let text = "fluxr 1\npub a 0 int ret call b 0\nfn b 0 int ret call a 0";
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let draft = base
+        .begin(&[key("a"), key("b")], &Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        failure(draft.finish("agent", &Cancellation::default())).kind,
+        FailureKind::Unresolved
+    );
+    let draft = fill(&draft, "a", "ret add call b 0 1");
+    assert_eq!(
+        failure(draft.finish("agent", &Cancellation::default())).kind,
+        FailureKind::Unresolved
+    );
+    let change = fill(&draft, "b", "ret add call a 0 2")
+        .finish("agent", &Cancellation::default())
+        .unwrap();
+    let prepared = base
+        .prepare(&[change.clone()], &Cancellation::default())
+        .unwrap();
+    assert_eq!(prepared.report().accepted, vec![change.id().to_string()]);
+    assert_ne!(
+        prepared.candidate().snapshot().id(),
+        program.snapshot().id()
+    );
+    let conflict = base
+        .prepare(
+            &[change, proposal(&base, "b", "ret 3", "other")],
+            &Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(conflict.report().rejected.len(), 2);
+    assert_eq!(conflict.source(), text);
+}
+
+#[test]
+fn explicit_additional_read_assumptions_are_protected() {
+    let (program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let draft = base
+        .begin(&[key("other")], &Cancellation::default())
+        .unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("other"),
+            &[key("leaf")],
+            QueryLimits::default(),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    let change = draft
+        .replace_body(&ctx, "ret 9", &Cancellation::default())
+        .unwrap()
+        .finish("reader", &Cancellation::default())
+        .unwrap();
+    let prepared = base
+        .prepare(
+            &[change, proposal(&base, "leaf", "ret 5", "writer")],
+            &Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        prepared.report().rejected[0].failure.kind,
+        FailureKind::DependencyConflict
+    );
+}
+
+#[test]
+fn stale_buffer_draft_compiler_and_source_pins_fail_without_mutation() {
+    let (program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let draft = base
+        .begin(&[key("main"), key("other")], &Cancellation::default())
+        .unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("other"),
+            &[],
+            QueryLimits::default(),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    let next = fill(&draft, "main", "ret 4");
+    assert_eq!(
+        failure(next.replace_body(&ctx, "ret 10", &Cancellation::default())).kind,
+        FailureKind::StaleIdentity
+    );
+    for field in ["buffer", "generation", "compiler", "source", "draft"] {
+        let mut binding = draft.binding().clone();
+        match field {
+            "buffer" => binding.buffer_version += 1,
+            "generation" => binding.generation += 1,
+            "compiler" => binding.compiler_sha256[0] ^= 1,
+            "source" => binding.source_sha256[0] ^= 1,
+            _ => binding.draft_sha256[0] ^= 1,
+        }
+        assert_eq!(
+            failure(draft.context(
+                &binding,
+                &key("main"),
+                &[],
+                QueryLimits::default(),
+                &Cancellation::default()
+            ))
+            .kind,
+            FailureKind::StaleIdentity
+        );
+    }
+    let mut wrong = pins.clone();
+    wrong.source.revision = "0".repeat(64);
+    assert_eq!(
+        failure(CurrentSource::open(
+            program.capture(),
+            BASE,
+            &wrong,
+            &Cancellation::default()
+        ))
+        .kind,
+        FailureKind::StaleIdentity
+    );
+    wrong = pins.clone();
+    wrong.native_digest = "0".repeat(64);
+    assert_eq!(
+        failure(CurrentSource::open(
+            program.capture(),
+            BASE,
+            &wrong,
+            &Cancellation::default()
+        ))
+        .kind,
+        FailureKind::StaleIdentity
+    );
+    let mut wrong = pins.clone();
+    wrong.compiler_sha256[0] ^= 1;
+    let other_compiler = source(&program, BASE, &wrong);
+    assert_eq!(
+        failure(base.prepare(
+            &[proposal(&other_compiler, "main", "ret 4", "agent")],
+            &Cancellation::default()
+        ))
+        .kind,
+        FailureKind::StaleIdentity
+    );
+    assert_eq!(draft.unresolved_count(), 2);
+    assert_eq!(base.original_source(), BASE);
+    assert_eq!(program.version().epoch, 0);
+}
+
+#[test]
+fn syntax_type_unsupported_and_unknown_symbol_failures_use_flx009() {
+    let (program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let draft = base
+        .begin(&[key("main")], &Cancellation::default())
+        .unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    for (tail, kind, code) in [
+        ("ret add 1", FailureKind::Syntax, DiagnosticCode::Syntax),
+        ("ret true", FailureKind::Type, DiagnosticCode::TypeMismatch),
+        (
+            "ret unknown",
+            FailureKind::Type,
+            DiagnosticCode::UnknownSymbol,
+        ),
+    ] {
+        let error = failure(draft.replace_body(&ctx, tail, &Cancellation::default()));
+        assert_eq!(error.kind, kind, "{tail}");
+        assert_eq!(error.diagnostic.code(), code, "{tail}");
+        assert!(error.diagnostic.primary().is_some());
+        assert!(
+            error
+                .to_json_limited(MAX_REPORT_BYTES)
+                .unwrap()
+                .contains("schema_version")
+        );
+    }
+    for tail in [
+        "pub main 0 int ret 9",
+        "do 1 extra int 2 set extra 2 ret extra",
+        "ret 2\nfn injected 0 int ret 3",
+        "ret 2\nnative-use something",
+    ] {
+        let error = failure(draft.replace_body(&ctx, tail, &Cancellation::default()));
+        assert_eq!(error.kind, FailureKind::UnsupportedEdit, "{tail}");
+        assert!(error.required_operation.is_some());
+    }
+    assert_eq!(draft.unresolved_count(), 1);
+    assert_eq!(run(program.snapshot().module(), "main"), Value::I64(1));
+}
+
+#[test]
+fn cancelled_and_output_limited_operations_leave_active_source_and_module_untouched() {
+    let (program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let draft = base
+        .begin(&[key("main")], &Cancellation::default())
+        .unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    let change = proposal(&base, "main", "ret 4", "agent");
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert_eq!(
+        failure(CurrentSource::open(
+            program.capture(),
+            BASE,
+            &pins,
+            &cancelled
+        ))
+        .kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(base.begin(&[key("main")], &cancelled)).kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(draft.context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &cancelled
+        ))
+        .kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(draft.replace_body(&ctx, "ret 3", &cancelled)).kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(fill(&draft, "main", "ret 3").finish("agent", &cancelled)).kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(base.prepare(&[change], &cancelled)).kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(ctx.to_json_limited(1)).kind,
+        FailureKind::OutputLimit
+    );
+    assert_eq!(
+        failure(base.inspect(
+            QueryLimits {
+                max_bytes: 1,
+                max_items: 0
+            },
+            &Cancellation::default()
+        ))
+        .kind,
+        FailureKind::OutputLimit
+    );
+    let inventory: serde_json::Value = serde_json::from_str(
+        &base
+            .inspect(
+                QueryLimits {
+                    max_bytes: 4096,
+                    max_items: 1,
+                },
+                &Cancellation::default(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inventory["truncated"], true);
+    assert_eq!(inventory["declarations"].as_array().unwrap().len(), 1);
+    assert_eq!(base.original_source(), BASE);
+    assert_eq!(program.version().epoch, 0);
+}
+
+#[test]
+fn candidates_and_contexts_cannot_cross_program_authority_or_stale_epoch() {
+    let (mut program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let draft = base
+        .begin(&[key("main")], &Cancellation::default())
+        .unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    let change = proposal(&base, "main", "ret 3", "agent");
+    let (mut other, _) = setup(BASE);
+    let other_source = source(&other, BASE, &pins);
+    let other_draft = other_source
+        .begin(&[key("main")], &Cancellation::default())
+        .unwrap();
+    assert_eq!(
+        failure(other_draft.replace_body(&ctx, "ret 3", &Cancellation::default())).kind,
+        FailureKind::StaleIdentity
+    );
+    assert_eq!(
+        failure(other_source.prepare(&[change.clone()], &Cancellation::default())).kind,
+        FailureKind::StaleIdentity
+    );
+    let prepared = base
+        .prepare(&[change.clone()], &Cancellation::default())
+        .unwrap();
+    let error = other.activate(prepared.into_parts().0, 0).unwrap_err();
+    assert_eq!(
+        EditFailure::publication(&error).kind,
+        FailureKind::PublicationConflict
+    );
+    assert_eq!(other.version().epoch, 0);
+    let stale = base
+        .prepare(&[change.clone()], &Cancellation::default())
+        .unwrap();
+    program
+        .activate(program.capture().prepare_checked(&[]).unwrap(), 0)
+        .unwrap();
+    let fresh = source(&program, BASE, &pins);
+    assert_eq!(
+        failure(fresh.prepare(&[change], &Cancellation::default())).kind,
+        FailureKind::StaleIdentity
+    );
+    let error = program.activate(stale.into_parts().0, 1).unwrap_err();
+    assert_eq!(
+        EditFailure::publication(&error).kind,
+        FailureKind::PublicationConflict
+    );
+    assert_eq!(program.version().epoch, 1);
+    assert_eq!(run(program.snapshot().module(), "main"), Value::I64(1));
+}
+
+#[test]
+fn current_sugar_utf8_native_spans_and_source_round_trip_are_preserved() {
+    let native = "// café 雪\nfn trusted() {}";
+    let text = format!(
+        "fluxr 1\nrust {}\n{native}\npub main 0 float do 1 x float 2 set x 1.0f ret x\npub message 0 list uint ret utf8 \"old\"\n",
+        native.len()
+    );
+    let (program, pins) = setup(&text);
+    let base = source(&program, &text, &pins);
+    let draft = base
+        .begin(&[key("main"), key("message")], &Cancellation::default())
+        .unwrap();
+    let draft = fill(
+        &draft,
+        "main",
+        "do 1 x float 3 set x 0.5f bump x 1.25f ret x",
+    );
+    let draft = fill(&draft, "message", "ret utf8 \"été 雪\"");
+    let change = draft.finish("agent", &Cancellation::default()).unwrap();
+    let prepared = base.prepare(&[change], &Cancellation::default()).unwrap();
+    let parsed = SourceDocument::parse_named("game.fluxr", prepared.source()).unwrap();
+    assert_eq!(parsed.native_digest, pins.native_digest);
+    let before = SourceDocument::parse_named("game.fluxr", &text).unwrap();
+    for (a, b) in before.native_spans.iter().zip(&parsed.native_spans) {
+        assert_eq!(&text[a.start..a.end], &prepared.source()[b.start..b.end]);
+    }
+    assert_eq!(
+        parsed.compile().unwrap().encode(),
+        prepared.candidate().snapshot().module().encode()
+    );
+    assert_eq!(
+        run(prepared.candidate().snapshot().module(), "main"),
+        Value::F32(1.75f32.to_bits())
+    );
+    assert_eq!(
+        run(prepared.candidate().snapshot().module(), "message"),
+        Value::List(
+            "été 雪"
+                .bytes()
+                .map(|v| Value::U64(u64::from(v)))
+                .collect::<Vec<_>>()
+                .into()
+        )
+    );
+    assert!(prepared.source().contains(native));
+    assert_eq!(base.original_source(), text);
+}
+
+#[test]
+fn prebuilt_cli_obtains_bounded_current_context_without_cargo_or_offsets() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_fluxr-cli"))
+        .args([
+            "edit-context",
+            "examples/current_source_edit.fluxr",
+            r#"{"receiver":null,"name":"score"}"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.len() <= MAX_REPORT_BYTES + 2);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["analysis_only"], true);
+    assert_eq!(result["original_body"], "ret 0");
+    assert_eq!(result["body_truncated"], false);
+    assert_eq!(result["base_epoch"], "0");
+    assert!(
+        result["behavior_requires"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|v| v.as_str().unwrap().len() == 64)
+    );
+}
+
+#[test]
+fn preparation_never_calls_native_services_or_widens_capabilities() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Host(AtomicUsize);
+    impl fluxr::structured::HostServices for Host {
+        fn call(&self, _: &str, _: &[Value]) -> Result<Value, fluxr::Error> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Value::Unit)
+        }
+    }
+    let text = "fluxr 1\npub main 0 unit ret host effect unit 0";
+    let (program, pins) = setup(text);
+    let host = Host(AtomicUsize::new(0));
+    let call = |m: &Module| {
+        m.run_with_host(
+            Invocation {
+                export: "main",
+                inputs: &[],
+                arguments: &[],
+                limits: Limits::default(),
+            },
+            &mut fluxr::structured::Workspace::default(),
+            &host,
+        )
+        .unwrap()
+    };
+    call(program.snapshot().module());
+    assert_eq!(host.0.load(Ordering::SeqCst), 1);
+    let base = source(&program, text, &pins);
+    let draft = base
+        .begin(&[key("main")], &Cancellation::default())
+        .unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    for body in ["ret host new_effect unit 0", "ret host effect unit 1 int 1"] {
+        assert_eq!(
+            failure(draft.replace_body(&ctx, body, &Cancellation::default())).kind,
+            FailureKind::UnsupportedEdit
+        );
+    }
+    let p = proposal(&base, "main", "ret host effect unit 0", "agent");
+    let prepared = base.prepare(&[p], &Cancellation::default()).unwrap();
+    assert_eq!(host.0.load(Ordering::SeqCst), 1);
+    assert_eq!(program.version().epoch, 0);
+    assert_eq!(prepared.source(), text);
+    call(prepared.candidate().snapshot().module());
+    assert_eq!(host.0.load(Ordering::SeqCst), 2);
+}

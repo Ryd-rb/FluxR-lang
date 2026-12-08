@@ -13,6 +13,11 @@ building, and running the integration gates. The
 [current status](docs/current-status.md) distinguishes implemented capabilities
 from checks and product goals that remain open.
 
+Current-source agents can inspect pinned declarations and prepare checked body
+edits through the [body-edit adapter](docs/current-source-edits-v1.md). It retains
+AH1 and collaboration conflict rules and returns epoch-bound candidates for a
+host coordinator; it does not activate game state.
+
 ## Build and run
 
 Use the pinned Rust toolchain and Cargo lockfile. Python 3.11 or newer is needed

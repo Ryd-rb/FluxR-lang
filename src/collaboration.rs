@@ -95,6 +95,13 @@ pub struct CheckedChange {
     pub behavior_requires: BTreeMap<String, Revision>,
 }
 
+impl CheckedChange {
+    /// Deterministic identity used by `prepare_checked`, including read pins.
+    pub fn id(&self) -> Result<Revision, Error> {
+        digest(&("fluxr-checked-change-v1", self))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
