@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "profile": "fluxr-game-host-v1",
+  "abi_version": "fluxr-game-abi-v1",
+  "native_identity": null,
+  "source": "old.fluxr",
+  "asset_root": "assets",
+  "asset_catalog": "catalog.json",
+  "state_schema_id": "counter@v1",
+  "required_capabilities": ["render.primitives", "game_random_next"],
+  "frame_instructions": 100000,
+  "frame_cells": 100000
+}

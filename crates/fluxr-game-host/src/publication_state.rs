@@ -1,0 +1,920 @@
+//! State transactions are children of the existing publication coordinator.
+//! All fallible preparation precedes its final opaque-authority CAS.
+use super::*;
+use crate::{
+    checkpoint::{self, Data, RestoreReceipt, RollbackMode, WorldImage},
+    migration::{Cancellation, Migration, Progress},
+    retention::{Entry, Pressure, Retention},
+    state_schema::Schema,
+};
+use fluxr::game_api::{Owner, ServiceLifecycle, conformance::MemoryService};
+
+const MAX_TRANSITION_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TRANSITION_FUEL: u64 = 4_000_000;
+
+pub(super) struct Control {
+    schema: Option<Schema>,
+    task_shapes: BTreeMap<String, Schema>,
+    provider: Option<MemoryService>,
+    retained: Retention<RetainedCheckpoint>,
+    preparation: Weak<()>,
+    ledger: Vec<u64>,
+    next_effect: u64,
+}
+impl Control {
+    pub(super) fn new() -> Self {
+        Self {
+            schema: None,
+            task_shapes: BTreeMap::new(),
+            provider: None,
+            retained: Retention::new(4, 64 * 1024 * 1024).expect("fixed checkpoint bounds"),
+            preparation: Weak::new(),
+            ledger: vec![],
+            next_effect: 0,
+        }
+    }
+}
+pub struct RetainedCheckpoint {
+    bytes: Vec<u8>,
+    root: Arc<Generation>,
+}
+pub type Checkpoint = Arc<Entry<RetainedCheckpoint>>;
+impl RetainedCheckpoint {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+pub struct TransitionCapture {
+    capture: Capture,
+    _reservation: Arc<()>,
+}
+pub struct TaskMigration {
+    pub migration: Migration,
+    pub schema: tasks::step::StateSchema,
+}
+pub struct Transition {
+    candidate: VersionedCandidate,
+    code: Arc<CodeGeneration>,
+    base: WorldPin,
+    game: Migration,
+    tasks: BTreeMap<String, TaskMigration>,
+    exact_state: Option<String>,
+    _reservation: Arc<()>,
+}
+impl Transition {
+    /// State-sensitive preparation must declare its complete read revision.
+    pub fn require_state_revision(mut self, revision: String) -> Self {
+        self.exact_state = Some(revision);
+        self
+    }
+}
+impl TransitionCapture {
+    pub fn prepare(
+        self,
+        source: &str,
+        game: Migration,
+        tasks: BTreeMap<String, TaskMigration>,
+    ) -> Result<Transition> {
+        let c = &self.capture;
+        if source.len() > MAX_TRANSITION_BYTES || tasks.len() > 64 {
+            return Err(fault("resource_limit", "transition preparation bound"));
+        }
+        let fuel = tasks
+            .values()
+            .try_fold(game.reserved_instructions(), |n, t| {
+                t.migration
+                    .reserved_instructions()
+                    .checked_mul(2)
+                    .and_then(|v| n.checked_add(v))
+            })
+            .ok_or_else(|| fault("migration_budget", "aggregate fuel overflow"))?;
+        if fuel > MAX_TRANSITION_FUEL {
+            return Err(fault("migration_budget", "aggregate paused fuel policy"));
+        }
+        let doc = SourceDocument::parse(source).map_err(Fault::checked)?;
+        if doc.has_native_items() {
+            return Err(fault(
+                "native_identity",
+                "migration cannot introduce native extensions",
+            ));
+        }
+        let snapshot = authoring_snapshot(&doc).map_err(Fault::checked)?;
+        let candidate = c.version.prepare_replacement(snapshot);
+        let runtime = c
+            .staging
+            .lock()
+            .map_err(|_| fault("poisoned", "staging lock"))?;
+        let prior = runtime.inspect("game").map_err(Fault::runtime)?;
+        let info = runtime
+            .install("game", Some(prior.revision), source)
+            .map_err(Fault::runtime)?;
+        crate::validate_entries(&doc, &info)?;
+        let old = c.code.snapshot.info().map_err(Fault::runtime)?;
+        if info.host_requirements != old.host_requirements {
+            return Err(fault(
+                "dependency_conflict",
+                "migration cannot change native service closure",
+            ));
+        }
+        game.to.matches_type(&doc, &info.exports["game_init"].1)?;
+        if game.from.id != c.base.state_schema_id || game.to.id == game.from.id {
+            return Err(fault(
+                "state_schema",
+                "explicit schema transition requires a new schema ID",
+            ));
+        }
+        let module = runtime.snapshot("game").map_err(Fault::runtime)?;
+        let pinned = runtime
+            .capture_pinned(&module.pin())
+            .map_err(|e| Fault::runtime(e.error))?;
+        let revision = CodeRevision {
+            program_snapshot: candidate.snapshot().id().to_string(),
+            modules: vec![ModulePin {
+                name: info.name,
+                revision: info.revision.to_string(),
+                source_sha256: info.source_sha256,
+                native_digest: info.native_digest,
+            }],
+        };
+        let code = Arc::new(CodeGeneration {
+            snapshot: module,
+            pinned,
+            revision,
+            owner: c.code.owner.clone(),
+            source: source.into(),
+            state_descriptor: crate::state_descriptor(&doc, &info.exports["game_init"].1),
+            services: c.code.services.clone(),
+        });
+        code.prepare(c.limits)?;
+        if code_bytes(&code) > c.max_bytes.min(MAX_TRANSITION_BYTES) {
+            return Err(fault("resource_limit", "transition code reservation"));
+        }
+        Ok(Transition {
+            candidate,
+            code,
+            base: c.base.clone(),
+            game,
+            tasks,
+            exact_state: None,
+            _reservation: self._reservation,
+        })
+    }
+}
+impl Coordinator {
+    /// One owner-reserved preparation at a time; the capability is retained by
+    /// capture/plan until publication or drop. No uncounted prepared-code queue.
+    pub fn transition_capture(&mut self) -> Result<TransitionCapture> {
+        self.reserve()?;
+        if self.checkpoints.preparation.strong_count() > 0 {
+            return Err(fault("busy", "one reserved state-transition preparation"));
+        }
+        let reservation = Arc::new(());
+        self.checkpoints.preparation = Arc::downgrade(&reservation);
+        Ok(TransitionCapture {
+            capture: self.capture(),
+            _reservation: reservation,
+        })
+    }
+    pub fn checkpoint_pressure(&self) -> Pressure {
+        self.checkpoints.retained.pressure()
+    }
+    pub(super) fn retained_state_charge(&self) -> usize {
+        self.history
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|g| generation_charge(&g))
+            .chain(std::iter::once(generation_charge(&self.active)))
+            .fold(0, usize::saturating_add)
+    }
+    pub(super) fn prepared_state_charge(&self) -> usize {
+        if self.checkpoints.preparation.strong_count() > 0 {
+            MAX_TRANSITION_BYTES * 4 + MAX_TRANSITION_FUEL as usize * 8
+        } else {
+            0
+        }
+    }
+    pub fn set_checkpoint_limits(&mut self, entries: usize, bytes: usize) -> Result<()> {
+        if self.checkpoints.retained.pressure().reachable_entries != 0 {
+            return Err(fault(
+                "busy",
+                "checkpoint limits are immutable while history is reachable",
+            ));
+        }
+        self.checkpoints.retained = Retention::new(entries, bytes)?;
+        Ok(())
+    }
+    pub fn configure_checkpoints(
+        &mut self,
+        schema: Schema,
+        task_shapes: BTreeMap<String, Schema>,
+    ) -> Result<()> {
+        self.reserve()?;
+        if schema.id != self.game.world.pin.state_schema_id || task_shapes.len() != self.tasks.len()
+        {
+            return Err(fault("state_schema", "current game/task schema required"));
+        }
+        let doc = SourceDocument::parse(&self.game.code.source).map_err(Fault::checked)?;
+        let info = self.game.code.snapshot.info().map_err(Fault::runtime)?;
+        schema.matches_type(&doc, &info.exports["game_init"].1)?;
+        schema.validate(&self.game.world.state)?;
+        for (id, t) in &self.tasks {
+            let shape = task_shapes
+                .get(id)
+                .ok_or_else(|| fault("state_schema", "task classification missing"))?;
+            if shape.id != t.schema().id {
+                return Err(fault("state_schema", "task schema identity"));
+            }
+            shape.validate(&checkpoint::task_value(&t.state().cells))?;
+        }
+        self.checkpoints.schema = Some(schema);
+        self.checkpoints.task_shapes = task_shapes;
+        Ok(())
+    }
+    fn checkpoint_capabilities(&self) -> Result<()> {
+        if !self.game.world.physics.logical_resources.is_empty()
+            || !self.game.world.state_entities.is_empty()
+        {
+            return Err(checkpoint::unsupported("physics"));
+        }
+        if self
+            .game
+            .semantic_assets
+            .as_ref()
+            .is_some_and(|a| !a.is_empty())
+        {
+            return Err(checkpoint::unsupported("assets"));
+        }
+        let info = self.game.code.snapshot.info().map_err(Fault::runtime)?;
+        for name in info.host_requirements.keys() {
+            if !matches!(name.as_str(), "game_random_next" | "game_input_snapshot") {
+                return Err(checkpoint::unsupported(name));
+            }
+        }
+        Ok(())
+    }
+    /// Conformance-only provider, explicitly separate from production services.
+    pub fn enable_conformance_checkpoints(&mut self) -> Result<()> {
+        self.reserve()?;
+        if self.checkpoints.provider.is_some() {
+            return Err(fault("busy", "conformance provider already attached"));
+        }
+        self.checkpoints.provider = Some(
+            MemoryService::new(
+                Owner {
+                    session_id: self.game.world.pin.session_id.clone(),
+                    world_id: self.game.world.pin.world_id.clone(),
+                    resource_generation: self
+                        .game
+                        .world
+                        .pin
+                        .resource_generation
+                        .parse()
+                        .map_err(|_| fault("identity", "resource generation"))?,
+                },
+                self.game.world.rng,
+            )
+            .map_err(Fault::api)?,
+        );
+        Ok(())
+    }
+    pub fn conformance_step<T>(
+        &mut self,
+        run: impl FnOnce(&Runtime) -> std::result::Result<T, fluxr::runtime::RuntimeError>,
+    ) -> Result<T> {
+        self.reserve()?;
+        let revision = next(&self.game.world.pin.state_revision)?;
+        let provider = self
+            .checkpoints
+            .provider
+            .as_mut()
+            .ok_or_else(|| checkpoint::unsupported("conformance-not-attached"))?;
+        let step = provider.prepare_checked(run).map_err(Fault::runtime)?;
+        let output = step.commit(provider).map_err(Fault::api)?;
+        // Deletions consume provider resource generations too. The world floor
+        // must include them before a checkpoint can request a fresh restore.
+        let provider_generation = provider.owner().resource_generation;
+        let current_generation = self
+            .game
+            .world
+            .pin
+            .resource_generation
+            .parse::<u64>()
+            .expect("host counter");
+        self.game.world.pin.resource_generation =
+            provider_generation.max(current_generation).to_string();
+        self.game.world.pin.state_revision = revision;
+        self.refresh(self.active.memory.clone(), self.active.events.clone());
+        Ok(output)
+    }
+    /// Reserve BEFORE dispatching an external effect; refusal means do not emit.
+    /// A returned ID is conservatively considered irreversible even if dispatch
+    /// later fails. The bounded ledger is never replaced by checkpoint contents.
+    pub fn note_irreversible_effect(&mut self) -> Result<u64> {
+        if self.checkpoints.ledger.len() >= 1024 {
+            return Err(fault("effect_pressure", "irreversible ledger full"));
+        }
+        let id = self
+            .checkpoints
+            .next_effect
+            .checked_add(1)
+            .ok_or_else(|| fault("exhausted", "effect IDs"))?;
+        self.checkpoints.next_effect = id;
+        self.checkpoints.ledger.push(id);
+        Ok(id)
+    }
+    pub fn conformance_complete_job(
+        &mut self,
+        ticket: fluxr::game_api::Handle,
+        expected: &WorldPin,
+    ) -> Result<()> {
+        self.reserve()?;
+        if expected != self.game.world.pin() {
+            return Err(fault("stale_result", "native completion input pin changed"));
+        }
+        let revision = next(&self.game.world.pin.state_revision)?;
+        self.checkpoints
+            .provider
+            .as_mut()
+            .ok_or_else(|| checkpoint::unsupported("conformance-not-attached"))?
+            .complete_job(ticket)
+            .map_err(Fault::api)?;
+        self.game.world.pin.state_revision = revision;
+        self.refresh(self.active.memory.clone(), self.active.events.clone());
+        Ok(())
+    }
+    fn checkpoint_data(&self) -> Result<Data> {
+        self.checkpoint_capabilities()?;
+        let schema = self.checkpoints.schema.clone().ok_or_else(|| {
+            fault(
+                "state_schema",
+                "configure explicit reference classification first",
+            )
+        })?;
+        let w = &self.game.world;
+        let data = Data {
+            format: checkpoint::FORMAT.into(),
+            native_identity: crate::native_identity(),
+            schema_sha256: schema.fingerprint()?,
+            schema,
+            world: WorldImage {
+                pin: task_world(w.pin()),
+                state: w.state.clone(),
+                seed: w.seed,
+                rng: w.rng,
+                input: w.input.clone(),
+                event_cursor: w.event_cursor,
+                closed: w.closed,
+                configuration: w.configuration.clone(),
+                empty_native: w.physics.snapshot.clone(),
+            },
+            tasks: self
+                .tasks
+                .iter()
+                .map(|(id, t)| t.checkpoint().map(|i| (id.clone(), i)).map_err(task_fault))
+                .collect::<Result<_>>()?,
+            task_shapes: self.checkpoints.task_shapes.clone(),
+            memory: self.active.memory.clone(),
+            events: self.active.events.clone(),
+            providers: self
+                .checkpoints
+                .provider
+                .as_ref()
+                .map(checkpoint::ProviderImage::conformance)
+                .transpose()?
+                .into_iter()
+                .collect(),
+            effect_watermark: self.checkpoints.next_effect,
+        };
+        data.validate()?;
+        Ok(data)
+    }
+    pub fn checkpoint(&mut self) -> Result<Checkpoint> {
+        self.reserve()?;
+        let bytes = self.checkpoint_data()?.encode()?;
+        // Conservative logical reservation: serialized state + exact retained
+        // code closure + bounded VM workspace/tier allowance. Not process RSS.
+        let mut codes = vec![self.active.code.clone()];
+        for code in self.task_codes.values() {
+            if !codes.iter().any(|c| Arc::ptr_eq(c, code)) {
+                codes.push(code.clone());
+            }
+        }
+        let code_charge = codes
+            .iter()
+            .map(|c| code_bytes(c))
+            .fold(0, usize::saturating_add);
+        let charge = bytes
+            .len()
+            .saturating_mul(4)
+            .saturating_add(code_charge.saturating_mul(4))
+            .saturating_add(self.game.limits.cells.saturating_mul(64));
+        self.checkpoints.retained.insert(
+            RetainedCheckpoint {
+                bytes,
+                root: self.active.clone(),
+            },
+            charge,
+        )
+    }
+    pub fn migrate(
+        &mut self,
+        transition: Transition,
+        cancellation: &Cancellation,
+        progress: &Progress,
+    ) -> Result<RestoreReceipt> {
+        progress.phase(1);
+        let result = self.migrate_paused(transition, cancellation, progress);
+        progress.phase(if result.is_ok() { 3 } else { 4 });
+        result
+    }
+    fn migrate_paused(
+        &mut self,
+        t: Transition,
+        cancel: &Cancellation,
+        progress: &Progress,
+    ) -> Result<RestoreReceipt> {
+        self.reserve()?;
+        cancel.check()?;
+        let now = &self.game.world.pin;
+        if t.base.session_id != now.session_id
+            || t.base.world_id != now.world_id
+            || t.base.code_revision != now.code_revision
+            || t.base.publication_epoch != now.publication_epoch
+            || t.base.asset_revision != now.asset_revision
+            || t.base.resource_generation != now.resource_generation
+            || t.base.abi_version != now.abi_version
+            || t.base.state_schema_id != now.state_schema_id
+            || t.exact_state
+                .as_ref()
+                .is_some_and(|r| r != &now.state_revision)
+        {
+            return Err(fault(
+                "state_conflict",
+                "prepared transition no longer matches boundary",
+            ));
+        }
+        // Capture ACTUAL current old-schema progress under the exclusive fence.
+        let mut data = self.checkpoint_data()?;
+        if data.schema != t.game.from || t.tasks.len() != data.tasks.len() {
+            return Err(fault(
+                "state_schema",
+                "complete game/task migration required",
+            ));
+        }
+        progress.phase(2);
+        data.world.state = t.game.run(&data.world.state, cancel)?;
+        data.schema = t.game.to.clone();
+        data.schema_sha256 = data.schema.fingerprint()?;
+        data.world.pin.state_schema_id = data.schema.id.clone();
+        progress.advance();
+        for (id, image) in &mut data.tasks {
+            let m = t
+                .tasks
+                .get(id)
+                .ok_or_else(|| fault("state_schema", "task migration missing"))?;
+            if data.task_shapes.get(id) != Some(&m.migration.from)
+                || m.migration.to.id != data.schema.id
+                || m.schema.id != data.schema.id
+            {
+                return Err(fault("state_schema", "task migration schema"));
+            }
+            image.cells = checkpoint::task_cells(
+                m.migration
+                    .run(&checkpoint::task_value(&image.cells), cancel)?,
+            )?;
+            if let Some(cells) = &image.terminal {
+                image.terminal = Some(checkpoint::task_cells(
+                    m.migration.run(&checkpoint::task_value(cells), cancel)?,
+                )?);
+            }
+            image.schema = m.schema.clone();
+            data.task_shapes.insert(id.clone(), m.migration.to.clone());
+            progress.advance();
+        }
+        data.world.pin.code_revision = task_world(&WorldPin {
+            code_revision: t.code.revision.clone(),
+            ..self.game.world.pin.clone()
+        })
+        .code_revision;
+        data.validate()?;
+        cancel.check()?;
+        self.restore_data(
+            data,
+            t.code,
+            t.candidate,
+            None,
+            RollbackMode::LogicalState,
+            cancel,
+        )
+    }
+    pub fn rollback(
+        &mut self,
+        checkpoint: &Checkpoint,
+        mode: RollbackMode,
+    ) -> Result<RestoreReceipt> {
+        self.restore_checkpoint_bytes(checkpoint, checkpoint.value.bytes(), mode)
+    }
+    /// Bytes must match the retained executable capability; arbitrary decoded
+    /// code/source identities never gain publication authority.
+    pub fn restore_checkpoint_bytes(
+        &mut self,
+        retained: &Checkpoint,
+        bytes: &[u8],
+        mode: RollbackMode,
+    ) -> Result<RestoreReceipt> {
+        self.reserve()?;
+        let data = Data::decode(bytes)?;
+        if bytes != retained.value.bytes() {
+            return Err(fault(
+                "checkpoint_identity",
+                "bytes do not match retained checkpoint",
+            ));
+        }
+        let code = retained.value.root.code.clone();
+        let doc = SourceDocument::parse(&code.source).map_err(Fault::checked)?;
+        let candidate = self
+            .program
+            .capture()
+            .prepare_replacement(authoring_snapshot(&doc).map_err(Fault::checked)?);
+        self.restore_data(
+            data,
+            code,
+            candidate,
+            Some(retained.value.root.clone()),
+            mode,
+            &Cancellation::default(),
+        )
+    }
+    fn restore_data(
+        &mut self,
+        mut data: Data,
+        code: Arc<CodeGeneration>,
+        candidate: VersionedCandidate,
+        retained: Option<Arc<Generation>>,
+        mode: RollbackMode,
+        cancel: &Cancellation,
+    ) -> Result<RestoreReceipt> {
+        data.validate()?;
+        self.checkpoint_capabilities()?;
+        let current = &self.game.world.pin;
+        if data.world.pin.session_id != current.session_id
+            || data.world.pin.world_id != current.world_id
+            || data.world.pin.asset_revision != current.asset_revision
+            || data.world.pin.abi_version != current.abi_version
+            || data.world.pin.code_revision.program_snapshot != code.revision.program_snapshot
+            || data
+                .world
+                .pin
+                .code_revision
+                .modules
+                .iter()
+                .map(|m| (&m.name, m.revision, &m.source_sha256, &m.native_digest))
+                .collect::<Vec<_>>()
+                != task_world(&WorldPin {
+                    code_revision: code.revision.clone(),
+                    ..current.clone()
+                })
+                .code_revision
+                .modules
+                .iter()
+                .map(|m| (&m.name, m.revision, &m.source_sha256, &m.native_digest))
+                .collect::<Vec<_>>()
+        {
+            return Err(fault(
+                "checkpoint_identity",
+                "foreign world, ABI, asset or code closure",
+            ));
+        }
+        if data.effect_watermark > self.checkpoints.next_effect {
+            return Err(fault("checkpoint_identity", "future effect watermark"));
+        }
+        let effects: Vec<_> = self
+            .checkpoints
+            .ledger
+            .iter()
+            .copied()
+            .filter(|id| *id > data.effect_watermark)
+            .collect();
+        if matches!(mode, RollbackMode::RequireReversible) && !effects.is_empty() {
+            return Err(fault(
+                "irreversible_effects",
+                "requested rollback guarantee cannot be satisfied",
+            ));
+        }
+        let resource_generation = next(&current.resource_generation)?;
+        let staged_provider = data
+            .providers
+            .first()
+            .map(|p| {
+                p.restore(Owner {
+                    session_id: current.session_id.clone(),
+                    world_id: current.world_id.clone(),
+                    resource_generation: resource_generation
+                        .parse()
+                        .map_err(|_| fault("identity", "resource generation"))?,
+                })
+            })
+            .transpose()?;
+        if self.checkpoints.provider.is_some() != staged_provider.is_some() {
+            return Err(checkpoint::unsupported("changed-provider-set"));
+        }
+        let map = staged_provider
+            .as_ref()
+            .map(|s| s.translation.clone())
+            .unwrap_or_default();
+        data.world.state = data.schema.remap(&data.world.state, &map)?;
+        let native = crate::physics::Physics::stage_restore(
+            &data.world.empty_native,
+            Owner {
+                session_id: current.session_id.clone(),
+                world_id: current.world_id.clone(),
+                resource_generation: resource_generation
+                    .parse()
+                    .map_err(|_| fault("identity", "resource generation"))?,
+            },
+            crate::physics::MAX_BYTES,
+        )
+        .map_err(Fault::api)?;
+        if !native.translation.is_empty() {
+            return Err(checkpoint::unsupported("physics"));
+        }
+        let native_observation = Arc::new(native.world.observation().map_err(Fault::api)?);
+        let mut world = self.game.world.clone_for_publication();
+        world.physics = native_observation;
+        world.state = data.world.state;
+        world.tick = data.world.pin.tick;
+        world.seed = data.world.seed;
+        world.rng = data.world.rng;
+        world.input = data.world.input;
+        world.event_cursor = data.world.event_cursor;
+        world.closed = data.world.closed;
+        world.configuration = data.world.configuration;
+        world.pin.tick = world.tick.to_string();
+        world.pin.code_revision = code.revision.clone();
+        world.pin.state_schema_id = data.schema.id.clone();
+        world.pin.publication_epoch = next(&current.publication_epoch)?;
+        world.pin.state_revision = next(&current.state_revision)?;
+        world.pin.resource_generation = resource_generation;
+        let mut tasks = BTreeMap::new();
+        let mut task_codes = BTreeMap::new();
+        for (id, mut image) in data.tasks {
+            let shape = data
+                .task_shapes
+                .get(&id)
+                .ok_or_else(|| fault("state_schema", "missing task classification"))?;
+            image.cells =
+                checkpoint::task_cells(shape.remap(&checkpoint::task_value(&image.cells), &map)?)?;
+            if let Some(cells) = image.terminal {
+                image.terminal = Some(checkpoint::task_cells(
+                    shape.remap(&checkpoint::task_value(&cells), &map)?,
+                )?);
+            }
+            let task_code = retained
+                .as_ref()
+                .and_then(|r| r.tasks.get(&id))
+                .map(|t| t.code_generation.clone())
+                .unwrap_or_else(|| code.clone());
+            let old = self.tasks.get(&id);
+            let mut context_world = task_world(world.pin());
+            context_world.code_revision = task_world(&WorldPin {
+                code_revision: task_code.revision.clone(),
+                ..world.pin.clone()
+            })
+            .code_revision;
+            let task = Task::restore(
+                task_code.pinned.clone(),
+                context_world,
+                image,
+                old.map_or(0, |t| t.pin().task_generation),
+                old.map_or(0, |t| t.charged_instructions()),
+                old.map_or(0, |t| t.output_bytes()),
+                old.map_or(0, |t| t.pin().step_sequence),
+            )
+            .map_err(task_fault)?;
+            tasks.insert(id.clone(), task);
+            task_codes.insert(id, task_code);
+        }
+        // Removed tasks' outstanding work is rejected by missing ID / full world
+        // pins. IDs are host serials and are never restored from checkpoint data.
+        let observations = observations_for(&tasks, &task_codes);
+        let root = Arc::new(Generation {
+            code: code.clone(),
+            world: world.clone(),
+            _assets: self.game.semantic_assets.clone(),
+            memory: data.memory,
+            events: data.events,
+            tasks: observations,
+        });
+        self.history.reserve(1);
+        self.codes.reserve(1);
+        // Retained readers share the callback registry. Acquire their evaluation
+        // lane and service root before CAS; no poisoning failure can follow it.
+        let services = self.game.services.clone();
+        let evaluation = services
+            .lock()
+            .map_err(|_| fault("poisoned", "service lock"))?
+            .evaluation
+            .clone();
+        let _evaluation = evaluation
+            .lock()
+            .map_err(|_| fault("poisoned", "evaluation lane"))?;
+        let mut service_root = services
+            .lock()
+            .map_err(|_| fault("poisoned", "service lock"))?;
+        cancel.check()?;
+        self.program
+            .activate(candidate, world.tick)
+            .map_err(|e| fault("publication_conflict", e.to_string()))?;
+        // No fallible operation follows the authority CAS. Already emitted
+        // external effects and the effect-ID ledger deliberately stay live.
+        if let Some(s) = staged_provider {
+            self.checkpoints.provider = Some(s.root);
+        }
+        service_root.physics = native.world;
+        service_root.rng = world.rng;
+        service_root.discard_native_transaction();
+        self.game.code = code;
+        self.game.world = world;
+        self.tasks = tasks;
+        self.task_codes = task_codes;
+        self.checkpoints.schema = Some(data.schema);
+        self.checkpoints.task_shapes = data.task_shapes;
+        self.history.push(Arc::downgrade(&self.active));
+        if !self.codes.iter().any(|w| {
+            w.upgrade()
+                .is_some_and(|c| Arc::ptr_eq(&c, &self.game.code))
+        }) {
+            self.codes.push(Arc::downgrade(&self.game.code));
+        }
+        self.active = root;
+        Ok(RestoreReceipt {
+            publication_epoch: self.game.world.pin.publication_epoch.clone(),
+            restored_tick: self.game.world.tick,
+            handles_reissued: map.len(),
+            irreversible_effects_since_checkpoint: effects,
+        })
+    }
+}
+fn generation_charge(g: &Generation) -> usize {
+    // Both canonical native snapshots and a fixed per-root backend allowance
+    // cover frozen native structures. VM cells/continuations and command roots
+    // are serialized for a deterministic logical charge, not allocator telemetry.
+    let bytes = serde_json::to_vec(&(&g.world.state, &g.memory, &g.events, &g.tasks))
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
+    bytes
+        .saturating_mul(4)
+        .saturating_add(g.world.physics.snapshot.len().saturating_mul(4))
+        .saturating_add(crate::physics::MAX_BYTES * 4)
+}
+fn observations_for(
+    tasks: &BTreeMap<String, Task>,
+    codes: &BTreeMap<String, Arc<CodeGeneration>>,
+) -> BTreeMap<String, TaskObservation> {
+    tasks
+        .iter()
+        .map(|(id, t)| {
+            (
+                id.clone(),
+                TaskObservation {
+                    pin: t.pin().clone(),
+                    code_pin: t.code_pin(),
+                    code_revision: codes[id].revision.clone(),
+                    code_generation: codes[id].clone(),
+                    export: t.export().into(),
+                    interface_sha256: t.interface_sha256().into(),
+                    state_schema_id: t.schema().id.clone(),
+                    lifecycle: match t.lifecycle() {
+                        tasks::Lifecycle::Runnable => "runnable",
+                        tasks::Lifecycle::Running => "running",
+                        tasks::Lifecycle::Waiting => "waiting",
+                        tasks::Lifecycle::Done => "done",
+                        tasks::Lifecycle::Fault => "fault",
+                        tasks::Lifecycle::Cancelled => "cancelled",
+                    },
+                    state: t.state().cells.clone(),
+                    terminal_result: t.terminal_result().map(|s| s.cells.clone()),
+                },
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state_schema::{Field, Shape};
+    fn schema(id: &str, fields: Vec<(&str, Shape)>) -> Schema {
+        Schema {
+            id: id.into(),
+            shape: Shape::Record(
+                fields
+                    .into_iter()
+                    .map(|(name, shape)| Field {
+                        name: name.into(),
+                        shape,
+                    })
+                    .collect(),
+            ),
+        }
+    }
+    #[test]
+    fn last_authority_failure_preserves_state_and_original_running_attempt() {
+        let mut host = crate::Host::new();
+        let game = host
+            .load(std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/examples/state-migration/game.json"
+            )))
+            .unwrap();
+        let mut c = Coordinator::new(game, Default::default()).unwrap();
+        let id = c
+            .admit_task(
+                "step".into(),
+                tasks::step::StateSchema {
+                    id: "counter@v1".into(),
+                    tag: 17,
+                    cells: 1,
+                },
+                tasks::step::State {
+                    schema_id: "counter@v1".into(),
+                    cells: vec![0],
+                },
+                Default::default(),
+            )
+            .unwrap();
+        let old = schema(
+            "counter@v1",
+            vec![("progress", Shape::I64), ("roll", Shape::U64)],
+        );
+        let new = schema(
+            "counter@v2",
+            vec![
+                ("score", Shape::I64),
+                ("roll", Shape::U64),
+                ("bonus", Shape::I64),
+            ],
+        );
+        let task_old = schema("counter@v1", vec![("progress", Shape::I64)]);
+        let task_new = schema(
+            "counter@v2",
+            vec![("score", Shape::I64), ("bonus", Shape::I64)],
+        );
+        c.configure_checkpoints(
+            old.clone(),
+            BTreeMap::from([(id.clone(), task_old.clone())]),
+        )
+        .unwrap();
+        let mut transition = c
+            .transition_capture()
+            .unwrap()
+            .prepare(
+                include_str!("../examples/state-migration/new.fluxr"),
+                Migration::prepare(
+                    include_str!("../examples/state-migration/game-migration.fluxr"),
+                    "migrate",
+                    old,
+                    new,
+                    Default::default(),
+                )
+                .unwrap(),
+                BTreeMap::from([(
+                    id.clone(),
+                    TaskMigration {
+                        migration: Migration::prepare(
+                            include_str!("../examples/state-migration/task-migration.fluxr"),
+                            "migrate",
+                            task_old,
+                            task_new,
+                            Default::default(),
+                        )
+                        .unwrap(),
+                        schema: tasks::step::StateSchema {
+                            id: "counter@v2".into(),
+                            tag: 18,
+                            cells: 2,
+                        },
+                    },
+                )]),
+            )
+            .unwrap();
+        let foreign = VersionedProgram::new(c.program.snapshot().clone());
+        transition.candidate = foreign
+            .capture()
+            .prepare_replacement(transition.candidate.snapshot().clone());
+        let work = c
+            .begin_task(&id, tasks::Input::Ready(vec![4]), Default::default())
+            .unwrap();
+        let before = c.generation();
+        let error = c
+            .migrate(transition, &Cancellation::default(), &Progress::default())
+            .unwrap_err();
+        assert_eq!(error.code, "publication_conflict");
+        assert_eq!(c.generation().world.pin(), before.world.pin());
+        assert_eq!(c.generation().world.state(), before.world.state());
+        assert_eq!(c.task(&id).unwrap().lifecycle(), tasks::Lifecycle::Running);
+        let commit = c.prepare_task(&id, work.execute()).unwrap();
+        c.publish_task(&id, commit).unwrap();
+        assert_eq!(c.task(&id).unwrap().state().cells, vec![4]);
+    }
+}

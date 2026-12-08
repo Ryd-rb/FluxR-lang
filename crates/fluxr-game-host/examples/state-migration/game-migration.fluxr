@@ -1,0 +1,4 @@
+fluxr 1
+rec Old 2 progress int roll uint
+rec New 3 score int roll uint bonus int
+pub migrate 1 state record Old record New ret new New 3 field state progress field state roll 9

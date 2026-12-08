@@ -1,0 +1,12 @@
+fluxr 1
+host game_random_next 0 uint
+enum Draw 8 Clear int R1 none R2 none R3 none Camera none Box none R6 none Overlay none
+rec Game 3 score int roll uint bonus int
+rec Frame 3 state record Game draws list enum Draw close bool
+pub game_init 0 record Game ret new Game 3 0 1u 9
+pub game_frame 1 state record Game record Frame ret new Frame 3 new Game 3 add field state score 2 call game_random_next 0 field state bonus list enum Draw 0 false
+rec TaskState 2 schema uint cells list int
+rec TaskCommand 3 op uint id list uint value int
+rec TaskYield 2 state record TaskState commands list record TaskCommand
+enum TaskOutcome 3 Continue record TaskYield Waiting record TaskYield Done record TaskYield
+pub step 2 state record TaskState eventdata list int enum TaskOutcome ret wrap TaskOutcome Continue new TaskYield 2 new TaskState 2 18u list int 2 add at field state cells 0u at eventdata 0u at field state cells 1u list record TaskCommand 1 new TaskCommand 3 1u utf8 "ordered" 2

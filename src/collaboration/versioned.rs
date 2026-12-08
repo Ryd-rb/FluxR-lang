@@ -31,6 +31,21 @@ pub struct VersionedSnapshot {
 }
 
 impl VersionedSnapshot {
+    /// Host-level schema transition. The caller must stage and validate the
+    /// complete state/ABI/resource migration before activating this candidate.
+    /// Keeps the same opaque authority and epoch fence as body-only edits.
+    pub fn prepare_replacement(&self, snapshot: Snapshot) -> VersionedCandidate {
+        VersionedCandidate {
+            candidate: Candidate {
+                base: self.snapshot.id(),
+                snapshot,
+                accepted: vec![],
+                rejected: BTreeMap::new(),
+            },
+            base: self.version,
+            authority: self.authority.clone(),
+        }
+    }
     pub(crate) fn same_capture(&self, other: &Self) -> bool {
         self.version == other.version && Arc::ptr_eq(&self.authority, &other.authority)
     }
@@ -157,6 +172,34 @@ impl VersionedProgram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_replacement_keeps_authority_epoch_and_retained_reader() {
+        let snapshot = |n| {
+            Snapshot::new(
+                Source::parse_compact(&format!("v1 (pub value () i64 () (ret {n}))")).unwrap(),
+                vec![],
+            )
+            .unwrap()
+        };
+        let old = snapshot(1);
+        let mut program = VersionedProgram::new(old.clone());
+        let captured = program.capture();
+        let next = captured.prepare_replacement(snapshot(2));
+        let stale = captured.prepare_replacement(old.clone());
+        program.activate(next, 3).unwrap();
+        assert_eq!(program.version().epoch, 1);
+        assert!(program.activate(stale, 4).is_err());
+        let foreign = VersionedProgram::new(program.snapshot().clone())
+            .capture()
+            .prepare_replacement(old.clone());
+        assert!(program.activate(foreign, 5).is_err());
+        let returned = program.capture().prepare_replacement(old.clone());
+        program.activate(returned, 6).unwrap();
+        assert_eq!(program.version().epoch, 2);
+        assert_eq!(program.snapshot().id(), old.id());
+        assert_eq!(captured.snapshot().id(), old.id());
+    }
 
     #[test]
     fn exhausted_epoch_cannot_publish_or_wrap() {

@@ -1,0 +1,4 @@
+fluxr 1
+rec Old 1 progress int
+rec New 2 score int bonus int
+pub migrate 1 state record Old record New ret new New 2 field state progress 7

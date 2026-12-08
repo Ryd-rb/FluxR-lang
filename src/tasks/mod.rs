@@ -1,6 +1,7 @@
 //! Bounded, revision-pinned explicit task steps. No stacks or continuations are
 //! retained. A coordinator owns Task and publishes staged effects with it.
 pub mod admission;
+pub mod checkpoint;
 pub mod control;
 pub mod step;
 pub mod telemetry;
@@ -76,7 +77,8 @@ pub struct Context {
     pub task: TaskPin,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskLimits {
     pub step: Limits,
     pub max_steps: u64,
