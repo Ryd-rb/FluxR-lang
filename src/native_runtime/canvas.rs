@@ -30,6 +30,12 @@ enum Alignment {
     Right,
 }
 
+#[cfg(fluxr_dev_overlay)]
+#[path = "development_bounds.rs"]
+mod development_bounds;
+#[cfg(fluxr_dev_overlay)]
+pub(super) use development_bounds::components;
+
 fn color(n: i64) -> Result<Color> {
     Ok(Color::from_rgba(
         (n >> 24) as u8,

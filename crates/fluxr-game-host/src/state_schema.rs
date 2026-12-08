@@ -46,6 +46,87 @@ fn bad() -> Fault {
     )
 }
 impl Schema {
+    pub(crate) fn project_assets(
+        &self,
+        value: &Value,
+        logical: &BTreeMap<u64, u64>,
+    ) -> Result<Value> {
+        self.validate(value)?;
+        fn walk(s: &Shape, v: &Value, m: &BTreeMap<u64, u64>) -> Result<Value> {
+            match (s, v) {
+                (Shape::Handle(Kind::Asset), Value::U64(n)) => {
+                    Ok(Value::U64(*m.get(n).ok_or_else(bad)?))
+                }
+                (Shape::Handle(Kind::Asset), Value::I64(n)) => {
+                    Ok(Value::I64(*m.get(&(*n as u64)).ok_or_else(bad)? as i64))
+                }
+                (Shape::Record(fields), Value::Record(values)) => Ok(Value::Record(
+                    fields
+                        .iter()
+                        .zip(values.iter())
+                        .map(|(f, v)| walk(&f.shape, v, m))
+                        .collect::<Result<Vec<_>>>()?
+                        .into(),
+                )),
+                (Shape::List { item, .. }, Value::List(values)) => Ok(Value::List(Arc::new(
+                    values
+                        .iter()
+                        .map(|v| walk(item, v, m))
+                        .collect::<Result<Vec<_>>>()?,
+                ))),
+                (Shape::Variant(variants), Value::Variant(tag, Some(value))) => Ok(Value::Variant(
+                    *tag,
+                    Some(Arc::new(walk(
+                        variants[*tag].as_ref().ok_or_else(bad)?,
+                        value,
+                        m,
+                    )?)),
+                )),
+                _ => Ok(v.clone()),
+            }
+        }
+        walk(&self.shape, value, logical)
+    }
+    pub(crate) fn validate_entity_paths(&self, value: &Value, paths: &[Vec<usize>]) -> Result<()> {
+        fn walk(
+            s: &Shape,
+            v: &Value,
+            path: &mut Vec<usize>,
+            declared: &[Vec<usize>],
+        ) -> Result<()> {
+            match (s, v) {
+                (Shape::Handle(Kind::Entity), _) if !declared.contains(path) => {
+                    return Err(crate::checkpoint::unsupported(
+                        "entity marker absent from explicit state_entities paths",
+                    ));
+                }
+                (Shape::Record(fields), Value::Record(values)) => {
+                    for (i, (f, v)) in fields.iter().zip(values.iter()).enumerate() {
+                        path.push(i);
+                        walk(&f.shape, v, path, declared)?;
+                        path.pop();
+                    }
+                }
+                (Shape::List { item, .. }, Value::List(values)) => {
+                    for (i, v) in values.iter().enumerate() {
+                        path.push(i);
+                        walk(item, v, path, declared)?;
+                        path.pop();
+                    }
+                }
+                (Shape::Variant(variants), Value::Variant(tag, Some(v))) => walk(
+                    variants[*tag].as_ref().ok_or_else(bad)?,
+                    v,
+                    &mut vec![usize::MAX],
+                    declared,
+                )?,
+                _ => (),
+            }
+            Ok(())
+        }
+        self.validate(value)?;
+        walk(&self.shape, value, &mut vec![], paths)
+    }
     pub fn matches_type(
         &self,
         doc: &fluxr::structured::SourceDocument,

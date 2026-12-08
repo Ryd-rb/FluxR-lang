@@ -1,0 +1,178 @@
+"""Serve the local FluxR development overlay and its session-scoped file inboxes."""
+import argparse
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import secrets
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit
+
+ASSETS = Path(__file__).with_name("dev-overlay")
+LIMIT = 1024 * 1024
+
+
+def publish(path, value):
+    pending = path.with_suffix(".pending")
+    with pending.open("x", encoding="utf-8") as file:
+        json.dump(value, file, ensure_ascii=False, indent=2)
+        file.write("\n")
+    pending.replace(path)
+
+
+class OverlayServer(HTTPServer):
+    def __init__(self, web, root, config, port, demo):
+        self.web = web.resolve()
+        self.root = root.resolve()
+        self.config = config
+        self.demo = demo
+        self.sessions = {}
+        super().__init__(("127.0.0.1", port), Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(4)
+
+    def send(self, code, body=b"", mime="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, value):
+        self.send(200, json.dumps(value).encode())
+
+    def local(self):
+        host = self.headers.get("Host", "")
+        port = self.server.server_port
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            self.send(403)
+            return False
+        if self.command == "POST" and self.headers.get("Origin") != f"http://{host}":
+            self.send(403)
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.local():
+            return
+        path = urlsplit(self.path).path
+        if path == "/__fluxr/config":
+            self.json(self.server.config)
+            return
+        if path.startswith("/__fluxr/") and path != "/__fluxr/overlay.js":
+            match = re.fullmatch(r"/__fluxr/(session-[a-f0-9]{32})/preview", path)
+            session = self.server.sessions.get(match[1]) if match else None
+            if session is None:
+                self.send(404)
+                return
+            attempt = session["attempt"]
+            source = self.server.root / match[1] / f"preview-{attempt}.fluxr"
+            try:
+                with source.open("rb") as file:
+                    data = file.read(LIMIT + 1)
+                if len(data) > LIMIT:
+                    raise ValueError("Preview exceeds 1 MiB")
+                self.json({"attempt": attempt, "source": data.decode("utf-8-sig")})
+            except FileNotFoundError:
+                self.send(204)
+            except (UnicodeError, ValueError) as err:
+                self.finish_attempt(match[1], session, attempt, False, str(err))
+                self.send(204)
+            except OSError as err:
+                self.send(500, str(err).encode(), "text/plain")
+            return
+        if path == "/__fluxr/overlay.js":
+            source = ASSETS / "overlay.js"
+        elif path == "/playback.js" and self.server.demo:
+            source = ASSETS / "playback.js"
+        else:
+            source = (self.server.web / (path.lstrip("/") or "index.html")).resolve()
+            if not source.is_relative_to(self.server.web):
+                self.send(403)
+                return
+        try:
+            self.send(200, source.read_bytes(), mimetypes.guess_type(source.name)[0] or "application/octet-stream")
+        except OSError:
+            self.send(404)
+
+    def finish_attempt(self, name, session, attempt, accepted, error):
+        publish(self.server.root / name / f"receipt-{attempt}.json",
+                {"accepted": accepted, "error": error, "next_file": f"preview-{attempt + 1}.fluxr"})
+        session["attempt"] += 1
+
+    def do_POST(self):
+        if not self.local():
+            return
+        try:
+            if self.headers.get_content_type() != "application/json":
+                raise ValueError("Expected JSON")
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= LIMIT:
+                raise ValueError("Invalid request length")
+            body = json.loads(self.rfile.read(length))
+            if self.path == "/__fluxr/report":
+                self.report(body)
+                return
+            match = re.fullmatch(r"/__fluxr/(session-[a-f0-9]{32})/receipt", self.path)
+            session = self.server.sessions.get(match[1]) if match else None
+            if session is None:
+                self.send(404)
+                return
+            attempt = session["attempt"]
+            if body["attempt"] == attempt:
+                if type(body["accepted"]) is not bool:
+                    raise ValueError("Invalid receipt")
+                self.finish_attempt(match[1], session, attempt, body["accepted"], body.get("error"))
+            elif body["attempt"] != attempt - 1:
+                raise ValueError("Stale receipt")
+            self.send(204)
+        except (ValueError, KeyError, TypeError) as err:
+            self.send(400, str(err).encode(), "text/plain")
+        except OSError as err:
+            self.send(500, str(err).encode(), "text/plain")
+
+    def report(self, body):
+        report = body["report"]
+        if report["schema"] != "fluxr-development-report-v1":
+            raise ValueError("Invalid report")
+        name = body.get("session")
+        if name is None:
+            name = "session-" + secrets.token_hex(16)
+            (self.server.root / name).mkdir(parents=True)
+            self.server.sessions[name] = {"attempt": 1, "reports": 0}
+        session = self.server.sessions[name]
+        directory = self.server.root / name
+        n = session["reports"] + 1
+        report.update(host="web", app=body["app"], app_root=str(self.server.web), preview={
+            "directory": str(directory), "next_file": f"preview-{session['attempt']}.fluxr",
+            "format": body["instructions"],
+            "delivery": "Write a temporary file here and rename it to next_file. Read receipt-N.json for the outcome and the next filename."})
+        publish(directory / f"report-{n}.json", report)
+        session["reports"] = n
+        self.json({"session": name})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--web", type=Path, default=ASSETS.parents[1] / "web")
+    parser.add_argument("--port", type=int, default=58843)
+    parser.add_argument("--report-dir", type=Path)
+    parser.add_argument("--config", type=Path, default=os.getenv("FLUXR_OVERLAY_CONFIG"))
+    parser.add_argument("--custom-app", action="store_true", help="Use the app's own playback module")
+    args = parser.parse_args()
+    config = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
+    root = args.report_dir or Path(config.get("report_dir", ".fluxr-dev"))
+    with OverlayServer(args.web, root, config, args.port, not args.custom_app) as server:
+        print(f"Development overlay at http://127.0.0.1:{server.server_port} · reports in {root.resolve()}", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

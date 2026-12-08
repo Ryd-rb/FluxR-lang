@@ -2,11 +2,14 @@
 //! target, then inspect the returned artifact visually. No image assertions.
 use fluxr_game_host::{
     experiments::{Budget, Manager},
-    inspection::{CaptureStore, Operation, Project, Tools},
+    input::InputSnapshot,
+    inspection::{CaptureStore, Check, Operation, Project, Query, QueryKind, Tools},
     simulation::Effects,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
+#[path = "inspection/fixture.rs"]
+mod fixture;
 
 fn main() {
     let root = PathBuf::from(
@@ -16,6 +19,9 @@ fn main() {
     );
     let supplied_manifest = std::env::args_os().nth(2).map(PathBuf::from);
     std::fs::create_dir(&root).expect("dedicated new directory");
+    let root = root
+        .canonicalize()
+        .expect("external demonstration directory");
     std::fs::create_dir(root.join("assets")).unwrap();
     std::fs::create_dir(root.join("captures")).unwrap();
     std::fs::write(
@@ -35,6 +41,13 @@ fn main() {
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
+    // The shared scripted session covers qualified conformance spawn/fork,
+    // pause/input/step, inspect/assert/replay, headless capture rejection and
+    // cleanup. The native session below then captures a real committed scene.
+    println!(
+        "{}",
+        json!({"headless_agent_scenario":fixture::scenario(&root)})
+    );
     macroquad::Window::from_config(
         macroquad::miniquad::conf::Conf {
             window_title: "FluxR committed agent capture".into(),
@@ -75,6 +88,29 @@ fn main() {
                 )
                 .unwrap();
             let pin = serde_json::from_value(spawned["world"].clone()).unwrap();
+            let paused = tools
+                .execute(
+                    &client,
+                    Operation::Pause {
+                        expected: pin,
+                        paused: true,
+                    },
+                    1,
+                )
+                .unwrap();
+            let pin = serde_json::from_value(paused["world"].clone()).unwrap();
+            let input = tools
+                .execute(
+                    &client,
+                    Operation::Input {
+                        expected: pin,
+                        tick: "1".into(),
+                        input: InputSnapshot::default(),
+                    },
+                    2,
+                )
+                .unwrap();
+            let pin = serde_json::from_value(input["world"].clone()).unwrap();
             let stepped = tools
                 .execute(
                     &client,
@@ -82,18 +118,52 @@ fn main() {
                         expected: pin,
                         ticks: 1,
                     },
-                    1,
+                    3,
                 )
                 .unwrap();
             let id = stepped["ticket"].as_u64().unwrap();
-            tools.advance(2, None);
+            tools.advance(4, None);
             let progress = tools
-                .execute(&client, Operation::Poll { ticket: id }, 3)
+                .execute(&client, Operation::Poll { ticket: id }, 5)
                 .unwrap();
             println!("{}", json!({"committed_simulation":progress}));
             tools
-                .execute(&client, Operation::Release { ticket: id }, 4)
+                .execute(&client, Operation::Release { ticket: id }, 6)
                 .unwrap();
+            let pin = serde_json::from_value(progress["world"].clone()).unwrap();
+            let inspected = tools
+                .execute(
+                    &client,
+                    Operation::Inspect {
+                        expected: pin,
+                        query: Query {
+                            kind: QueryKind::State,
+                            path: vec![],
+                            offset: 0,
+                            limit: 1,
+                        },
+                    },
+                    7,
+                )
+                .unwrap();
+            let pin = serde_json::from_value(progress["world"].clone()).unwrap();
+            let checked = tools
+                .execute(
+                    &client,
+                    Operation::Assert {
+                        expected: pin,
+                        checks: vec![Check {
+                            path: vec![],
+                            equals: fluxr::structured::Value::I64(1),
+                        }],
+                    },
+                    8,
+                )
+                .unwrap();
+            println!(
+                "{}",
+                json!({"committed_inspection":inspected,"state_assertion":checked})
+            );
             let mut effects = Effects::rendered();
             let pin = serde_json::from_value(progress["world"].clone()).unwrap();
             // Explicit capture extent is independent of window/DPI dimensions.
@@ -106,22 +176,27 @@ fn main() {
                         width: 640,
                         height: 480,
                     },
-                    5,
+                    9,
                 )
                 .unwrap();
             let id = submitted["ticket"].as_u64().unwrap();
-            tools.advance(6, Some(&mut effects));
+            tools.advance(10, Some(&mut effects));
             macroquad::prelude::next_frame().await;
             tools.acknowledge_render_boundary().unwrap();
-            tools.advance(7, Some(&mut effects));
+            tools.advance(11, Some(&mut effects));
             let captured = tools
-                .execute(&client, Operation::Poll { ticket: id }, 8)
+                .execute(&client, Operation::Poll { ticket: id }, 12)
                 .unwrap();
             println!("{}", json!({"manual_capture":captured}));
             macroquad::prelude::next_frame().await;
             tools
-                .execute(&client, Operation::Release { ticket: id }, 9)
+                .execute(&client, Operation::Release { ticket: id }, 13)
                 .unwrap();
+            let pin = serde_json::from_value(progress["world"].clone()).unwrap();
+            let destroyed = tools
+                .execute(&client, Operation::Destroy { expected: pin }, 14)
+                .unwrap();
+            println!("{}", json!({"cleanup":destroyed}));
         },
     );
 }

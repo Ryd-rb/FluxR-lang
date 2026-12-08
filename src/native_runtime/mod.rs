@@ -13,6 +13,8 @@ mod application_peer;
 mod application_service;
 mod audio;
 mod canvas;
+#[cfg(fluxr_dev_overlay)]
+pub mod development;
 mod frame_plan;
 pub mod game_renderer;
 mod geometry;

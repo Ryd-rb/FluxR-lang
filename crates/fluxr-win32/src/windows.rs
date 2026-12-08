@@ -23,6 +23,8 @@ mod dark;
 mod gamepad;
 mod graph_view;
 mod motion;
+#[cfg(fluxr_dev_overlay)]
+pub(super) mod overlay;
 mod touch;
 use motion::Motion;
 use windows_sys::Win32::UI::Input::{
@@ -229,6 +231,10 @@ impl Pending {
         frame.focus_ack = frame.focus.as_ref().map(|_| frame.ack);
         frame.selection_ack = frame.selection.as_ref().map(|_| frame.ack);
         if let Some(previous) = self.frame.take() {
+            #[cfg(fluxr_dev_overlay)]
+            if frame.dev_overlay.is_null() {
+                frame.dev_overlay = previous.dev_overlay;
+            }
             if frame.focus.is_none() {
                 frame.focus = previous.focus;
                 frame.focus_ack = previous.focus_ack;
@@ -255,6 +261,10 @@ fn caret_offset(value: &str, requested: u32) -> u32 {
     at
 }
 struct State {
+    #[cfg(fluxr_dev_overlay)]
+    overlay: Option<Box<overlay::Overlay>>,
+    #[cfg(fluxr_dev_overlay)]
+    overlay_config: Option<Value>,
     hwnd: HWND,
     widgets: HashMap<String, Widget>,
     order: Vec<String>,
@@ -808,6 +818,12 @@ impl State {
         self.apply_inner(f)
     }
     fn apply_inner(&mut self, f: Frame) -> Result<()> {
+        #[cfg(fluxr_dev_overlay)]
+        if let Some(overlay) = &mut self.overlay {
+            overlay.configure(&f.dev_overlay);
+        } else if let Some(config) = &mut self.overlay_config {
+            overlay::retain_config(config, &f.dev_overlay);
+        }
         unsafe {
             if f.close {
                 PostQuitMessage(0);
@@ -2271,6 +2287,13 @@ impl State {
             };
             self.serial += 1;
             event["serial"] = json!(self.serial);
+            #[cfg(fluxr_dev_overlay)]
+            if let Some(overlay) = &mut self.overlay {
+                overlay.record(&event);
+                if overlay.paused() {
+                    return;
+                }
+            }
             if event["type"] == "change" && w.spec.kind != Kind::Graph3d {
                 w.serial = self.serial;
                 w.spec.value = event["value"].clone();
@@ -2860,6 +2883,10 @@ fn window_with_palette(
             }
         };
         let mut s = Box::new(State {
+            #[cfg(fluxr_dev_overlay)]
+            overlay: None,
+            #[cfg(fluxr_dev_overlay)]
+            overlay_config: None,
             hwnd,
             widgets: HashMap::new(),
             order: Vec::new(),
@@ -2919,6 +2946,8 @@ fn window_with_palette(
 #[allow(clippy::boxed_local)]
 fn destroy(mut s: Box<State>) {
     unsafe {
+        #[cfg(fluxr_dev_overlay)]
+        s.overlay.take();
         s.cancel_touch();
         SetWindowLongPtrW(s.hwnd, GWLP_USERDATA, 0);
         KillTimer(s.hwnd, SCROLL_TIMER);
@@ -2943,6 +2972,10 @@ pub(super) fn run(
         }
         let pending = Arc::new(Mutex::new(Pending::default()));
         let mut s = window_with_palette(title, outgoing, pending.clone(), initial.graphite)?;
+        #[cfg(fluxr_dev_overlay)]
+        if !initial.dev_overlay.is_null() {
+            s.overlay_config = Some(json!({}));
+        }
         if let Err(error) = s.apply(initial) {
             destroy(s);
             return Err(error);
@@ -2982,6 +3015,55 @@ pub(super) fn run(
             if n < 0 {
                 result = Err(anyhow::anyhow!("GetMessageW failed"));
                 break;
+            }
+            #[cfg(fluxr_dev_overlay)]
+            {
+                if s.overlay.is_none()
+                    && let Some(config) = &s.overlay_config
+                    && overlay::starts(&msg, config)
+                {
+                    match overlay::Overlay::new(s.hwnd, s.outgoing.clone(), s.dpi) {
+                        Ok(mut overlay) => {
+                            overlay.configure(config);
+                            s.overlay = Some(overlay);
+                            s.overlay_config = None;
+                        }
+                        Err(error) => {
+                            eprintln!("Development overlay: {error:#}");
+                            continue;
+                        }
+                    }
+                }
+                let (consumed, panel, pause_changed) = if let Some(overlay) = &mut s.overlay {
+                    let paused = overlay.paused();
+                    let consumed = overlay.pump(&msg, &s.widgets);
+                    (
+                        consumed,
+                        overlay.owns(msg.hwnd).then(|| overlay.panel()),
+                        paused != overlay.paused(),
+                    )
+                } else {
+                    (false, None, false)
+                };
+                if pause_changed {
+                    s.cancel_touch();
+                    s.stop_motion();
+                    s.gamepad.reset();
+                }
+                if consumed {
+                    continue;
+                }
+                if let Some(panel) = panel {
+                    if msg.message == WM_KEYDOWN
+                        && msg.wParam == VK_TAB as usize
+                        && IsDialogMessageW(panel, &msg) != 0
+                    {
+                        continue;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                    continue;
+                }
             }
             if msg.message == WM_KEYDOWN {
                 if msg.wParam == VK_RETURN as usize {
@@ -3049,6 +3131,15 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
+    fn coalesced_application_frame_preserves_overlay_resume_receipt() {
+        let mut pending = Pending::default();
+        pending
+            .push(parse(json!({"dev_overlay":{"resume":true,"status":"Report saved"}})).unwrap());
+        pending.push(parse(json!({"controls":[]})).unwrap());
+        assert_eq!(pending.frame.unwrap().dev_overlay["resume"], true);
+    }
     #[test]
     fn handheld_frame_opt_ins_can_toggle_without_recreating_native_edits() {
         unsafe {

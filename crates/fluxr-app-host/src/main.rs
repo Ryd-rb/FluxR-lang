@@ -94,13 +94,25 @@ async fn invoke(app: Arc<Mutex<App>>, name: &str, input: Value) -> Result<Value>
     }
     Ok(v)
 }
-async fn work(app: Arc<Mutex<App>>, changed: Option<std::sync::mpsc::Sender<Value>>) {
+async fn work(
+    app: Arc<Mutex<App>>,
+    changed: Option<std::sync::mpsc::Sender<Value>>,
+    #[cfg(fluxr_dev_overlay)] paused: Option<Arc<std::sync::atomic::AtomicBool>>,
+) {
     let scheduler = app.lock().unwrap().metadata()["runtime"]["scheduler"].clone();
     let Some(poll) = scheduler["poll"].as_str() else {
         return;
     };
     let slots = Arc::new(tokio::sync::Semaphore::new(3));
     loop {
+        #[cfg(fluxr_dev_overlay)]
+        if paused
+            .as_ref()
+            .is_some_and(|p| p.load(std::sync::atomic::Ordering::Acquire))
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
         let permit = slots.clone().acquire_owned().await.unwrap();
         let next = {
             let mut a = app.lock().unwrap();
@@ -271,7 +283,12 @@ async fn main() -> Result<()> {
         origin: origin.clone(),
     };
     println!("Open {origin}/#{}", state.token);
-    tokio::spawn(work(app, None));
+    tokio::spawn(work(
+        app,
+        None,
+        #[cfg(fluxr_dev_overlay)]
+        None,
+    ));
     let app = Router::new()
         .route("/", get(|| async {
             "FluxR local API\n\nSend POST /api/{operation} with a JSON body and Content-Type: application/json.\nSet Authorization: Bearer <session token>. Use the token after # in the startup URL.\n"

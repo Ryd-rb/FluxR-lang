@@ -1,5 +1,6 @@
 use crate::{join, read, text};
 use anyhow::{Context, Result, ensure};
+#[cfg(any(not(fluxr_dev_overlay), test))]
 use fluxr::structured::{Module, SourceDocument};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
@@ -16,6 +17,7 @@ pub(super) fn checked_source(path: &Path) -> Result<String> {
     checked_text(read(path)?)
 }
 
+#[cfg(any(not(fluxr_dev_overlay), test))]
 pub fn link(bundle: &Path, config: &Value) -> Result<BTreeMap<String, Module>> {
     let sources = sources(bundle, config)?;
     Ok(SourceDocument::compile_entry_modules(
@@ -44,6 +46,7 @@ pub(super) fn sources(bundle: &Path, config: &Value) -> Result<Vec<String>> {
 }
 
 /// A manifest can pin its text resources to the same launch as the linked code.
+#[derive(Clone)]
 pub struct Assets(Option<BTreeMap<String, String>>);
 
 impl Assets {
@@ -173,6 +176,75 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
             App::open(&bundle, &data)?.invoke("message", Value::Null)?,
             json!("second")
         );
+        Ok(())
+    }
+
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
+    fn development_preview_checks_graph_rolls_back_state_and_retains_last_valid_program()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let bundle = temp.path().join("bundle");
+        let data = temp.path().join("data");
+        fs::create_dir(&bundle)?;
+        fs::write(bundle.join("app.json"), r#"{"modules":["sample.fluxr"]}"#)?;
+        let source = |message: &str| {
+            format!(
+                "fluxr 1\npub init 1 arg uint uint ret 0u\npub message 1 arg uint uint ret host text uint 1 list uint utf8 \"{message}\"\n"
+            )
+        };
+        let original = source("first");
+        fs::write(bundle.join("sample.fluxr"), &original)?;
+        let mut app = App::open(&bundle, &data)?;
+        app.db.execute_batch(
+            "CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('draft')",
+        )?;
+        let candidate = source("second");
+        let result = app.dev_replace("sample.fluxr", Some(&candidate), |app| {
+            app.db.execute("UPDATE retained SET value='preview'", [])?;
+            app.invoke("message", Value::Null)
+        })?;
+        assert_eq!(result, json!("second"));
+        assert_eq!(
+            app.db
+                .query_row("SELECT value FROM retained", [], |row| row
+                    .get::<_, String>(0))?,
+            "draft"
+        );
+        assert_eq!(app.invoke("message", Value::Null)?, json!("second"));
+        for incompatible in [
+            format!("{}pub extra 1 arg uint uint ret arg\n", source("extra")),
+            source("signature")
+                .replace("pub message 1 arg uint uint", "pub message 1 arg bool uint"),
+            source("services").replace(
+                "host text uint 1 list uint utf8 \"services\"",
+                "host uuid uint 0",
+            ),
+        ] {
+            assert!(
+                app.dev_replace("sample.fluxr", Some(&incompatible), |_| Ok(()))
+                    .is_err()
+            );
+        }
+        assert!(
+            app.dev_replace("sample.fluxr", Some("fluxr 1\npub broken"), |_| Ok(()))
+                .is_err()
+        );
+        assert!(
+            app.dev_replace::<()>(
+                "sample.fluxr",
+                Some(&source("rejected")),
+                |_| anyhow::bail!("Rejected native frame")
+            )
+            .is_err()
+        );
+        assert_eq!(app.invoke("message", Value::Null)?, json!("second"));
+        assert_eq!(fs::read_to_string(bundle.join("sample.fluxr"))?, original);
+        app.dev_replace("sample.fluxr", None, |app| {
+            assert_eq!(app.invoke("message", Value::Null)?, json!("first"));
+            Ok(())
+        })?;
+        assert_eq!(app.invoke("message", Value::Null)?, json!("first"));
         Ok(())
     }
 }

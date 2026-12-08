@@ -923,6 +923,7 @@ def runtime_root():
 def runtime_snapshot():
     root = runtime_root()
     paths = [Path("Cargo.toml"), Path("Cargo.lock")]
+    if (root / "build.rs").is_file(): paths.append(Path("build.rs"))
     for directory in ("src", "crates/fluxr-entry"):
         base = root / directory
         if not base.is_dir(): raise NativeError("unified Runtime source is unavailable: " + directory)

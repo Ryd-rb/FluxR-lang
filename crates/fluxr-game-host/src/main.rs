@@ -34,6 +34,15 @@ fn physical_input() -> fluxr_game_host::input::InputSnapshot {
     }
 }
 
+#[cfg(fluxr_dev_overlay)]
+mod interactive;
+enum Segment {
+    Closed(bool),
+    #[cfg(fluxr_dev_overlay)]
+    Preview,
+}
+
+#[cfg(not(fluxr_dev_overlay))]
 async fn run_game(game: &mut Game) -> Result<bool, Fault> {
     use fluxr_game_host::simulation::{Configuration, Effects, Simulation};
     emit(
@@ -41,18 +50,44 @@ async fn run_game(game: &mut Game) -> Result<bool, Fault> {
         json!({"world": game.world.pin(), "state": game.world.state()}),
     );
     let mut simulation = Simulation::new(game, Configuration::default())?;
-    let mut effects = Effects::rendered();
+    let Segment::Closed(close) = run_frames(&mut simulation, &mut Effects::rendered()).await?;
+    Ok(close)
+}
+
+async fn run_frames(
+    simulation: &mut fluxr_game_host::simulation::Simulation<'_>,
+    effects: &mut fluxr_game_host::simulation::Effects,
+    #[cfg(fluxr_dev_overlay)] panel: &mut fluxr::native_runtime::development::Panel,
+) -> Result<Segment, Fault> {
     let mut previous = std::time::Instant::now();
     loop {
-        if is_quit_requested() || is_key_pressed(KeyCode::Escape) {
-            return Ok(true);
+        if is_quit_requested() {
+            return Ok(Segment::Closed(true));
+        }
+        #[cfg(fluxr_dev_overlay)]
+        {
+            if panel.session.patch_ready() {
+                return Ok(Segment::Preview);
+            }
+            if panel.input(
+                simulation.presentation(),
+                &[],
+                None,
+                simulation.world().tick(),
+            ) {
+                simulation.present(effects)?;
+                panel.draw();
+                next_frame().await;
+                previous = std::time::Instant::now();
+                continue;
+            }
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            return Ok(Segment::Closed(true));
         }
         let now = std::time::Instant::now();
-        let outcome = simulation.advance_realtime(
-            now.duration_since(previous),
-            physical_input(),
-            &mut effects,
-        );
+        let outcome =
+            simulation.advance_realtime(now.duration_since(previous), physical_input(), effects);
         previous = now;
         if outcome.discarded_tick_units > 0 {
             emit(
@@ -66,7 +101,7 @@ async fn run_game(game: &mut Game) -> Result<bool, Fault> {
             return Err(fault);
         }
         // Re-present without ticking when display rate exceeds 60 Hz.
-        simulation.present(&mut effects)?;
+        simulation.present(effects)?;
         next_frame().await;
         for tick in &outcome.step.ticks {
             emit(
@@ -76,7 +111,7 @@ async fn run_game(game: &mut Game) -> Result<bool, Fault> {
             );
         }
         if outcome.step.ticks.last().is_some_and(|tick| tick.close) {
-            return Ok(false);
+            return Ok(Segment::Closed(false));
         }
     }
 }
@@ -309,7 +344,7 @@ fn main() {
             let mut failed = false;
             for path in paths {
                 let loaded = next.take().map(Ok).unwrap_or_else(|| host.load(&path));
-                let mut game = match loaded {
+                let game = match loaded {
                     Ok(game) => game,
                     Err(fault) => {
                         emit("fault", json!(fault));
@@ -317,7 +352,21 @@ fn main() {
                         continue;
                     }
                 };
-                let outcome = run_game(&mut game).await;
+                #[cfg(not(fluxr_dev_overlay))]
+                let (mut game, outcome) = {
+                    let mut game = game;
+                    let outcome = run_game(&mut game).await;
+                    (game, outcome)
+                };
+                #[cfg(fluxr_dev_overlay)]
+                let (mut game, outcome) = match interactive::run(game, &path).await {
+                    Ok(value) => value,
+                    Err(fault) => {
+                        emit("fault", json!(fault));
+                        failed = true;
+                        continue;
+                    }
+                };
                 let host_close = matches!(outcome, Ok(true));
                 match outcome {
                     Ok(_) => emit(

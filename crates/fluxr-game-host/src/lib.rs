@@ -65,44 +65,7 @@ pub fn digest(bytes: &[u8]) -> String {
 /// Identity of compiled native adapter sources and the generated API descriptor.
 /// Checked source cannot introduce any new native item into this executable.
 pub fn native_identity() -> String {
-    let mut hash = Sha256::new();
-    for bytes in [
-        include_bytes!("lib.rs").as_slice(),
-        include_bytes!("main.rs").as_slice(),
-        include_bytes!("services.rs").as_slice(),
-        include_bytes!("physics.rs").as_slice(),
-        include_bytes!("../Cargo.lock").as_slice(),
-        include_bytes!("input.rs").as_slice(),
-        include_bytes!("assets.rs").as_slice(),
-        include_bytes!("asset_workers.rs").as_slice(),
-        include_bytes!("simulation.rs").as_slice(),
-        include_bytes!("publication.rs").as_slice(),
-        include_bytes!("publication_state.rs").as_slice(),
-        include_bytes!("checkpoint.rs").as_slice(),
-        include_bytes!("experiments.rs").as_slice(),
-        include_bytes!("experiment_broker.rs").as_slice(),
-        include_bytes!("inspection.rs").as_slice(),
-        include_bytes!("inspection_capture.rs").as_slice(),
-        include_bytes!("inspection_transport.rs").as_slice(),
-        include_bytes!("inspection_authoring.rs").as_slice(),
-        include_bytes!("author_transport.rs").as_slice(),
-        include_bytes!("publication_fork.rs").as_slice(),
-        include_bytes!("migration.rs").as_slice(),
-        include_bytes!("state_schema.rs").as_slice(),
-        include_bytes!("retention.rs").as_slice(),
-        include_bytes!("replay.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/game_renderer.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/canvas.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/asset_data.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/asset_audio.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/mesh.rs").as_slice(),
-        include_bytes!("../../../schemas/game-api-v1.json").as_slice(),
-        include_bytes!("../../../schemas/game-agent-tools-v1.json").as_slice(),
-    ] {
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    }
-    format!("{:x}", hash.finalize())
+    env!("FLUXR_NATIVE_ID").to_owned()
 }
 
 pub fn capabilities() -> serde_json::Value {
@@ -198,6 +161,8 @@ pub struct WorldGeneration {
     closed: bool,
     configuration: Option<simulation::Configuration>,
     state_entities: Arc<Vec<Vec<usize>>>,
+    resource_schema: Option<Arc<state_schema::Schema>>,
+    asset_logicals: Arc<BTreeMap<u64, u64>>,
     physics: Arc<physics::Observation>,
     writable: bool,
 }
@@ -215,6 +180,8 @@ impl Clone for WorldGeneration {
             closed: self.closed,
             configuration: self.configuration.clone(),
             state_entities: self.state_entities.clone(),
+            resource_schema: self.resource_schema.clone(),
+            asset_logicals: self.asset_logicals.clone(),
             physics: self.physics.clone(),
             writable: false,
         }
@@ -480,6 +447,8 @@ impl Host {
                 closed: false,
                 configuration: None,
                 state_entities: Arc::new(manifest.state_entities),
+                resource_schema: None,
+                asset_logicals: Arc::new(BTreeMap::new()),
                 physics,
                 writable: true,
             },
@@ -759,6 +728,12 @@ impl WorldGeneration {
             .ok()
             .and_then(|v| v.checked_add(1))
             .ok_or_else(|| Fault::new("exhausted", "commit", "state revision exhausted"))?;
+        if let Some(schema) = &self.resource_schema {
+            schema.project_assets(&candidate.state, &self.asset_logicals)?;
+            if !candidate.observation.logical_resources.is_empty() {
+                schema.validate_entity_paths(&candidate.state, &self.state_entities)?;
+            }
+        }
         candidate
             .services
             .lock()
@@ -825,6 +800,13 @@ impl Game {
             &serde_json::to_vec(&(digest(&self.assets.catalog), imported_revision)).unwrap(),
         );
         self.semantic_assets = Some(Arc::new(retained));
+        let mut logicals = self
+            .semantic_assets
+            .as_ref()
+            .expect("admitted bindings")
+            .logical_handles();
+        logicals.insert(self.resource_handle().to_wire(), 0);
+        self.world.asset_logicals = Arc::new(logicals);
         self.world.pin.asset_revision = revision;
         self.world.pin.state_revision = state_revision.to_string();
         self.world.pin.resource_generation = resource_generation.to_string();
