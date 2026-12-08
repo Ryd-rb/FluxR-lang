@@ -821,6 +821,11 @@ impl Manager {
             .coordinator
             .activate_next()
             .ok_or_else(|| fault("missing", "proposal queue"))?;
+        if decision.accepted {
+            // These intents belong to the previous code generation. A fresh
+            // committed tick must produce a scene for the new observation pin.
+            *lock(&world.0.draws)? = Arc::new(vec![]);
+        }
         self.update(world, &owned.coordinator)?;
         Ok(decision)
     }

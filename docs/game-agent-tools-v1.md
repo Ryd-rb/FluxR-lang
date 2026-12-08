@@ -104,6 +104,9 @@ Entity rows read immutable FLX-021 components (logical ID, fresh handle, counter
 position, velocity, character/grounded flags and collision groups). Every page
 returns `world`, `items`, `total`, `next_offset`, and `truncated`. A single oversized
 component returns `capacity`; select a deeper path to inspect its children.
+Accepted native code promotion invalidates the previous scene cache. Scene pages
+remain empty and capture reports unavailable until a new committed tick produces
+render intents for that code pin; rejected promotion preserves the current scene.
 `assert` compares the released structured Value encoding, including float bits.
 Diagnostics read retained tool ticket faults with their exact committed contexts
 and progress. They preserve the host's first fault code/stage/message; checked
