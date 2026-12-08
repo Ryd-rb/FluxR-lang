@@ -525,6 +525,7 @@ impl Assets {
         self.collect();
         self.retire();
         let mut count = 0;
+        let mut attempts = 0;
         let mut bytes = 0;
         let ids: Vec<_> = self
             .requests
@@ -533,7 +534,7 @@ impl Assets {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            if count >= self.budget.uploads {
+            if attempts >= self.budget.uploads {
                 break;
             }
             let r = self.requests.get_mut(&id).unwrap();
@@ -541,6 +542,8 @@ impl Assets {
             if bytes + needed > self.budget.upload_bytes {
                 break;
             }
+            attempts += 1;
+            bytes += needed;
             let imported = r.ready.take().unwrap();
             let start = Instant::now();
             let device = if self.device {
@@ -586,10 +589,18 @@ impl Assets {
                 self.retired.push(old);
             }
             receipt.publication_ns = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+            if let Slot::Asset(pin) = self
+                .arena
+                .get_mut(handle, Kind::Asset)
+                .map_err(Fault::api)?
+            {
+                Rc::get_mut(&mut pin.0)
+                    .expect("new generation has no readers")
+                    .receipt = receipt.clone();
+            }
             r.receipt = receipt;
             r.handle = Some(handle);
             count += 1;
-            bytes += needed;
         }
         Ok(count)
     }
@@ -601,8 +612,7 @@ impl Assets {
                 Ok(Slot::Asset(pin)) => Rc::strong_count(&pin.0) == 1,
                 _ => true,
             };
-            if free && removed < 64 {
-                let _ = self.arena.remove(*handle, Kind::Asset);
+            if free && removed < 64 && self.arena.remove(*handle, Kind::Asset).is_ok() {
                 removed += 1;
                 false
             } else {
@@ -664,6 +674,7 @@ impl Assets {
             let mut receipt = pin.0.receipt.clone();
             receipt.owner = self.owner.clone();
             receipt.binding_generation = 1;
+            receipt.device_ready = self.device && pin.0.device.is_some();
             staged.push((
                 *id,
                 *semantic,
