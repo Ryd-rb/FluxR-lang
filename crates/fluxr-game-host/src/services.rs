@@ -60,6 +60,17 @@ impl Services {
         self.physics.commit(staged).map_err(Fault::api)?;
         Ok(observation)
     }
+    pub fn ensure_native_transaction(&mut self) {
+        if self.staged_physics.is_none() {
+            self.staged_physics = Some(self.physics.prepare());
+        }
+    }
+    pub fn begin_generation(&mut self, input: [f32; 4], rng: u64, generation: u64) -> Result<()> {
+        self.physics
+            .synchronize_resource_generation(generation)
+            .map_err(Fault::api)?;
+        self.begin(input, rng)
+    }
     pub fn finish_tick(
         &mut self,
     ) -> Result<(
@@ -195,4 +206,55 @@ fn supports(name: &str) -> bool {
             | "game_physics_events"
             | "game_physics_event_count"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_native_call_and_input_rng_share_one_transaction_budget() {
+        let services = Arc::new(Mutex::new(
+            Services::new(
+                Owner {
+                    session_id: "budget-session".into(),
+                    world_id: "budget-world".into(),
+                    resource_generation: 1,
+                },
+                1,
+            )
+            .unwrap(),
+        ));
+        let runtime = Runtime::new();
+        register(&runtime, &services).unwrap();
+        runtime.install("budget", None, "fluxr 1\npub bad 1 x float unit ret host game_camera_set unit 3 float x float 0f float 0f\npub input 0 list float ret host game_input_snapshot list float 0\npub rng 0 uint ret host game_random_next uint 0\n").unwrap();
+        let failed = runtime
+            .call(
+                "budget",
+                "bad",
+                &[],
+                &[Value::F32(f32::NAN.to_bits())],
+                Default::default(),
+            )
+            .unwrap_err();
+        assert_eq!(failed.code, "game_nonfinite");
+        for _ in 0..254 {
+            runtime
+                .call("budget", "input", &[], &[], Default::default())
+                .unwrap();
+        }
+        runtime
+            .call("budget", "rng", &[], &[], Default::default())
+            .unwrap();
+        let exhausted = runtime
+            .call("budget", "input", &[], &[], Default::default())
+            .unwrap_err();
+        assert_eq!(exhausted.code, "game_busy");
+        let mut world = services.lock().unwrap();
+        assert_eq!(world.remaining, 0);
+        world.begin([0.; 4], 1).unwrap();
+        drop(world);
+        runtime
+            .call("budget", "input", &[], &[], Default::default())
+            .unwrap();
+    }
 }
