@@ -26,8 +26,9 @@ C:\external\fluxr-game-host-target\debug\fluxr-game-host.exe crates/fluxr-game-h
 The included scene moves a unit box for three simulation ticks and closes automatically.
 To keep a game running, change its `Frame.close` expression to `false`. A stopped
 game can be loaded again, including after editing its source, using another
-manifest argument. The CLI does not watch source files; native coordinators
-activate explicit prepared candidates through the publication API. An interactive
+manifest argument. In a development build, press F12 to annotate the running
+game and preview checked edits through its [development overlay](../../docs/development-overlay.md).
+Native coordinators activate explicit prepared candidates through the publication API. An interactive
 network control endpoint remains downstream. Loading and preparation stay outside
 the frame hot path.
 

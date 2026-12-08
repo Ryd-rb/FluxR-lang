@@ -86,6 +86,14 @@ fn interactive_preview_keeps_tick_and_state_until_the_next_checked_frame() {
         .unwrap();
     assert!(result.fault.is_none());
     assert_eq!(c.generation().world.state(), &Value::I64(10));
+    let request=serde_json::from_value(serde_json::json!({"edits":[{"name":"game_frame","tail":
+        "ret new Frame 3 add state call gain 0 list enum Draw 1 wrap Draw Clear 611219199 false"}]})).unwrap();
+    let tick = c.generation().world.tick();
+    let draws = c
+        .interactive_preview(request, [2; 32], &mut effects)
+        .unwrap();
+    assert!(matches!(draws.as_slice(), [Value::Variant(0, Some(_))]));
+    assert_eq!(tick, c.generation().world.tick());
 }
 fn proposal(source: &CurrentSource, name: &str, tail: &str) -> CurrentProposal {
     let cancel = Cancellation::default();

@@ -36,10 +36,19 @@ session and previews are temporary. Keep the final change in the project.
 | Graphical game host | A JSON `PrepareRequest` with checked body edits. The host trial-evaluates the new frame, validates its presentation, and activates through the game publication coordinator between ticks. |
 | Browser scene editor | Compact timeline source, starting from the compact editor or `web/well.fluxr`. Accepted source updates the running WASM scene at the current animation time. |
 
-On the included live-patch game, this payload changes the per-tick increment:
+To try a visible native preview, launch the included live-patch game from
+the repository root:
+
+```sh
+cargo run --locked --manifest-path crates/fluxr-game-host/Cargo.toml -- crates/fluxr-game-host/examples/live-patch/game.json
+```
+
+Press F12, select part of the window, and send “Make the background dark teal.”
+Publish this payload to the filename specified by the report. The next
+presentation clears the window to teal and keeps the existing counter logic.
 
 ```json
-{"edits":[{"name":"game_frame","tail":"ret new Frame 3 add state 10 list enum Draw 0 false"}]}
+{"edits":[{"name":"game_frame","tail":"ret new Frame 3 add state call gain 0 list enum Draw 1 wrap Draw Clear 611219199 false"}]}
 ```
 
 Win32 uses keyed controls. The native renderer identifies draw commands by their
