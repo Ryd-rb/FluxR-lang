@@ -319,11 +319,13 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
         );
         desktop.state = json!({"nav":{"view":view}});
     }
-    let mut initial = desktop.render(true, &Value::Null)?;
+    let initial = desktop.render(true, &Value::Null)?;
     #[cfg(fluxr_dev_overlay)]
-    {
+    let initial = {
+        let mut initial = initial;
         initial["dev_overlay"] = desktop.development_data("Development overlay ready", true)?;
-    }
+        initial
+    };
     let title = initial["title"].as_str().unwrap_or("FluxR").to_owned();
     let (events, rx) = mpsc::channel::<Value>();
     let (frames, rx_frames) = mpsc::channel();
