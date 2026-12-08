@@ -17,3 +17,10 @@ pub game_asset_resolve 1 ticket uint uint ret host game_asset_resolve uint 1 uin
 pub game_job_cancel 1 ticket uint unit ret host game_job_cancel unit 1 uint ticket
 pub game_events_take 1 count uint list uint ret host game_events_take list uint 1 uint count
 pub game_diagnostic 1 code uint unit ret host game_diagnostic unit 1 uint code
+pub game_physics_box 7 entity uint half_x float half_y float half_z float membership uint filter uint sensor uint unit ret host game_physics_box unit 7 uint entity float half_x float half_y float half_z uint membership uint filter uint sensor
+pub game_physics_capsule 5 entity uint radius float half_segment float membership uint filter uint unit ret host game_physics_capsule unit 5 uint entity float radius float half_segment uint membership uint filter
+pub game_character_move 4 entities list uint xs list float ys list float zs list float unit ret host game_character_move unit 4 list uint entities list float xs list float ys list float zs
+pub game_character_grounded 1 entity uint uint ret host game_character_grounded uint 1 uint entity
+pub game_physics_ray 8 x float y float z float dx float dy float dz float distance float membership_mask uint list uint ret host game_physics_ray list uint 8 float x float y float z float dx float dy float dz float distance uint membership_mask
+pub game_physics_events 1 count uint list uint ret host game_physics_events list uint 1 uint count
+pub game_physics_event_count 0 uint ret host game_physics_event_count uint 0

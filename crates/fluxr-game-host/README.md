@@ -66,20 +66,22 @@ Each invocation has manifest instruction/cell limits (1..=1,000,000) and at most
 
 `Draw` uses the existing native canvas's ordered tags and payloads: 0 clear RGBA
 integer, 4 camera, 5 box, 6 line, 7 overlay. See the example for camera/box record
-layouts. Reserved tags 1â€“3 are unsupported; every command is decoded and validated
+layouts. Reserved tags 1Ã¢â‚¬â€œ3 are unsupported; every command is decoded and validated
 before state publication. The existing limit is 32,768 draws. Preloaded assets
 are explicitly limited to catalog
 `{"schema":"fluxr-game-primitives-v1","resources":["unit-box"]}`. No asset I/O
-occurs while drawing. GLB import, textures, streaming, physics and audio services
-are unsupported here; they require FLX-021/022's production providers. The
-conformance memory provider is not advertised as a production service.
+occurs while drawing. Native static-box/capsule physics is described in
+[PHYSICS.md](PHYSICS.md); staged GLB/texture/audio asset readiness is described in
+[ASSETS.md](ASSETS.md). The conformance memory provider is not advertised as a
+production service.
 
 The generated `game_input_snapshot` ABI is registered immutably against one
 host-owned world, with four finite binary32 axes `[D-A, W-S, 0, 0]`, sampled before
 evaluation, and at most 256 native calls per step. A game using it must declare
 that capability. `game_random_next` adds the pinned, transactional seeded RNG
-service; callers must declare it too. Both services share the 256-call tick
-budget. `render.primitives` is mandatory. Missing services fail
+service; callers must declare it too. Entity, camera and physics services are
+registered from the same generated catalog; every native service shares the
+256-call tick budget. `render.primitives` is mandatory. Missing services fail
 explicitly. Checked native items always reject with a rebuild diagnostic.
 Optional `native_identity` pins `--capabilities`' SHA-256 of length-framed compiled
 adapter sources and the generated API schema; a mismatch requires a separate
@@ -109,7 +111,7 @@ device observations are separate identities.
 The executable's main thread exclusively owns the window, renderer and world.
 For each fixed tick it projects authoritative input, evaluates a candidate,
 obtains the renderer's exclusive one-use admission token (or validates intents
-headlessly), commits gameplay/input/RNG/tick, then consumes the token to dispatch.
+headlessly), commits gameplay/native physics/input/RNG/tick, then consumes the token to dispatch.
 Failed evaluation/admission retains prior semantic state. Postcommit dispatch
 faults remain committed and are never replayed. Presentation can repeat the last
 scene without creating ticks or consuming gameplay randomness. This reuses the
@@ -122,7 +124,8 @@ provenance, state hashing, partial-progress receipts, catch-up overload and the
 explicit downstream boundary for FLX-018/019/020/021/024. Production effects must
 stage every service and reserve bounded resources before publication. Shared
 service roots, multiple worlds, migration, checkpoint recovery,
-production physics/audio/assets and an agent transport remain downstream work.
+checkpoint migration, experiment orchestration and an agent transport remain
+downstream work. Native physics hooks are implemented as described in PHYSICS.md.
 
 ## Outcomes and validation
 

@@ -37,7 +37,7 @@
     "general FFI",
     "network",
     "skinned rendering",
-    "production physics or audio bodies",
+    "production audio bodies",
     "cross-platform deterministic physics"
   ],
   "fixture_state": [
@@ -333,7 +333,7 @@
       },
       "effect": "Transaction",
       "permission": "physics",
-      "behavior": "Newton seconds; conformance records bounded velocity delta only; production FLX-021.",
+      "behavior": "Newton seconds; conformance records bounded velocity delta only; the native static/kinematic profile rejects Unsupported.",
       "example": [
         "entity",
         0.5,
@@ -496,6 +496,259 @@
       "example": [
         1
       ]
+    },
+    {
+      "name": "game_physics_box",
+      "params": [
+        {
+          "name": "entity",
+          "type": "uint",
+          "handle": "Entity"
+        },
+        {
+          "name": "half_x",
+          "type": "float"
+        },
+        {
+          "name": "half_y",
+          "type": "float"
+        },
+        {
+          "name": "half_z",
+          "type": "float"
+        },
+        {
+          "name": "membership",
+          "type": "uint"
+        },
+        {
+          "name": "filter",
+          "type": "uint"
+        },
+        {
+          "name": "sensor",
+          "type": "uint"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "physics",
+      "behavior": "Attach one axis-aligned static box; positive half extents [0.001,1000] metres; 32-bit reciprocal collision masks; sensor 0 or 1. Reject existing collider.",
+      "example": [
+        "entity",
+        1.0,
+        1.0,
+        1.0,
+        1,
+        4294967295,
+        0
+      ]
+    },
+    {
+      "name": "game_physics_capsule",
+      "params": [
+        {
+          "name": "entity",
+          "type": "uint",
+          "handle": "Entity"
+        },
+        {
+          "name": "radius",
+          "type": "float"
+        },
+        {
+          "name": "half_segment",
+          "type": "float"
+        },
+        {
+          "name": "membership",
+          "type": "uint"
+        },
+        {
+          "name": "filter",
+          "type": "uint"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "physics",
+      "behavior": "Attach one Y-up kinematic capsule; radius and half segment [0.001,1000] metres. Rapier move-and-slide; no implicit gravity, autostep or dynamics.",
+      "example": [
+        "entity",
+        0.5,
+        0.5,
+        1,
+        4294967295
+      ]
+    },
+    {
+      "name": "game_character_move",
+      "params": [
+        {
+          "name": "entities",
+          "type": "list uint",
+          "handle": "Entity",
+          "max": 256
+        },
+        {
+          "name": "xs",
+          "type": "list float",
+          "max": 256
+        },
+        {
+          "name": "ys",
+          "type": "list float",
+          "max": 256
+        },
+        {
+          "name": "zs",
+          "type": "list float",
+          "max": 256
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "physics",
+      "behavior": "Queue one displacement per capsule per tick, applied in logical-ID order at 60 Hz. Equal lengths, unique capsules, at most 1000 metres per component. Entire batch preflighted. Include downward movement to model gravity in checked gameplay.",
+      "example": [
+        [
+          "entity"
+        ],
+        [
+          0.1
+        ],
+        [
+          -0.1
+        ],
+        [
+          0.0
+        ]
+      ]
+    },
+    {
+      "name": "game_character_grounded",
+      "params": [
+        {
+          "name": "entity",
+          "type": "uint",
+          "handle": "Entity"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "uint"
+      },
+      "effect": "Snapshot",
+      "permission": "physics",
+      "behavior": "0 airborne, 1 grounded after the last accepted backend tick. Movement/query callbacks before step observe the previous result.",
+      "example": [
+        "entity"
+      ]
+    },
+    {
+      "name": "game_physics_ray",
+      "params": [
+        {
+          "name": "x",
+          "type": "float"
+        },
+        {
+          "name": "y",
+          "type": "float"
+        },
+        {
+          "name": "z",
+          "type": "float"
+        },
+        {
+          "name": "dx",
+          "type": "float"
+        },
+        {
+          "name": "dy",
+          "type": "float"
+        },
+        {
+          "name": "dz",
+          "type": "float"
+        },
+        {
+          "name": "distance",
+          "type": "float"
+        },
+        {
+          "name": "membership_mask",
+          "type": "uint"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "list uint",
+        "handle": "Entity",
+        "max": 1
+      },
+      "effect": "Snapshot",
+      "permission": "physics",
+      "behavior": "Closest solid or sensor hit, normalized nonzero direction, distance [0,100000] metres; empty means miss. Membership mask is 32 bits; equal-distance ties use smallest logical ID. Queries see staged teleports/creation and previous accepted capsule movement.",
+      "example": [
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        100.0,
+        4294967295
+      ]
+    },
+    {
+      "name": "game_physics_events",
+      "params": [
+        {
+          "name": "count",
+          "type": "uint"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "list uint",
+        "max": 255
+      },
+      "effect": "Transaction",
+      "permission": "physics",
+      "behavior": "Consume up to count <=51 complete FIFO events; each is [tick, entity_a, entity_b, trigger_0_or_1, began_0_or_1]. Events ordered by tick, logical entity pair, trigger, end before begin. Destruction purges all references to that entity. Event queue capacity 1024 rejects entire tick with game_busy, never silently drops. Read game_physics_event_count for remaining events.",
+      "example": [
+        1
+      ],
+      "reference_layout": {
+        "stride": 5,
+        "offsets": [
+          1,
+          2
+        ],
+        "kind": "Entity"
+      }
+    },
+    {
+      "name": "game_physics_event_count",
+      "params": [],
+      "result": {
+        "name": "",
+        "type": "uint"
+      },
+      "effect": "Snapshot",
+      "permission": "physics",
+      "behavior": "Number of unread complete contact/trigger events; use with bounded event reads to detect remaining backlog.",
+      "example": []
     }
   ],
   "lifecycle": {
@@ -516,5 +769,27 @@
     "cleanup": "idempotent deferred retirement after captured readers and jobs stop",
     "counter_projection_version": "fluxr-memory-service-v1"
   },
-  "checked_example": "fluxr 1\npub exercise 0 list float do 2 entity uint ignored unit 3\nset entity host game_entity_create uint 4 int 4 float 1f float 2f float 3f\nset ignored host game_entity_move unit 4 list uint list uint 1 local entity list float list float 1 8f list float list float 1 9f list float list float 1 10f\nret host game_entity_snapshot list float 1 uint local entity\npub trap 0 uint do 1 ignored unit 3\nset ignored host game_diagnostic unit 1 uint 77u\nset ignored host game_diagnostic unit 1 uint 88u\nret div 1u 0u\n"
+  "checked_example": "fluxr 1\npub exercise 0 list float do 2 entity uint ignored unit 3\nset entity host game_entity_create uint 4 int 4 float 1f float 2f float 3f\nset ignored host game_entity_move unit 4 list uint list uint 1 local entity list float list float 1 8f list float list float 1 9f list float list float 1 10f\nret host game_entity_snapshot list float 1 uint local entity\npub trap 0 uint do 1 ignored unit 3\nset ignored host game_diagnostic unit 1 uint 77u\nset ignored host game_diagnostic unit 1 uint 88u\nret div 1u 0u\n",
+  "native_physics": {
+    "profile": "fluxr-rapier-arena-v1",
+    "backend": "rapier3d =0.26.1",
+    "features": [
+      "serde-serialize",
+      "enhanced-determinism"
+    ],
+    "tick_rate": 60,
+    "entities": 256,
+    "colliders": 256,
+    "events": 1024,
+    "checkpoint_bytes": 1048576,
+    "snapshot": "fluxr-rapier-state-v1",
+    "unsupported": [
+      "dynamic bodies",
+      "impulses on static/kinematic bodies",
+      "joints",
+      "rotation",
+      "cross-platform deterministic physics"
+    ],
+    "semantic_state": "fluxr-rapier-observable-v1"
+  }
 }

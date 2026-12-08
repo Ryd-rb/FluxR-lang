@@ -54,6 +54,30 @@ def generate():
         if field.get("handle"):
             lines += [f'if let Value::U64(old) = &staged[{index}] {{ let new = *translation.get(old).ok_or(ApiError::StaleHandle)?; validate_handle_kind(*old, Kind::{field["handle"]})?; validate_handle_kind(new, Kind::{field["handle"]})?; staged[{index}] = Value::U64(new); }}']
     lines += ["state.clone_from_slice(&staged); Ok(())", "}"]
+    lines += ["/// Remap only declared resource cells in a native result (ordinary uints stay unchanged).",
+              "pub fn remap_service_result(name: &str, value: &mut Value, translation: &std::collections::BTreeMap<u64, u64>) -> Result<(), ApiError> {",
+              "let descriptor = descriptors().into_iter().find(|d| d.name == name).ok_or(ApiError::Unsupported)?;",
+              "validate_field(&descriptor.result, value)?;",
+              "let mut staged = value.clone();",
+              "let remap = |v: &mut Value, kind: Kind| -> Result<(), ApiError> { if let Value::U64(old) = v { let new = *translation.get(old).ok_or(ApiError::StaleHandle)?; validate_handle_kind(*old, kind)?; validate_handle_kind(new, kind)?; *v = Value::U64(new); Ok(()) } else { Err(ApiError::Shape) } };",
+              "match name {"]
+    for service in schema["services"]:
+        layout = service.get("reference_layout")
+        result = service["result"]
+        if layout:
+            assert result["type"] == "list uint" and not result.get("handle")
+            assert layout["kind"] in ("Entity", "Asset", "Ticket")
+            assert 0 < layout["stride"] <= 256 and all(0 <= x < layout["stride"] for x in layout["offsets"])
+            lines += [f'"{service["name"]}" => {{ if let Value::List(items) = &mut staged {{ if items.len() % {layout["stride"]} != 0 {{ return Err(ApiError::Shape); }} for chunk in Arc::make_mut(items).chunks_mut({layout["stride"]}) {{']
+            lines += [f'remap(&mut chunk[{index}], Kind::{layout["kind"]})?;' for index in layout["offsets"]]
+            lines += ["} } },"]
+        elif result.get("handle"):
+            kind = result["handle"]
+            if result["type"] == "uint":
+                lines += [f'"{service["name"]}" => remap(&mut staged, Kind::{kind})?,']
+            else:
+                lines += [f'"{service["name"]}" => {{ if let Value::List(items) = &mut staged {{ for v in Arc::make_mut(items) {{ remap(v, Kind::{kind})?; }} }} }},']
+    lines += ["_ => (),", "}", "*value = staged; Ok(())", "}"]
     catalog = dict(schema)
     catalog["wire_policy"] = "scalar/list only; finite binary32; handles explicitly marked; atomic commands; errors use stable game_* codes"
     docs += ["", "## Per-service behavior and examples", "", "Examples use valid fixture handles `entity`, `asset`, and `ticket` issued by this world. Arguments are positional in the declared order.", ""]

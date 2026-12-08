@@ -21,6 +21,10 @@ pub struct Manifest {
     pub required_capabilities: Vec<String>,
     pub frame_instructions: u64,
     pub frame_cells: usize,
+    /// Explicit paths to entity uints in authored state. Ordinary equal uints
+    /// are never inferred to be resources. Paths index record/list cells.
+    #[serde(default)]
+    pub state_entities: Vec<Vec<usize>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +96,19 @@ impl Manifest {
                 "incompatible",
                 "load",
                 "unsupported manifest, host profile or game ABI",
+            ));
+        }
+        if manifest.state_entities.len() > 256
+            || manifest.state_entities.iter().enumerate().any(|(i, path)| {
+                path.len() > 16
+                    || path.iter().any(|n| *n > 65535)
+                    || manifest.state_entities[..i].contains(path)
+            })
+        {
+            return Err(Fault::new(
+                "state_resources",
+                "load",
+                "invalid or duplicate entity reference paths",
             ));
         }
         if manifest

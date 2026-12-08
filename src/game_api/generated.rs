@@ -20,6 +20,13 @@ ServiceDescriptor { name: "game_asset_resolve", params: vec![Field { ty: Type::U
 ServiceDescriptor { name: "game_job_cancel", params: vec![Field { ty: Type::U64, handle: Some(Kind::Ticket), max: 0 }], result: Field { ty: Type::Unit, handle: None, max: 0 }, effect: Effect::Transaction, permission: "jobs" },
 ServiceDescriptor { name: "game_events_take", params: vec![Field { ty: Type::U64, handle: None, max: 0 }], result: Field { ty: Type::List(Box::new(Type::U64)), handle: None, max: 256 }, effect: Effect::Transaction, permission: "gameplay" },
 ServiceDescriptor { name: "game_diagnostic", params: vec![Field { ty: Type::U64, handle: None, max: 0 }], result: Field { ty: Type::Unit, handle: None, max: 0 }, effect: Effect::Transaction, permission: "diagnostics" },
+ServiceDescriptor { name: "game_physics_box", params: vec![Field { ty: Type::U64, handle: Some(Kind::Entity), max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::U64, handle: None, max: 0 },Field { ty: Type::U64, handle: None, max: 0 },Field { ty: Type::U64, handle: None, max: 0 }], result: Field { ty: Type::Unit, handle: None, max: 0 }, effect: Effect::Transaction, permission: "physics" },
+ServiceDescriptor { name: "game_physics_capsule", params: vec![Field { ty: Type::U64, handle: Some(Kind::Entity), max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::U64, handle: None, max: 0 },Field { ty: Type::U64, handle: None, max: 0 }], result: Field { ty: Type::Unit, handle: None, max: 0 }, effect: Effect::Transaction, permission: "physics" },
+ServiceDescriptor { name: "game_character_move", params: vec![Field { ty: Type::List(Box::new(Type::U64)), handle: Some(Kind::Entity), max: 256 },Field { ty: Type::List(Box::new(Type::F32)), handle: None, max: 256 },Field { ty: Type::List(Box::new(Type::F32)), handle: None, max: 256 },Field { ty: Type::List(Box::new(Type::F32)), handle: None, max: 256 }], result: Field { ty: Type::Unit, handle: None, max: 0 }, effect: Effect::Transaction, permission: "physics" },
+ServiceDescriptor { name: "game_character_grounded", params: vec![Field { ty: Type::U64, handle: Some(Kind::Entity), max: 0 }], result: Field { ty: Type::U64, handle: None, max: 0 }, effect: Effect::Snapshot, permission: "physics" },
+ServiceDescriptor { name: "game_physics_ray", params: vec![Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::U64, handle: None, max: 0 }], result: Field { ty: Type::List(Box::new(Type::U64)), handle: Some(Kind::Entity), max: 1 }, effect: Effect::Snapshot, permission: "physics" },
+ServiceDescriptor { name: "game_physics_events", params: vec![Field { ty: Type::U64, handle: None, max: 0 }], result: Field { ty: Type::List(Box::new(Type::U64)), handle: None, max: 255 }, effect: Effect::Transaction, permission: "physics" },
+ServiceDescriptor { name: "game_physics_event_count", params: vec![], result: Field { ty: Type::U64, handle: None, max: 0 }, effect: Effect::Snapshot, permission: "physics" },
 ] }
 impl Client<'_> {
 pub fn game_entity_create(&mut self, counter: i64, x: f32, y: f32, z: f32) -> Result<Handle, ApiError> { FromWire::from_wire(self.invoke("game_entity_create", &[counter.into_wire(), x.into_wire(), y.into_wire(), z.into_wire()])?) }
@@ -40,6 +47,13 @@ pub fn game_asset_resolve(&mut self, ticket: Handle) -> Result<Handle, ApiError>
 pub fn game_job_cancel(&mut self, ticket: Handle) -> Result<(), ApiError> { FromWire::from_wire(self.invoke("game_job_cancel", &[ticket.into_wire()])?) }
 pub fn game_events_take(&mut self, count: u64) -> Result<Vec<u64>, ApiError> { FromWire::from_wire(self.invoke("game_events_take", &[count.into_wire()])?) }
 pub fn game_diagnostic(&mut self, code: u64) -> Result<(), ApiError> { FromWire::from_wire(self.invoke("game_diagnostic", &[code.into_wire()])?) }
+pub fn game_physics_box(&mut self, entity: Handle, half_x: f32, half_y: f32, half_z: f32, membership: u64, filter: u64, sensor: u64) -> Result<(), ApiError> { FromWire::from_wire(self.invoke("game_physics_box", &[entity.into_wire(), half_x.into_wire(), half_y.into_wire(), half_z.into_wire(), membership.into_wire(), filter.into_wire(), sensor.into_wire()])?) }
+pub fn game_physics_capsule(&mut self, entity: Handle, radius: f32, half_segment: f32, membership: u64, filter: u64) -> Result<(), ApiError> { FromWire::from_wire(self.invoke("game_physics_capsule", &[entity.into_wire(), radius.into_wire(), half_segment.into_wire(), membership.into_wire(), filter.into_wire()])?) }
+pub fn game_character_move(&mut self, entities: Vec<Handle>, xs: Vec<f32>, ys: Vec<f32>, zs: Vec<f32>) -> Result<(), ApiError> { FromWire::from_wire(self.invoke("game_character_move", &[entities.into_wire(), xs.into_wire(), ys.into_wire(), zs.into_wire()])?) }
+pub fn game_character_grounded(&mut self, entity: Handle) -> Result<u64, ApiError> { FromWire::from_wire(self.invoke("game_character_grounded", &[entity.into_wire()])?) }
+pub fn game_physics_ray(&mut self, x: f32, y: f32, z: f32, dx: f32, dy: f32, dz: f32, distance: f32, membership_mask: u64) -> Result<Vec<Handle>, ApiError> { FromWire::from_wire(self.invoke("game_physics_ray", &[x.into_wire(), y.into_wire(), z.into_wire(), dx.into_wire(), dy.into_wire(), dz.into_wire(), distance.into_wire(), membership_mask.into_wire()])?) }
+pub fn game_physics_events(&mut self, count: u64) -> Result<Vec<u64>, ApiError> { FromWire::from_wire(self.invoke("game_physics_events", &[count.into_wire()])?) }
+pub fn game_physics_event_count(&mut self) -> Result<u64, ApiError> { FromWire::from_wire(self.invoke("game_physics_event_count", &[])?) }
 }
 /// Generated native lifecycle boundary; publication transfers staged ownership.
 pub trait ServiceLifecycle: Sized {
@@ -60,4 +74,25 @@ validate_field(&Field { ty: Type::U64, handle: None, max: 0 }, &staged[0])?;
 if let Value::U64(old) = &staged[0] { let new = *translation.get(old).ok_or(ApiError::StaleHandle)?; validate_handle_kind(*old, Kind::Entity)?; validate_handle_kind(new, Kind::Entity)?; staged[0] = Value::U64(new); }
 validate_field(&Field { ty: Type::U64, handle: None, max: 0 }, &staged[1])?;
 state.clone_from_slice(&staged); Ok(())
+}
+/// Remap only declared resource cells in a native result (ordinary uints stay unchanged).
+pub fn remap_service_result(name: &str, value: &mut Value, translation: &std::collections::BTreeMap<u64, u64>) -> Result<(), ApiError> {
+let descriptor = descriptors().into_iter().find(|d| d.name == name).ok_or(ApiError::Unsupported)?;
+validate_field(&descriptor.result, value)?;
+let mut staged = value.clone();
+let remap = |v: &mut Value, kind: Kind| -> Result<(), ApiError> { if let Value::U64(old) = v { let new = *translation.get(old).ok_or(ApiError::StaleHandle)?; validate_handle_kind(*old, kind)?; validate_handle_kind(new, kind)?; *v = Value::U64(new); Ok(()) } else { Err(ApiError::Shape) } };
+match name {
+"game_entity_create" => remap(&mut staged, Kind::Entity)?,
+"game_audio_play" => remap(&mut staged, Kind::Ticket)?,
+"game_physics_query" => { if let Value::List(items) = &mut staged { for v in Arc::make_mut(items) { remap(v, Kind::Entity)?; } } },
+"game_asset_request" => remap(&mut staged, Kind::Ticket)?,
+"game_asset_resolve" => remap(&mut staged, Kind::Asset)?,
+"game_physics_ray" => { if let Value::List(items) = &mut staged { for v in Arc::make_mut(items) { remap(v, Kind::Entity)?; } } },
+"game_physics_events" => { if let Value::List(items) = &mut staged { if items.len() % 5 != 0 { return Err(ApiError::Shape); } for chunk in Arc::make_mut(items).chunks_mut(5) {
+remap(&mut chunk[1], Kind::Entity)?;
+remap(&mut chunk[2], Kind::Entity)?;
+} } },
+_ => (),
+}
+*value = staged; Ok(())
 }

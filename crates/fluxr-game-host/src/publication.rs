@@ -622,7 +622,7 @@ impl Coordinator {
             let revision = next(&observed.state_revision)?;
             // Allocate the complete observation before the last fallible CAS.
             // The state is the actual boundary state, including intervening ticks.
-            let mut world = self.game.world.clone();
+            let mut world = self.game.world.clone_for_publication();
             world.pin.code_revision = patch.revision.clone();
             world.pin.publication_epoch = next(&observed.publication_epoch)?;
             world.pin.state_revision = revision;

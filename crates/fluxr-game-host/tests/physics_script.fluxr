@@ -1,0 +1,27 @@
+fluxr 1
+rec State 5 entity uint steps int health int pickup int position list float
+rec Point 3 x float y float z float
+rec Camera 6 eye record Point target record Point up record Point fov float near float far float
+rec Box 3 at record Point size record Point color int
+enum Draw 8 Clear int Reserved1 none Reserved2 none Reserved3 none Camera record Camera Box record Box Reserved6 none Overlay none
+rec Frame 3 state record State draws list enum Draw close bool
+fn pickup 2 old int x float int do 0 1
+  if le 0.3f x 1 ret 1
+  1 ret old
+pub game_init 0 record State do 3 floor uint entity uint ignored unit 5
+  set floor host game_entity_create uint 4 int 0 float 0f float -0.5f float 0f
+  set ignored host game_physics_box unit 7 uint floor float 10f float 0.5f float 10f uint 1u uint 4294967295u uint 0u
+  set entity host game_entity_create uint 4 int 0 float 0f float 1.01f float 0f
+  set ignored host game_physics_capsule unit 5 uint entity float 0.5f float 0.5f uint 1u uint 4294967295u
+  ret new State 5 entity 0 100 0 list float 3 0f 1.01f 0f
+pub game_frame 1 state record State record Frame do 2 ignored unit position list float 3
+  set ignored host game_character_move unit 4 list uint list uint 1 field state entity list float list float 1 0.03f list float list float 1 -0.1f list float list float 1 0f
+  set position host game_entity_snapshot list float 1 uint field state entity
+  ret new Frame 3
+    new State 5 field state entity add field state steps 1 sub field state health 1 call pickup 2 field state pickup at position 0u position
+    list enum Draw 4
+      wrap Draw Clear 270544895
+      wrap Draw Camera new Camera 6 new Point 3 0f 3f 6f new Point 3 0f 1f 0f new Point 3 0f 1f 0f 1f 0.1f 100f
+      wrap Draw Box new Box 3 new Point 3 at position 0u at position 1u at position 2u new Point 3 1f 2f 1f 1084293119
+      tag Draw Overlay
+    false

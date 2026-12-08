@@ -7,10 +7,10 @@ use crate::{
 use fluxr::structured::Value;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub const TRACE_SCHEMA: &str = "fluxr-tick-trace-v1";
-pub const STATE_SCHEMA: &str = "fluxr-semantic-state-v1";
+pub const STATE_SCHEMA: &str = "fluxr-semantic-state-v2";
 pub const RNG: &str = "fluxr-game-xorshift64-13-7-17-v1";
 pub const MAX_TRACE_TICKS: usize = crate::simulation::MAX_STEP_TICKS;
 
@@ -28,6 +28,7 @@ pub struct Provenance {
     pub asset_revision: String,
     pub state_schema_id: String,
     pub state_descriptor: String,
+    pub state_entities: Vec<Vec<usize>>,
     pub semantic_state_schema: String,
     pub configuration: Configuration,
     pub frame_instructions: u64,
@@ -43,7 +44,7 @@ impl Provenance {
             runtime_identity: env!("FLUXR_RUNTIME_ID").into(),
             target: env!("FLUXR_BUILD_TARGET").into(),
             numeric: "checked-binary32-bits-v1".into(),
-            physics: "none".into(),
+            physics: crate::physics::PROFILE.into(),
             host_profile: crate::HOST_PROFILE.into(),
             abi_version: fluxr::game_api::ABI_VERSION.into(),
             native_identity: crate::native_identity(),
@@ -51,6 +52,7 @@ impl Provenance {
             asset_revision: game.world.pin.asset_revision.clone(),
             state_schema_id: game.world.pin.state_schema_id.clone(),
             state_descriptor: digest(&game.code.state_descriptor),
+            state_entities: game.world.state_entities.as_ref().clone(),
             semantic_state_schema: STATE_SCHEMA.into(),
             configuration,
             frame_instructions: game.limits.instructions,
@@ -180,7 +182,14 @@ pub fn semantic_hash(world: &WorldGeneration, provenance: &Provenance) -> String
     hash.update(world.rng.to_le_bytes());
     hash.update(world.event_cursor.to_le_bytes());
     hash.update([world.closed as u8]);
-    value(&mut hash, &world.state);
+    let logical = project_state(
+        &world.state,
+        &world.state_entities,
+        &world.physics.logical_resources,
+    )
+    .expect("committed state resource paths validated before publication");
+    value(&mut hash, &logical);
+    framed(&mut hash, &world.physics.semantic);
     framed(
         &mut hash,
         &serde_json::to_vec(&world.input).expect("ordered bounded input"),
@@ -190,10 +199,83 @@ pub fn semantic_hash(world: &WorldGeneration, provenance: &Provenance) -> String
     format!("{:x}", hash.finalize())
 }
 
-/// Explicit logical-ID translation for this host profile. Tokens remain receipt
-/// provenance only; there are no handle-bearing checked services in this profile.
-/// Future entity/physics owners must extend their schema-aware logical projection,
-/// never guess which arbitrary uints in authored state are handles.
+/// Explicit logical-ID translation for this host profile. Entity reference
+/// fields are declared by the manifest; arbitrary uints are never guessed.
 pub fn logical_resources(game: &Game) -> BTreeMap<String, u64> {
-    BTreeMap::from([("unit-box".into(), game.resource_handle().to_wire())])
+    let mut resources = BTreeMap::from([("unit-box".into(), game.resource_handle().to_wire())]);
+    resources.extend(
+        game.world
+            .physics
+            .logical_resources
+            .iter()
+            .map(|(id, token)| (format!("entity-{id}"), *token)),
+    );
+    resources
+}
+
+/// Apply only explicit manifest-declared resource paths. A zero token denotes
+/// an empty reference; every nonzero reference must be present in translation.
+/// This visitor is shared by logical hashing and restore/fork state remapping.
+pub fn remap_state(
+    state: &mut Value,
+    paths: &[Vec<usize>],
+    translation: &BTreeMap<u64, u64>,
+) -> Result<()> {
+    fn cell<'a>(value: &'a mut Value, path: &[usize]) -> Result<&'a mut Value> {
+        if let Some((index, rest)) = path.split_first() {
+            let child = match value {
+                Value::Record(v) => Arc::make_mut(v).get_mut(*index),
+                Value::List(v) => Arc::make_mut(v).get_mut(*index),
+                _ => {
+                    return Err(Fault::new(
+                        "state_resources",
+                        "state",
+                        "resource path traverses a scalar",
+                    ));
+                }
+            };
+            let child = child.ok_or_else(|| {
+                Fault::new(
+                    "state_resources",
+                    "state",
+                    "resource path index out of bounds",
+                )
+            })?;
+            cell(child, rest)
+        } else {
+            Ok(value)
+        }
+    }
+    let mut staged = state.clone();
+    for path in paths {
+        let value = cell(&mut staged, path)?;
+        let Value::U64(token) = value else {
+            return Err(Fault::new(
+                "state_resources",
+                "state",
+                "resource cell must be a uint",
+            ));
+        };
+        if *token != 0 {
+            *token = *translation.get(token).ok_or_else(|| {
+                Fault::new(
+                    "game_stale_handle",
+                    "state",
+                    "entity state reference is not live in this world",
+                )
+            })?;
+        }
+    }
+    *state = staged;
+    Ok(())
+}
+pub fn project_state(
+    state: &Value,
+    paths: &[Vec<usize>],
+    resources: &BTreeMap<u64, u64>,
+) -> Result<Value> {
+    let translation = resources.iter().map(|(id, token)| (*token, *id)).collect();
+    let mut projected = state.clone();
+    remap_state(&mut projected, paths, &translation)?;
+    Ok(projected)
 }
