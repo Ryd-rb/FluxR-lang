@@ -117,7 +117,11 @@ def main():
         assert stale['outcome'] == 'error'
         committed = step(0, committed)
         assert state(0, committed)[0] == dict(i64=5)
+        invalid = authors[0].authoring(dict(op='prepare_patch', expected=committed,
+            edits=[dict(receiver=None, name='gain', tail='ret missing_wire_fixture_symbol')]))
+        assert invalid['outcome'] == 'error' and current(0, committed) == committed
         checks['grants_shared_conflict_stale_and_state_preservation'] = True
+        checks['invalid_checked_source_rejected_without_state_loss'] = True
         checkpoint = author(0, op='checkpoint', expected=committed)['artifact']
         to_schema = dict(id='counter@v2', shape=dict(record=[dict(name='score', shape='i64'), dict(name='roll', shape='u64'), dict(name='bonus', shape='i64')]))
         spec = dict(source=(examples/'state-migration/game-migration.fluxr').read_text(encoding='utf-8'), export='migrate',
@@ -143,7 +147,14 @@ def main():
             time.sleep(.001)
         published = author(0, op='asset', expected=restored, operation=dict(op='publish', ticket=ticket))['world']
         assert published['asset_revision'] != restored['asset_revision'] and published['resource_generation'] != restored['resource_generation']
-        checks['semantic_asset_private_prepare_observe_publish'] = True
+        cancelled_ticket = author(0, op='asset', expected=published,
+            operation=dict(op='request', asset_id=7, source=source))['ticket']
+        foreign_asset = authors[1].authoring(dict(op='asset', expected=worlds[1],
+            operation=dict(op='observe', ticket=cancelled_ticket)))
+        assert foreign_asset['error']['code'] == 'unauthorized'
+        author(0, op='asset', expected=published, operation=dict(op='cancel', ticket=cancelled_ticket))
+        assert current(0, published) == published
+        checks['semantic_asset_private_prepare_observe_publish_cancel_foreign_rejection'] = True
         if args.render:
             shown = step(0, published)
             rejected = authors[0].tools(dict(op='capture', expected=shown,
