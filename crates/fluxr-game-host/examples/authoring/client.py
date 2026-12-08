@@ -34,6 +34,7 @@ class HostMux:
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(MAX_PENDING)
+        self.recovery_slots = threading.BoundedSemaphore(MAX_PENDING)
         self.pending = {}
         self.sequence = 0
         self.closed = False
@@ -50,19 +51,19 @@ class HostMux:
                 with self.lock:
                     pending = self.pending.pop(response.get("request_id"), None)
                 if pending:
-                    original_id, result = pending
+                    original_id, result, admission = pending
                     response["request_id"] = original_id
                     result.put_nowait(response)
-                    self.slots.release()
+                    admission.release()
         except (ValueError, OSError):
             pass
         finally:
             with self.lock:
                 self.closed = True
                 pending, self.pending = self.pending, {}
-            for original_id, result in pending.values():
+            for original_id, result, admission in pending.values():
                 result.put_nowait(failure("outcome_unknown", "host disconnected; observe before retrying mutations", original_id))
-                self.slots.release()
+                admission.release()
 
     def request(self, envelope, timeout=30):
         original_id = envelope.get("request_id", "")
@@ -70,16 +71,20 @@ class HostMux:
             return failure("invalid_argument", "bounded correlation ID required")
         if len(json.dumps(envelope).encode()) > MAX_BYTES:
             return failure("capacity", "request byte bound", original_id)
-        if not self.slots.acquire(blocking=False):
+        # Recovery has a separate bounded lane: timed-out ordinary requests
+        # retain their slots, but cannot prevent authenticated socket cleanup.
+        recovery = envelope.get("action", {}).get("kind") == "disconnect"
+        admission = self.recovery_slots if recovery else self.slots
+        if not admission.acquire(blocking=False):
             return failure("capacity", "broker outstanding request bound", original_id)
         result = queue.Queue(1)
         with self.lock:
             if self.closed:
-                self.slots.release()
+                admission.release()
                 return failure("outcome_unknown", "host is disconnected", original_id)
             self.sequence += 1
             internal_id = f"mux_{self.sequence}"
-            self.pending[internal_id] = (original_id, result)
+            self.pending[internal_id] = (original_id, result, admission)
         forwarded = dict(envelope, request_id=internal_id)
         try:
             raw = json.dumps(forwarded, separators=(",", ":")).encode() + b"\n"
@@ -92,7 +97,7 @@ class HostMux:
             with self.lock:
                 removed = self.pending.pop(internal_id, None)
             if removed:
-                self.slots.release()
+                admission.release()
             return failure("outcome_unknown", "request delivery failed; observe before retry", original_id)
         try:
             return result.get(timeout=timeout)
@@ -147,6 +152,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.connection.settimeout(120)
         identity = None
         credential = None
+        uncertain_connection = False
         try:
             while True:
                 raw = self.rfile.readline(MAX_BYTES + 1)
@@ -176,6 +182,12 @@ class Handler(socketserver.StreamRequestHandler):
                             if response["outcome"] == "ok":
                                 identity, credential = author, envelope["credential_hex"]
                                 self.connection.settimeout(3600)
+                            elif response.get("error", {}).get("code") == "outcome_unknown":
+                                # A connect may have committed even if its reply
+                                # missed the deadline. Close and authenticate a
+                                # cleanup; never leave an unowned live session.
+                                identity, credential = author, envelope["credential_hex"]
+                                uncertain_connection = True
                             else:
                                 with self.server.author_lock:
                                     self.server.authors.discard(author)
@@ -185,7 +197,7 @@ class Handler(socketserver.StreamRequestHandler):
                         response = self.server.host.request(envelope)
                     self.wfile.write(json.dumps(response, separators=(",", ":")).encode() + b"\n")
                     self.wfile.flush()
-                    if action == "disconnect" and response["outcome"] == "ok":
+                    if uncertain_connection or (action == "disconnect" and response["outcome"] == "ok"):
                         break
                 except (ValueError, TypeError, KeyError):
                     self.wfile.write(json.dumps(failure("invalid_argument", "invalid local author envelope")).encode() + b"\n")

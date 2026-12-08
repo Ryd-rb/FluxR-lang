@@ -51,7 +51,7 @@ class FakeHost:
         response = dict(protocol="fluxr-game-authoring-v1", request_id=envelope["request_id"],
                         outcome="ok", result=dict(value=action.get("value"), client="fixture_client"), error=None)
         raw = json.dumps(response).encode() + b"\n"
-        if self.mode == "auto":
+        if self.mode == "auto" or action["kind"] == "disconnect":
             self.output.put(raw)
         elif self.mode == "reverse":
             with self.lock:
@@ -104,6 +104,21 @@ class TransportTests(unittest.TestCase):
             mux.close()
             mux.reader.join(5)
         self.assertFalse(mux.pending)
+
+    def test_disconnect_has_bounded_admission_when_ordinary_outcomes_are_unknown(self):
+        fake = FakeHost("mute")
+        mux = self.mux(fake)
+        try:
+            for _ in range(client.MAX_PENDING):
+                self.assertEqual(mux.request(envelope(0), timeout=0.001)["error"]["code"], "outcome_unknown")
+            cleanup = envelope(0)
+            cleanup["action"] = dict(kind="disconnect")
+            self.assertEqual(mux.request(cleanup)["outcome"], "ok")
+            self.assertTrue(fake.disconnected.is_set())
+            self.assertEqual(len(mux.pending), client.MAX_PENDING)
+            self.assertEqual(mux.request(envelope(0))["error"]["code"], "capacity")
+        finally:
+            mux.close(); mux.reader.join(5)
 
     def test_request_overflow_does_not_enter_host(self):
         mux = self.mux(FakeHost())

@@ -54,7 +54,7 @@ The direct native invocation is also usable without Python:
 C:/frozen/fluxr-game-host.exe --authoring C:/external/author-session/config.json
 ```
 
-Config has `authors` (name to 16â€“256 byte secret encoded as hex), `projects`
+Config has `authors` (name to 16-256 byte secret encoded as hex), `projects`
 (allowlisted project name to manifest, optional embedded checkpoint Schema,
 `conformance_checkpoints`), and optional `capture_root`. Relative paths are
 relative to the config. Production games must use their qualified production
@@ -98,7 +98,7 @@ Use `{"kind":"author","operation":{...}}` for the following operations:
 | `op` | Fields and result |
 | --- | --- |
 | `capabilities` | Bounds and actual composed provider/capture availability |
-| `source` | `expected`, UTF-8 byte `offset`, `limit` 1â€“32768; bounded current checked source page |
+| `source` | `expected`, UTF-8 byte `offset`, `limit` 1-32768; bounded current checked source page |
 | `fork` | `expected`; owner or mutation grantee gets a new independently owned private world through Manager admission and the existing checkpoint fork |
 | `prepare_patch` | `expected`, `edits` of receiver/name/tail, optional `state_revision`; returns retained artifact and original base |
 | `prepare_migration` | `expected`, complete replacement `source`, `game` MigrationSpec, `tasks` map, `exact_state`; returns retained StateProposal artifact |
@@ -167,7 +167,7 @@ through a grant to another world. CPU readiness is not GPU/device qualification.
 Normal playable `GAME.json` mode uses these live controls: axis 0 is D minus A,
 axis 1 is W minus S, axis 2 is right-arrow minus left-arrow, and axis 3 is Space
 minus R. Each axis is -1, 0 or +1; holding both keys cancels that axis. Held bits
-0â€“7 are D, A, W, S, Right, Left, Space, R. Pressed/released bits refer to the last
+0-7 are D, A, W, S, Right, Left, Space, R. Pressed/released bits refer to the last
 committed held snapshot, and catch-up delivers edges only on its first tick.
 The pure `live_input::snapshot` helper supplies the exact mapping to the native
 collector and snapshot tests without OS key injection. Tools worlds stay
@@ -196,8 +196,11 @@ image, pixel, metadata, encoding or visual regression tests are introduced.
 
 Four authors share one trusted local executable, not a native-code sandbox.
 Every envelope reauthenticates its principal, and each author retains one opaque
-session cap. The example broker binds only `127.0.0.1`; there is no remote-TLS or
-hostile-network security claim. Private effects remain muted/recorded. Runtime
+session cap. The broker bounds ordinary outstanding requests to 16 and reserves
+16 authenticated disconnect slots, so unknown ordinary outcomes cannot exhaust
+cleanup admission. A connect with an unknown outcome closes the socket and sends
+authenticated cleanup. The broker binds only `127.0.0.1`; there is no remote-TLS
+or hostile-network security claim. Private effects remain muted/recorded. Runtime
 traps, stale conflicts, disconnect and provider errors remain structured failures.
 Native aborts/process failure can still terminate every world.
 
