@@ -23,8 +23,8 @@ pub struct WorldImage {
     pub event_cursor: u64,
     pub closed: bool,
     pub configuration: Option<Configuration>,
-    /// Empty native host bookkeeping only. Any live production resource or
-    /// physics capability is excluded until downstream provider qualification.
+    /// Historical v1 field name; carries the complete pinned physics payload.
+    /// Local retained asset capabilities bind the asset revision separately.
     pub empty_native: Vec<u8>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

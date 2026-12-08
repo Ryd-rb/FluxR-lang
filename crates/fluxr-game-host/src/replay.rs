@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub const TRACE_SCHEMA: &str = "fluxr-tick-trace-v1";
-pub const STATE_SCHEMA: &str = "fluxr-semantic-state-v2";
+pub const STATE_SCHEMA: &str = "fluxr-semantic-state-v3";
 pub const RNG: &str = "fluxr-game-xorshift64-13-7-17-v1";
 pub const MAX_TRACE_TICKS: usize = crate::simulation::MAX_STEP_TICKS;
 

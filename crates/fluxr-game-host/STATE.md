@@ -112,7 +112,7 @@ user input and device presentation are not undone; a client cannot use an
 unregistered side effect and claim the strict guarantee. Logical task events
 and conformance audio intents are data, not emitted audio.
 
-## Provider qualification gate for FLX-027 / FLX-025
+## Production provider profile for FLX-027 / FLX-025
 
 The coordinator continuity fixture uses **only FLX-013's stateful conformance
 service** (`enable_conformance_checkpoints`, `conformance_step`,
@@ -121,12 +121,30 @@ fresh handles/tickets, staged rejection and full-pin completion fencing. These
 APIs are clearly identified qualification fixtures; they are not production
 physics/audio/assets. Pending conformance jobs reject capture until quiescent.
 
-Current admission explicitly rejects nonempty production physics, physics
-state-entity paths or service closures beyond input/RNG, nonempty semantic asset
-bindings, and unknown provider images with `unsupported_checkpoint_capability`.
-The host's empty native bookkeeping snapshot is retained solely so a pure game's
-semantic hash continues across rollback; restoring it does not qualify production
-physics. Consume the accepted FLX-021/022 adapters at the downstream gate.
+The supported composed profile uses actual FLX-021 physics snapshots and actual
+FLX-022 semantic CPU mesh/audio bindings. The coordinator stages fresh physics
+arenas and independent asset leases before the authority CAS. Logical aliases
+select exact retained content, while every restored/forked asset and entity gets
+a fresh handle. Explicit `state_entities` paths and schema handle markers must
+agree. Only marked game/task/terminal cells are remapped; ordinary integers keep
+their bits. Semantic-state schema v3 projects marked asset references to logical
+asset IDs as well as projecting declared entity paths.
+
+`Manager::semantic_asset_request/status/publish/cancel` is the authenticated,
+bounded owner route. Request and publication require the complete expected
+WorldPin. Status collects only a private candidate; publication captures current
+state at a paused boundary, remaps against the prepared binding set and stages
+the complete provider transaction. Accepted publication invalidates cached draw
+intents; rejection preserves them. Intervening state progress makes the candidate
+stale. Restore invalidates outstanding candidate jobs; cancelled workers must
+acknowledge termination before their slot can be reused. Native ticket serials,
+handle incarnations and publication generations never rewind.
+
+The explicit qualified service closure and exclusions are documented in
+[PROVIDER_PROFILE.md](PROVIDER_PROFILE.md). Unknown provider images, external
+asset registries, unclassified references, textures and device/playback roots
+still reject. Serialized checkpoints require their local retained asset/code
+capabilities; content hashes alone confer no ownership or restore authority.
 
 | Provider | Required production fixture before enabling coordinator restore |
 | --- | --- |
@@ -142,9 +160,9 @@ For each production provider record supported payload/profile/version/limits,
 quiescence policy, exact command/results and every exclusion. A provider's own
 unit snapshot test or a conformance double cannot satisfy this integration gate.
 
-FLX-020 should reuse the envelope/schema/retention modules and issue fresh
-owner/world identities. This API currently restores only into the same owned
-world; it does not by itself authorize a cross-world fork or experiment promotion.
+FLX-020's Manager reuses these envelope/schema/retention modules and issues fresh
+owner/world identities for an explicitly authorized fork. Code promotion and
+state/asset migration remain distinct owner operations.
 FLX-031 can target the explicit continuation image and migration API; no stack
 serialization or hidden program counter is introduced.
 
