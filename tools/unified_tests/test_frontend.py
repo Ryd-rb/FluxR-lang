@@ -112,7 +112,8 @@ class AuthoritativeFrontend(unittest.TestCase):
         ]:
             with self.subTest(message=message), self.assertRaisesRegex(fluxr.FrontendError, message):
                 fluxr.compiler_exchange([sys.executable, "-B", "-c", script], b"{}", .1 if message == "timeout" else 10)
-        for raw in [b"{", b"not json", b'{}', b'[]', b'{"protocol":1,"protocol":1}', b'{"x":NaN}']:
+        for raw in [b"{", b"not json", b'{}', b'[]', b'{"protocol":1,"protocol":1}', b'{"x":NaN}',
+                    b'[' * 2000 + b'0' + b']' * 2000]:
             with self.subTest(raw=raw), mock.patch.object(fluxr, "compiler_exchange", return_value=raw), self.assertRaises(fluxr.FrontendError):
                 fluxr.Frontend(self.compiler)
 
@@ -162,7 +163,9 @@ class AuthoritativeFrontend(unittest.TestCase):
 
     def test_contract_and_metadata_mismatches_reject(self):
         contract = self.frontend.request("contract", [])
-        for field, value in [("protocol", 2), ("compiler_contract", "old"), ("diagnostic_schema", 0), ("status", "unchecked")]:
+        bad_limits = {**fluxr.FRONTEND_LIMITS, "diagnostics": True}
+        for field, value in [("protocol", 2), ("compiler_contract", "old"), ("diagnostic_schema", 0),
+                             ("status", "unchecked"), ("limits", bad_limits)]:
             wrong = copy.deepcopy(contract); wrong[field] = value
             with self.subTest(field=field), mock.patch.object(fluxr, "compiler_exchange", return_value=json.dumps(wrong).encode()), self.assertRaises(fluxr.FrontendError):
                 fluxr.Frontend(self.compiler)

@@ -144,14 +144,16 @@ class Frontend:
         try:
             result = json.loads(raw, object_pairs_hook=no_duplicates,
                                 parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
-        except (ValueError, UnicodeError) as error:
+        except (ValueError, UnicodeError, RecursionError) as error:
             raise FrontendError("frontend transport: malformed/truncated JSON response") from error
         fields = {"protocol", "compiler_contract", "language_version", "diagnostic_schema", "limits", "ok", "status", "documents", "diagnostic", "error"}
         if (not isinstance(result, dict) or set(result) != fields or type(result["protocol"]) is not int or
             result["protocol"] != 1 or result["compiler_contract"] != FRONTEND_CONTRACT or
             type(result["language_version"]) is not int or result["language_version"] != 1 or
             type(result["diagnostic_schema"]) is not int or result["diagnostic_schema"] != 1 or
-            result["limits"] != FRONTEND_LIMITS or type(result["ok"]) is not bool):
+            result["limits"] != FRONTEND_LIMITS or
+            any(type(value) is not int for value in result["limits"].values()) or
+            type(result["ok"]) is not bool):
             raise FrontendError("frontend tooling: incompatible compiler contract; install a compatible prebuilt compiler")
         if not result["ok"]:
             if result["documents"] != []: raise FrontendError("frontend transport: failure returned metadata")
