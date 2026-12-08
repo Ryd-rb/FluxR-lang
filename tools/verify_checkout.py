@@ -398,7 +398,8 @@ def collect_toolchain(repository, output):
         "selected_environment": {key: os.environ[key] for key in
                                  ("RUSTUP_TOOLCHAIN", "CARGO_HOME", "TMPDIR", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "RUSTFLAGS",
                                   "CARGO_ENCODED_RUSTFLAGS", "CARGO_TERM_COLOR", "CARGO_BUILD_JOBS",
-                                  "DISPLAY", "LIBGL_ALWAYS_SOFTWARE", "GITHUB_RUN_ID", "RUNNER_OS", "RUNNER_ARCH") if key in os.environ},
+                                  "DISPLAY", "LIBGL_ALWAYS_SOFTWARE", "ALSA_CONFIG_PATH",
+                                  "GITHUB_RUN_ID", "RUNNER_OS", "RUNNER_ARCH") if key in os.environ},
         "probes": [run_check(check, repository, output / f"{check.name}.log", 30, 65536) for check in probes],
     }
 

@@ -43,8 +43,10 @@ the complete Cargo logs retain other package/integration results and failures.
 CI declares Ubuntu and Windows runners for these profiles. Ubuntu installs
 `xvfb`, `xauth`, Mesa GL/GLX, ALSA, Xi and Xcursor development prerequisites;
 `xvfb-run -a` supplies a display and `LIBGL_ALWAYS_SOFTWARE=1` requests software
-OpenGL. Windows uses the hosted runner's available graphics context. Missing
-graphics support fails required render qualification. macOS, GPU-specific and
+OpenGL. Windows uses the hosted runner's available graphics context.
+Macroquad's Linux audio initialization uses a retained job-local ALSA null-sink
+configuration (`ALSA_CONFIG_PATH`); this silent smoke does not qualify audio output.
+Missing graphics support fails required render qualification. macOS, GPU-specific and
 other targets remain unexecuted by this gate; portable CI or compilation cannot
 establish their native rendering support.
 

@@ -184,6 +184,13 @@ jobs:
               driver.write_json(output / (check.name + '.json'), result)
               if result['terminal'] != 'passed':
                   raise SystemExit(1)
+          if sys.platform == 'linux':
+              # Macroquad initializes audio even for this silent render fixture.
+              # A job-local null sink avoids depending on a physical sound card.
+              alsa = output / 'alsa-null.conf'
+              alsa.write_text('pcm.!default { type null }\n')
+              with open(os.environ['GITHUB_ENV'], 'a') as environment:
+                  environment.write('ALSA_CONFIG_PATH=' + str(alsa) + '\n')
       - name: Execute display-free native runtime tests
         run: python tools/verify_checkout.py --profile native-runtime --output "${{ runner.temp }}/fluxr-native-evidence"
       - name: Execute bounded current renderer on Linux software OpenGL
