@@ -5,7 +5,9 @@ mod asset_workers;
 pub mod assets;
 pub mod checkpoint;
 pub mod experiments;
+pub use experiments::inspection;
 pub mod input;
+pub mod inspection_transport;
 pub mod manifest;
 pub mod migration;
 pub mod physics;
@@ -118,7 +120,8 @@ pub struct CodeRevision {
     pub program_snapshot: String,
     pub modules: Vec<ModulePin>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorldPin {
     pub session_id: String,
     pub world_id: String,
