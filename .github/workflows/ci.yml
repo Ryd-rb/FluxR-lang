@@ -153,7 +153,6 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       CARGO_BUILD_JOBS: '2'
-      CARGO_TARGET_DIR: ${{ runner.temp }}/fluxr-native-runtime-target
       LIBGL_ALWAYS_SOFTWARE: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -169,8 +168,11 @@ jobs:
           import os, pathlib, sys
           sys.path.insert(0, 'tools')
           import verify_checkout as driver
-          output = pathlib.Path(os.environ['RUNNER_TEMP']) / 'fluxr-native-setup'
+          runner_temp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          output = runner_temp / 'fluxr-native-setup'
           output.mkdir()
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as environment:
+              environment.write(f"CARGO_TARGET_DIR={runner_temp / 'fluxr-native-runtime-target'}\n")
           checks, skipped = driver.profile_checks(pathlib.Path.cwd(), 'native-runtime-render')
           driver.write_json(output / 'planned-checks.json', {
               'checks': [check.__dict__ for check in checks], 'skipped': skipped,
