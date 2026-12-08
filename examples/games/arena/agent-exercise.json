@@ -1,0 +1,39 @@
+{
+  "schema": "fluxr-arena-exercise-plan-v1",
+  "task": "FLX-027",
+  "status": "pre_freeze_design",
+  "game": "Relay Yard",
+  "baseline": null,
+  "endpoint": null,
+  "authors_allocated_by": "coordinator",
+  "actual_author_count_required": 4,
+  "source_profile": "one checked fluxr 1 document; helpers are logical modules",
+  "required_freeze_evidence": [
+    "qualified composed production provider ancestry and fixtures",
+    "authenticated external authoring and inspection routes",
+    "used mesh asset binding and checked sound in playable and muted modes",
+    "binary digest, PID/creation time, toolchain/build/configuration/API identity",
+    "zero cargo/rustc process observation throughout exercise",
+    "private never-switched native graphics harness"
+  ],
+  "author_scopes": [
+    {"role": "movement", "helpers": ["player_speed", "aim", "camera"], "world": null, "capability_reference": null},
+    {"role": "combat", "helpers": ["attack", "cooldown", "heal"], "world": null, "capability_reference": null},
+    {"role": "enemies", "helpers": ["patrol", "chase", "enemy_attack"], "world": null, "capability_reference": null},
+    {"role": "scene-assets", "helpers": ["scene_layout", "scene_draws"], "world": null, "capability_reference": null}
+  ],
+  "overlap": {
+    "helpers": ["player_speed"],
+    "authors": ["movement", "combat"],
+    "same_base_required": true,
+    "expected": "first accepted; second explicit conflict; recapture/rebase/revalidate"
+  },
+  "evidence": ["prompts", "actual session intervals", "authenticated requests and responses with credentials redacted", "complete pins", "source and exact edits", "checks", "failed attempts", "accepted patches", "explicit conflict", "world isolation", "final tick hashes", "iteration latency and observed routes"],
+  "acceptance": [
+    {"number": 1, "required": ["training and combat core mechanics", "real collision", "used assets", "sound/UI", "transition/win/lose/restart", "manual visual review"]},
+    {"number": 2, "required": ["unchanged binary and process", "zero observed cargo/rustc", "code/data/asset live edits"]},
+    {"number": 3, "required": ["rejected source", "failing migration", "stale publication", "state/revision preservation", "rollback exclusions"]},
+    {"number": 4, "required": ["four actual overlapping authors", "independent production-provider worlds", "revision-checked composition", "explicit overlapping edit conflict"]},
+    {"number": 5, "required": ["pinned reproducible traces", "independent success/failure predicates", "retained unsuccessful attempts", "no unreported traps", "receipts/routes/identities/latencies"]}
+  ]
+}
