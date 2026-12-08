@@ -93,6 +93,61 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn bundle_link_preserves_current_minidx_semantics_and_failed_open_leaves_no_state() -> Result<()>
+    {
+        use fluxr::structured::{Invocation, Limits, Value as Vm};
+
+        let temp = tempfile::tempdir()?;
+        let bundle = temp.path().join("bundle");
+        let data = temp.path().join("data");
+        fs::create_dir(&bundle)?;
+        let config = json!({"modules": ["helper.fluxr", "app.fluxr"]});
+        fs::write(bundle.join("app.json"), serde_json::to_vec(&config)?)?;
+        fs::write(
+            bundle.join("helper.fluxr"),
+            "fluxr 1\nfn scan 1 xs list float uint ret minidx xs",
+        )?;
+        fs::write(
+            bundle.join("app.fluxr"),
+            "fluxr 1\npub init 1 arg uint uint ret arg\npub pick 1 xs list float uint ret call scan 1 xs",
+        )?;
+        let modules = link(&bundle, &config)?;
+        let arguments = [Vm::List(
+            vec![Vm::F32(3.0f32.to_bits()), Vm::F32(1.0f32.to_bits())].into(),
+        )];
+        assert_eq!(
+            modules["pick"].run(Invocation {
+                export: "pick",
+                inputs: &[],
+                arguments: &arguments,
+                limits: Limits::default(),
+            })?,
+            Vm::U64(1)
+        );
+
+        // Both compilation and parsing failures precede application state setup.
+        for invalid in [
+            "fluxr 1\npub broken 0 uint ret call missing 0",
+            "fluxr 1\npub broken",
+        ] {
+            fs::write(bundle.join("app.fluxr"), invalid)?;
+            assert!(App::open(&bundle, &data).is_err());
+            assert!(!data.exists());
+            // An already linked bundle remains usable after a failed candidate.
+            assert_eq!(
+                modules["pick"].run(Invocation {
+                    export: "pick",
+                    inputs: &[],
+                    arguments: &arguments,
+                    limits: Limits::default(),
+                })?,
+                Vm::U64(1)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn asset_version_stays_with_the_open_application_until_restart() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let bundle = temp.path().join("bundle");

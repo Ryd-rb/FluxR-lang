@@ -18,12 +18,14 @@ impl SourceDocument {
 
     /// Link only selected public roots. Declarations and cross-document calls
     /// retain the same checking and per-module execution limits as full bundles.
+    /// Documents must agree on their parsed semantic version; the notation
+    /// header does not select the structured module version.
     pub fn compile_selected_entry_modules<'a>(
         documents: impl IntoIterator<Item = &'a str>,
         select: impl Fn(&str) -> bool,
     ) -> Result<BTreeMap<String, Module>, Error> {
         let mut combined = Source {
-            version: 1,
+            version: 0, // Set from the first parsed document before compilation.
             inputs: vec![],
             records: vec![],
             enums: vec![],
@@ -38,6 +40,11 @@ impl SourceDocument {
                 return Err(error("entry bundle source limit"));
             }
             let doc = Self::parse(text).map_err(|e| error(format!("document {}: {e}", i + 1)))?;
+            if i == 0 {
+                combined.version = doc.source.version;
+            } else if combined.version != doc.source.version {
+                return Err(error("entry bundle semantic versions differ"));
+            }
             if doc.has_native_items() || !doc.source.inputs.is_empty() {
                 return Err(error(
                     "entry bundles require checked argument-only functions",
