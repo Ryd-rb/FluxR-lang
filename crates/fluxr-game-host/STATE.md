@@ -83,7 +83,10 @@ history. Checkpoints retain their complete FLX-018 root, so retired game/task co
 also remains visible to generation/code admission. Checkpoint charges include
 serialized state, code closure and a bounded VM workspace/tier allowance.
 The coordinator also bounds reachable state roots and exposes their reservation,
-including native snapshots, task states, assets/jobs and preparation reservation.
+including native snapshots, task states and preparation reservations. Retained
+asset pins and in-flight production jobs remain charged by their existing
+provider ledgers and worker quotas, including retired owners; those provider
+charges are separate from `Inspection::retained_state_bytes`.
 These are conservative logical charges, not exact allocator or RSS measurements.
 Unqueued code-only preparations own reservations too: at most queue capacity
 plus one, each subject to the code-byte ceiling. Inspection exposes their count
