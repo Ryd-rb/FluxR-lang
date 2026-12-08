@@ -19,7 +19,48 @@ fn files(root: &Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
+// Compute the existing source identity in the build tool. The shipped executable
+// needs only the digest, including when a source file has development-only sections.
+fn native_identity() -> String {
+    let mut hash = Sha256::new();
+    for bytes in [
+        include_bytes!("src/lib.rs").as_slice(),
+        include_bytes!("src/main.rs").as_slice(),
+        include_bytes!("src/services.rs").as_slice(),
+        include_bytes!("src/physics.rs").as_slice(),
+        include_bytes!("Cargo.lock").as_slice(),
+        include_bytes!("src/input.rs").as_slice(),
+        include_bytes!("src/assets.rs").as_slice(),
+        include_bytes!("src/asset_workers.rs").as_slice(),
+        include_bytes!("src/simulation.rs").as_slice(),
+        include_bytes!("src/publication.rs").as_slice(),
+        include_bytes!("src/publication_state.rs").as_slice(),
+        include_bytes!("src/checkpoint.rs").as_slice(),
+        include_bytes!("src/experiments.rs").as_slice(),
+        include_bytes!("src/experiment_broker.rs").as_slice(),
+        include_bytes!("src/publication_fork.rs").as_slice(),
+        include_bytes!("src/migration.rs").as_slice(),
+        include_bytes!("src/state_schema.rs").as_slice(),
+        include_bytes!("src/retention.rs").as_slice(),
+        include_bytes!("src/replay.rs").as_slice(),
+        include_bytes!("../../src/native_runtime/game_renderer.rs").as_slice(),
+        include_bytes!("../../src/native_runtime/asset_data.rs").as_slice(),
+        include_bytes!("../../src/native_runtime/asset_audio.rs").as_slice(),
+        include_bytes!("../../src/native_runtime/mesh.rs").as_slice(),
+        include_bytes!("../../schemas/game-api-v1.json").as_slice(),
+    ] {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    format!("{:x}", hash.finalize())
+}
+
 fn main() {
+    println!("cargo:rustc-env=FLUXR_NATIVE_ID={}", native_identity());
+    println!("cargo:rustc-check-cfg=cfg(fluxr_dev_overlay)");
+    if env::var("PROFILE").as_deref() == Ok("debug") {
+        println!("cargo:rustc-cfg=fluxr_dev_overlay");
+    }
     // Runtime identity binds compiled source/lock graphs and build configuration;
     // it is not a claim that two linkers produce the same executable bytes.
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())

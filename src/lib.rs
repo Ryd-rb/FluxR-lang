@@ -7,6 +7,8 @@ pub mod authenticated_tcp;
 pub mod collaboration;
 pub mod compute;
 pub mod cpu_compute;
+#[cfg(fluxr_dev_overlay)]
+pub mod dev_overlay;
 pub mod game_api;
 mod gate;
 pub mod offline_audio;

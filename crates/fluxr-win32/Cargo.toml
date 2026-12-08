@@ -2,6 +2,7 @@
 name = "fluxr-win32"
 version = "0.1.0"
 edition = "2024"
+build = "../../build.rs"
 description = "Optional keyed native Windows controls for FluxR hosts"
 license = "MIT"
 publish = false

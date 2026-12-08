@@ -13,6 +13,8 @@ use std::{
 use tokio::runtime::Handle;
 
 struct Desktop {
+    #[cfg(fluxr_dev_overlay)]
+    development: Development,
     app: Arc<Mutex<App>>,
     runtime: Handle,
     exports: Value,
@@ -24,12 +26,14 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn new(app: Arc<Mutex<App>>) -> Self {
+    fn new(app: Arc<Mutex<App>>) -> Result<Self> {
         let (exports, private) = {
             let a = app.lock().unwrap();
             (a.metadata()["desktop"].clone(), a.data.clone())
         };
-        Self {
+        Ok(Self {
+            #[cfg(fluxr_dev_overlay)]
+            development: Development::new(&app)?,
             app,
             runtime: Handle::current(),
             exports,
@@ -38,7 +42,7 @@ impl Desktop {
             view: Value::Null,
             frame: Value::Null,
             serial: 0,
-        }
+        })
     }
     fn step(&self, stage: &str, input: Value) -> Result<Value> {
         let export = self.exports[stage]
@@ -154,6 +158,20 @@ impl Desktop {
     }
 
     fn process(&mut self, mut input: Value) -> Result<Option<Value>> {
+        #[cfg(fluxr_dev_overlay)]
+        {
+            if input["type"] == "dev_overlay" {
+                return self.development_event(&input).map(Some);
+            }
+            if self.development.paused.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            if let Some(id) = input["id"].as_str() {
+                self.development
+                    .session
+                    .event(id, input["type"].as_str().unwrap_or("event"));
+            }
+        }
         self.serial = self.serial.max(input["serial"].as_u64().unwrap_or(0));
         let kind = input["type"].as_str().unwrap_or("").to_owned();
         let id = if kind == "drop" {
@@ -291,7 +309,7 @@ fn normalize_edit(input: &mut Value) {
 }
 
 pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
-    let mut desktop = Desktop::new(app.clone());
+    let mut desktop = Desktop::new(app.clone())?;
     if let Some(view) = view {
         anyhow::ensure!(
             desktop.exports["views"]
@@ -301,18 +319,50 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
         );
         desktop.state = json!({"nav":{"view":view}});
     }
-    let initial = desktop.render(true, &Value::Null)?;
+    let mut initial = desktop.render(true, &Value::Null)?;
+    #[cfg(fluxr_dev_overlay)]
+    {
+        initial["dev_overlay"] = desktop.development_data("Development overlay ready", true)?;
+    }
     let title = initial["title"].as_str().unwrap_or("FluxR").to_owned();
     let (events, rx) = mpsc::channel::<Value>();
     let (frames, rx_frames) = mpsc::channel();
     let ending = events.clone();
-    let worker = tokio::spawn(work(app, Some(events.clone())));
+    #[cfg(fluxr_dev_overlay)]
+    let paused = Some(desktop.development.paused.clone());
+    let worker = tokio::spawn(work(
+        app,
+        Some(events.clone()),
+        #[cfg(fluxr_dev_overlay)]
+        paused,
+    ));
     let closed = Arc::new(AtomicBool::new(false));
     let closing = closed.clone();
     std::thread::Builder::new()
         .name("FluxR desktop controller".into())
         .spawn(move || {
-            for event in rx {
+            loop {
+                #[cfg(fluxr_dev_overlay)]
+                if let Some(frame) = desktop.development_poll()
+                    && frames.send(frame).is_err()
+                {
+                    break;
+                }
+                #[cfg(fluxr_dev_overlay)]
+                let event = match if desktop.development.watching {
+                    rx.recv_timeout(std::time::Duration::from_millis(50))
+                } else {
+                    rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                } {
+                    Ok(event) => event,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                };
+                #[cfg(not(fluxr_dev_overlay))]
+                let event = match rx.recv() {
+                    Ok(event) => event,
+                    Err(_) => break,
+                };
                 if closing.load(Ordering::Acquire) || event["type"] == "shutdown" {
                     break;
                 }
@@ -331,6 +381,217 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
     worker.abort();
     let _ = ending.send(json!({"type":"shutdown"}));
     result
+}
+
+#[cfg(fluxr_dev_overlay)]
+struct Development {
+    watching: bool,
+    session: fluxr::dev_overlay::Session,
+    source_path: String,
+    paused: Arc<AtomicBool>,
+}
+#[cfg(fluxr_dev_overlay)]
+impl Development {
+    fn new(app: &Arc<Mutex<App>>) -> Result<Self> {
+        let app = app.lock().unwrap();
+        let source_path = app.metadata()["modules"]
+            .as_array()
+            .and_then(|modules| modules.first())
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let config = fluxr::dev_overlay::Config::load().map_err(anyhow::Error::msg)?;
+        let instructions = Self::instructions(&app.bundle, &source_path);
+        let session = fluxr::dev_overlay::Session::new(
+            config,
+            app.bundle.display().to_string(),
+            "native-windows",
+            instructions,
+        );
+        Ok(Self {
+            watching: false,
+            session,
+            source_path,
+            paused: Arc::new(AtomicBool::new(false)),
+        })
+    }
+    fn instructions(bundle: &Path, module: &str) -> String {
+        format!(
+            "Native desktop bundle: {}. Selected source: {module}. Agent preview file is UTF-8: first line `module <bundle-relative module path>`, then a newline and the complete checked FluxR source for that module. For this request begin with `module {module}`. The header pins each patch to its own module even if another report is sent. The remaining source graph stays pinned. Existing exports must survive; view/frame rendering requires read-only SQL and no external effects. Native frame validation precedes replacement. Database state, services and source files are retained. For target=overlay, consolidate edits in crates/fluxr-win32/src/windows/overlay.rs and crates/fluxr-app-host/src/desktop.rs, or FLUXR_OVERLAY_CONFIG; native Rust changes require rebuilding and cannot be injected as FluxR.",
+            bundle.display()
+        )
+    }
+}
+
+#[cfg(fluxr_dev_overlay)]
+impl Desktop {
+    fn development_data(&self, status: &str, load_source: bool) -> Result<Value> {
+        let c = &self.development.session.config;
+        let mut data = json!({"pause_key":c.pause_key,"history_limit":c.history_limit,"note_limit":c.note_limit,
+            "touch_keyboard":c.touch_keyboard,"status":status});
+        if load_source {
+            data["source_path"] = json!(self.development.source_path);
+            data["source"] = json!(
+                self.app
+                    .lock()
+                    .unwrap()
+                    .dev_source(&self.development.source_path)?
+            );
+        }
+        Ok(data)
+    }
+    fn development_frame(&mut self, status: &str, load_source: bool) -> Result<Value> {
+        let mut frame = self.present(self.frame.clone(), &Value::Null)?;
+        frame["dev_overlay"] = self.development_data(status, load_source)?;
+        Ok(frame)
+    }
+    fn development_replace_module(&mut self, module: &str, source: Option<&str>) -> Result<()> {
+        let exports = self.exports.clone();
+        let state = self.state.clone();
+        let serial = self.serial;
+        let (view, frame) = self
+            .app
+            .lock()
+            .unwrap()
+            .dev_replace(module, source, |app| {
+                let view = app.invoke(
+                    exports["view"].as_str().context("Missing view export")?,
+                    state["nav"].clone(),
+                )?;
+                let mut frame = app.invoke(
+                    exports["frame"].as_str().context("Missing frame export")?,
+                    json!({"state":state,"view":view}),
+                )?;
+                ensure!(
+                    frame["close"] != true,
+                    "Preview may not close the live desktop"
+                );
+                frame["ack"] = json!(serial);
+                fluxr_win32::validate_frame(&frame)?;
+                Ok((view, frame))
+            })?;
+        self.view = view;
+        self.frame = frame;
+        Ok(())
+    }
+    fn development_event(&mut self, input: &Value) -> Result<Value> {
+        self.development.paused.store(
+            input["paused"].as_bool().unwrap_or(false),
+            Ordering::Release,
+        );
+        let action = input["action"].as_str().unwrap_or("");
+        let id = match action {
+            "capture" => "overlay.capture",
+            "pause" | "open" => "overlay.pause",
+            "send" => "overlay.note",
+            _ => "overlay.source",
+        };
+        self.development.session.event(id, action);
+        let outcome = (|| -> Result<String> {
+            match action {
+                "open" | "pause" | "capture" => {
+                    Ok(if self.development.paused.load(Ordering::Acquire) {
+                        "Application paused"
+                    } else {
+                        "Application running"
+                    }
+                    .into())
+                }
+                "send" => {
+                    self.development.source_path = input["source_path"]
+                        .as_str()
+                        .context("Missing source module")?
+                        .to_owned();
+                    self.app
+                        .lock()
+                        .unwrap()
+                        .dev_source(&self.development.source_path)?;
+                    let target = input["target"].as_str().unwrap_or("app");
+                    let area = serde_json::from_value(input["region"].clone())?;
+                    let components = serde_json::from_value::<Vec<fluxr::dev_overlay::Component>>(
+                        input["components"].clone(),
+                    )?;
+                    let note = input["note"].as_str().context("Missing request")?;
+                    self.development
+                        .session
+                        .set_instructions(Development::instructions(
+                            &self.app.lock().unwrap().bundle,
+                            &self.development.source_path,
+                        ));
+                    let report = self
+                        .development
+                        .session
+                        .submit(area, note, &components, target)
+                        .map_err(anyhow::Error::msg)?;
+                    self.development.watching = true;
+                    Ok(format!("Report saved: {}", report.display()))
+                }
+                "preview" => {
+                    ensure!(
+                        input["target"] != "overlay",
+                        "Native overlay edits require rebuilding; send an overlay report for the agent"
+                    );
+                    self.development.source_path = input["source_path"]
+                        .as_str()
+                        .context("Missing source module")?
+                        .to_owned();
+                    self.development_replace_module(
+                        &self.development.source_path.clone(),
+                        Some(input["source"].as_str().context("Missing FluxR source")?),
+                    )?;
+                    Ok("Checked preview applied; application state retained".into())
+                }
+                "reload" => {
+                    self.development_replace_module(&self.development.source_path.clone(), None)?;
+                    Ok("Checked bundle reloaded; application state retained".into())
+                }
+                _ => bail!("Unknown development overlay operation"),
+            }
+        })();
+        let resume = action == "send" && outcome.is_ok();
+        if resume {
+            self.development.paused.store(false, Ordering::Release);
+        }
+        let status = match outcome {
+            Ok(status) => status,
+            Err(error) => format!("Rejected: {error:#}"),
+        };
+        let mut frame = self.development_frame(&status, action == "reload")?;
+        frame["dev_overlay"]["resume"] = json!(resume);
+        Ok(frame)
+    }
+    fn development_poll(&mut self) -> Option<Value> {
+        if !self.development.session.patch_ready() {
+            return None;
+        }
+        // Move the session out while the checked application is borrowed by the
+        // callback; it owns its own report inbox and receipt sequence.
+        let placeholder = fluxr::dev_overlay::Session::new(
+            self.development.session.config.clone(),
+            String::new(),
+            "native-windows",
+            String::new(),
+        );
+        let mut session = std::mem::replace(&mut self.development.session, placeholder);
+        let outcome = session.apply_ready(|source| {
+            let (header, source) = source.split_once('\n').ok_or(
+                "Expected module <bundle-relative path> header then complete FluxR source",
+            )?;
+            let module = header
+                .trim_end_matches('\r')
+                .strip_prefix("module ")
+                .filter(|s| !s.is_empty())
+                .ok_or("Expected module <bundle-relative path> header")?;
+            self.development_replace_module(module, Some(source))
+                .map_err(|e| format!("{e:#}"))
+        });
+        self.development.session = session;
+        let status = match outcome {
+            Ok(()) => "Agent preview applied; state retained".into(),
+            Err(e) => format!("Agent preview rejected: {e}"),
+        };
+        self.development_frame(&status, false).ok()
+    }
 }
 
 #[cfg(test)]

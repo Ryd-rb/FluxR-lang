@@ -23,6 +23,10 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(fluxr_dev_overlay)]
+#[path = "application_preview.rs"]
+mod preview;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const GEOMETRY_LIMITS: Limits = Limits {
     instructions: 80_000_000,
@@ -89,6 +93,8 @@ pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 }
 
 pub struct Application {
+    #[cfg(fluxr_dev_overlay)]
+    source_path: PathBuf,
     module: Module,
     window: WindowRequest,
     labels: Vec<String>,
@@ -202,6 +208,8 @@ impl Application {
             })
             .transpose()?;
         Ok(Self {
+            #[cfg(fluxr_dev_overlay)]
+            source_path: std::path::absolute(child(root, &manifest.program)?)?,
             module,
             window,
             labels,
@@ -337,6 +345,8 @@ impl Application {
                     mixer.as_mut(),
                     &mut meshes,
                     Connections {
+                        #[cfg(fluxr_dev_overlay)]
+                        source_path: self.source_path,
                         inspector: inspector.clone(),
                         service: if peer.is_none() { self.service } else { None },
                         peer,
@@ -527,6 +537,8 @@ impl Program {
 }
 
 struct Connections {
+    #[cfg(fluxr_dev_overlay)]
+    source_path: PathBuf,
     inspector: Option<Rc<inspection::Inspection>>,
     service: Option<Service>,
     peer: Option<Peer>,
@@ -542,6 +554,8 @@ async fn run_frames(
     connections: Connections,
 ) -> Result<()> {
     let Connections {
+        #[cfg(fluxr_dev_overlay)]
+        source_path,
         inspector,
         mut service,
         peer,
@@ -551,7 +565,52 @@ async fn run_frames(
     let mut index = 0_u64;
     let mut geometry_key = None;
     let mut timing = inspection::FrameTiming::default();
+    #[cfg(fluxr_dev_overlay)]
+    let mut panel=super::development::Panel::new(source_path.display().to_string(),"native application",
+        "Send the complete checked compact module assembled from the program manifest. Preserve its interface. A preview is evaluated against the current state before activation.".into())?;
+    #[cfg(fluxr_dev_overlay)]
+    let mut last_input = None;
+    #[cfg(fluxr_dev_overlay)]
+    let mut last_draws = Arc::new(Vec::new());
+    #[cfg(fluxr_dev_overlay)]
+    let mut paused_seconds = 0.;
     loop {
+        #[cfg(fluxr_dev_overlay)]
+        {
+            let result = panel.session.poll_patch(|source| {
+                let mut frame = preview::PreviewFrame {
+                    program: &mut program,
+                    state: &state,
+                    labels,
+                    font,
+                    mixer: mixer.as_deref_mut(),
+                    meshes,
+                    geometry_key: &mut geometry_key,
+                };
+                frame
+                    .apply(source, last_input.as_ref())
+                    .map(|draws| last_draws = draws)
+                    .map_err(|e| e.to_string())
+            });
+            if let Some(result) = result {
+                if result.is_ok() {
+                    panel.update_components(&last_draws, labels, font, index);
+                }
+                panel.feedback(result);
+            }
+            if panel.input(&last_draws, labels, font, index) {
+                previous_mouse = mouse_position();
+                paused_seconds += f64::from(get_frame_time());
+                if !last_draws.is_empty() {
+                    let mut frozen = canvas::prepare(&last_draws, labels, font, meshes, None)?;
+                    frozen.publish();
+                    frozen.dispatch(screen_dpi_scale(), None)?;
+                }
+                panel.draw();
+                next_frame().await;
+                continue;
+            }
+        }
         context.borrow_mut().stage("inspection_read");
         context.borrow_mut().tick = None;
         context.borrow_mut().committed = false;
@@ -650,6 +709,8 @@ async fn run_frames(
             fields.push(List(Arc::new(held.into_iter().map(I64).collect())));
         }
         let now = (get_time() * 1000.0) as i64;
+        #[cfg(fluxr_dev_overlay)]
+        let now = now - (paused_seconds * 1000.) as i64;
         if program.clock {
             fields.push(I64(now));
         }
@@ -661,6 +722,10 @@ async fn run_frames(
             })?;
         }
         let input = Record(fields.into());
+        #[cfg(fluxr_dev_overlay)]
+        {
+            last_input = Some(input.clone());
+        }
         let (peer_report, peer_error) = if let Some(peer) = &peer {
             let (snapshot, error) = peer.snapshot();
             let report = if let Some((snapshot, report)) = snapshot {
@@ -774,6 +839,10 @@ async fn run_frames(
             },
             |render| render.dispatch(dpi, contacts.as_mut()),
         )?;
+        #[cfg(fluxr_dev_overlay)]
+        {
+            last_draws = draws.clone();
+        }
         if let (Some(inspector), Some(_id)) = (&inspector, id) {
             let path = frame
                 .capture

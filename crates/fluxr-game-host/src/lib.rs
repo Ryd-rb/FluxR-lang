@@ -62,37 +62,7 @@ pub fn digest(bytes: &[u8]) -> String {
 /// Identity of compiled native adapter sources and the generated API descriptor.
 /// Checked source cannot introduce any new native item into this executable.
 pub fn native_identity() -> String {
-    let mut hash = Sha256::new();
-    for bytes in [
-        include_bytes!("lib.rs").as_slice(),
-        include_bytes!("main.rs").as_slice(),
-        include_bytes!("services.rs").as_slice(),
-        include_bytes!("physics.rs").as_slice(),
-        include_bytes!("../Cargo.lock").as_slice(),
-        include_bytes!("input.rs").as_slice(),
-        include_bytes!("assets.rs").as_slice(),
-        include_bytes!("asset_workers.rs").as_slice(),
-        include_bytes!("simulation.rs").as_slice(),
-        include_bytes!("publication.rs").as_slice(),
-        include_bytes!("publication_state.rs").as_slice(),
-        include_bytes!("checkpoint.rs").as_slice(),
-        include_bytes!("experiments.rs").as_slice(),
-        include_bytes!("experiment_broker.rs").as_slice(),
-        include_bytes!("publication_fork.rs").as_slice(),
-        include_bytes!("migration.rs").as_slice(),
-        include_bytes!("state_schema.rs").as_slice(),
-        include_bytes!("retention.rs").as_slice(),
-        include_bytes!("replay.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/game_renderer.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/asset_data.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/asset_audio.rs").as_slice(),
-        include_bytes!("../../../src/native_runtime/mesh.rs").as_slice(),
-        include_bytes!("../../../schemas/game-api-v1.json").as_slice(),
-    ] {
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    }
-    format!("{:x}", hash.finalize())
+    env!("FLUXR_NATIVE_ID").to_owned()
 }
 
 pub fn capabilities() -> serde_json::Value {

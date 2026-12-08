@@ -1,0 +1,398 @@
+//! Macroquad input and presentation for the Rust development overlay.
+use crate::{
+    dev_overlay::{Component, Config, Region, Session},
+    structured::Value,
+};
+use macroquad::prelude::*;
+
+#[path = "development_activity.rs"]
+mod activity;
+#[cfg(windows)]
+#[path = "../dev_overlay/windows_keyboard.rs"]
+mod keyboard;
+#[cfg(windows)]
+#[path = "../dev_overlay/windows_note.rs"]
+mod windows_note;
+
+pub struct Panel {
+    activity: activity::Activity,
+    #[cfg(windows)]
+    composer: Option<windows_note::Composer>,
+    pub session: Session,
+    key: KeyCode,
+    open: bool,
+    start: Option<(f32, f32)>,
+    area: Option<Region>,
+    note: String,
+    status: String,
+    overlay_target: bool,
+    components: Vec<Component>,
+}
+fn rect(r: Rect) -> Region {
+    Region {
+        x: r.x,
+        y: r.y,
+        width: r.w,
+        height: r.h,
+    }
+}
+impl Panel {
+    pub fn new(app: String, host: &'static str, instructions: String) -> Result<Self, String> {
+        let config = Config::load()?;
+        let keys = [
+            KeyCode::F1,
+            KeyCode::F2,
+            KeyCode::F3,
+            KeyCode::F4,
+            KeyCode::F5,
+            KeyCode::F6,
+            KeyCode::F7,
+            KeyCode::F8,
+            KeyCode::F9,
+            KeyCode::F10,
+            KeyCode::F11,
+            KeyCode::F12,
+        ];
+        let key = keys[config.pause_key[1..].parse::<usize>().unwrap() - 1];
+        Ok(Self {
+            activity: Default::default(),
+            #[cfg(windows)]
+            composer: None,
+            session: Session::new(config, app, host, instructions),
+            key,
+            open: false,
+            start: None,
+            area: None,
+            note: String::new(),
+            status: String::new(),
+            overlay_target: false,
+            components: vec![],
+        })
+    }
+    fn controls(&self) -> [Rect; 4] {
+        let w = screen_width();
+        let top = (screen_height() - 100.).max(0.);
+        let bar_y = if self.area.is_some() && self.start.is_none() {
+            top
+        } else {
+            screen_height() - 32.
+        };
+        [
+            Rect::new(0., top, w, 100.),
+            Rect::new(8., top + 35., (w - 106.).max(48.), 54.),
+            Rect::new((w - 94.).max(0.), top + 35., 86., 54.),
+            Rect::new((w - 129.).max(0.), bar_y, 124., 32.),
+        ]
+    }
+    fn ask_keyboard(&mut self) {
+        #[cfg(windows)]
+        {
+            if self.composer.is_none() {
+                let key = 0x70 + self.session.config.pause_key[1..].parse::<usize>().unwrap() - 1;
+                match windows_note::Composer::new(&self.note, self.session.config.note_limit, key) {
+                    Ok(composer) => self.composer = Some(composer),
+                    Err(e) => {
+                        self.status = e;
+                        return;
+                    }
+                }
+            }
+            if let Some(composer) = &self.composer {
+                composer.focus();
+                if self.session.config.touch_keyboard
+                    && let Err(e) = keyboard::show(composer.window())
+                {
+                    self.status = e;
+                    composer.status(&self.status);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        if self.session.config.touch_keyboard {
+            macroquad::miniquad::window::show_keyboard(true);
+        }
+    }
+    pub fn update_components(
+        &mut self,
+        draws: &[Value],
+        labels: &[String],
+        font: Option<&Font>,
+        tick: u64,
+    ) {
+        if self.open {
+            self.components = super::canvas::components(draws, labels, font);
+            for c in &mut self.components {
+                c.kind.push_str(&format!(" at frame {tick}"));
+            }
+        }
+    }
+    /// True consumes the entire frame, including the key used to resume.
+    pub fn input(
+        &mut self,
+        draws: &[Value],
+        labels: &[String],
+        font: Option<&Font>,
+        tick: u64,
+    ) -> bool {
+        if !self.open {
+            self.activity.observe(&mut self.session, draws, tick);
+        }
+        let pressed = is_mouse_button_pressed(MouseButton::Left);
+        let point = mouse_position();
+        #[cfg(windows)]
+        let native_submit = if let Some(action) = self.composer.as_mut().and_then(|c| c.poll()) {
+            match action {
+                windows_note::Action::Send(note) => {
+                    self.note = note;
+                    true
+                }
+                windows_note::Action::Cancel(note) => {
+                    self.note = note;
+                    self.composer = None;
+                    self.open = false;
+                    self.start = None;
+                    self.area = None;
+                    return true;
+                }
+            }
+        } else {
+            false
+        };
+        #[cfg(not(windows))]
+        let native_submit = false;
+        if is_key_pressed(self.key) || (self.open && is_key_pressed(KeyCode::Escape)) {
+            self.open = !self.open;
+            self.start = None;
+            if self.open {
+                self.area = None;
+                self.overlay_target = false;
+                self.status.clear();
+                self.update_components(draws, labels, font, tick);
+            } else {
+                self.components.clear();
+                #[cfg(windows)]
+                {
+                    if let Some(composer) = self.composer.take() {
+                        self.note = composer.value();
+                    }
+                }
+            }
+            while get_char_pressed().is_some() {}
+            return true;
+        }
+        if !self.open {
+            if pressed && self.session.config.history_limit > 0 {
+                let p = Region {
+                    x: point.0,
+                    y: point.1,
+                    width: 1.,
+                    height: 1.,
+                };
+                for c in super::canvas::components(draws, labels, font)
+                    .iter()
+                    .filter(|c| c.bounds.intersects(p))
+                {
+                    self.session
+                        .event(&c.id, &format!("pointer pressed at frame {tick}"));
+                }
+            }
+            return false;
+        }
+        let [panel, editor, send, target] = self.controls();
+        let p = vec2(point.0, point.1);
+        let editing = self.area.is_some();
+        let mut submit = native_submit;
+        if pressed {
+            if target.contains(p) {
+                self.overlay_target = !self.overlay_target;
+                self.area = self.overlay_target.then(|| rect(panel));
+                self.session
+                    .event("overlay.panel", "feedback target selected");
+                if self.overlay_target {
+                    self.ask_keyboard();
+                }
+            } else if editing && send.contains(p) {
+                submit = true
+            } else if editing && editor.contains(p) {
+                self.ask_keyboard();
+            } else {
+                self.start = Some(point);
+                self.status.clear();
+            }
+        }
+        if let Some(a) = self.start {
+            let b = (
+                point.0.clamp(0., screen_width()),
+                point.1.clamp(0., screen_height()),
+            );
+            self.area = Some(Region::from_points(a, b));
+            if is_mouse_button_released(MouseButton::Left) {
+                self.start = None;
+                if let Some(r) = &mut self.area {
+                    r.width = r.width.max(1.);
+                    r.height = r.height.max(1.);
+                }
+                self.ask_keyboard();
+            }
+        }
+        if self.area.is_some() && self.start.is_none() {
+            #[cfg(not(windows))]
+            {
+                if is_key_pressed(KeyCode::Backspace) {
+                    self.note.pop();
+                }
+                while let Some(c) = get_char_pressed() {
+                    if !c.is_control()
+                        && self.note.len() + c.len_utf8() <= self.session.config.note_limit
+                    {
+                        self.note.push(c);
+                    }
+                }
+            }
+            #[cfg(windows)]
+            if submit
+                && !native_submit
+                && let Some(composer) = &self.composer
+            {
+                self.note = composer.value();
+            }
+            #[cfg(windows)]
+            let enter = false;
+            #[cfg(not(windows))]
+            let enter = is_key_pressed(KeyCode::Enter);
+            if submit || enter {
+                let controls = [Component {
+                    id: "overlay.panel".into(),
+                    kind: "annotation panel".into(),
+                    bounds: rect(panel),
+                }];
+                let (components, target) = if self.overlay_target {
+                    (&controls[..], "overlay")
+                } else {
+                    (&self.components[..], "app")
+                };
+                match self
+                    .session
+                    .submit(self.area.unwrap(), &self.note, components, target)
+                {
+                    Ok(_) => {
+                        self.note.clear();
+                        self.area = None;
+                        self.open = false;
+                        self.overlay_target = false;
+                        self.status = "Report sent".into();
+                        #[cfg(windows)]
+                        {
+                            self.composer = None;
+                        }
+                    }
+                    Err(e) => {
+                        self.status = e;
+                        #[cfg(windows)]
+                        if let Some(composer) = &self.composer {
+                            composer.status(&self.status);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+    pub fn draw(&self) {
+        if !self.open {
+            return;
+        }
+        set_default_camera();
+        let [panel, editor, send, target] = self.controls();
+        if let Some(r) = self.area {
+            draw_rectangle(
+                r.x,
+                r.y,
+                r.width,
+                r.height,
+                Color::new(0.12, 0.65, 0.72, 0.14),
+            );
+            draw_rectangle_lines(r.x, r.y, r.width, r.height, 3., SKYBLUE);
+        }
+        let editing = self.area.is_some() && self.start.is_none();
+        let top = panel.y;
+        let h = if editing { 100. } else { 32. };
+        let y = if editing { top } else { screen_height() - 32. };
+        draw_rectangle(0., y, screen_width(), h, Color::from_rgba(19, 31, 37, 248));
+        let status = if !self.status.is_empty() {
+            &self.status
+        } else if editing {
+            "Describe the change"
+        } else {
+            "Paused  ·  Drag an area"
+        };
+        let label = |s: &str, x: f32, y: f32, max: f32, color: Color| {
+            let mut end = 0;
+            for (i, c) in s.char_indices() {
+                let next = i + c.len_utf8();
+                if measure_text(&s[..next], None, 18, 1.).width > max {
+                    break;
+                }
+                end = next;
+            }
+            draw_text(&s[..end], x, y, 18., color);
+        };
+        label(status, 10., y + 22., (screen_width() - 150.).max(1.), WHITE);
+        // Keep the target action in the same position as its pointer hit area.
+        draw_rectangle(target.x, target.y, target.w, target.h, DARKGRAY);
+        draw_text(
+            if self.overlay_target {
+                "Overlay ✓"
+            } else {
+                "Overlay feedback"
+            },
+            target.x + 5.,
+            target.y + 21.,
+            16.,
+            WHITE,
+        );
+        if editing {
+            draw_rectangle(
+                editor.x,
+                editor.y,
+                editor.w,
+                editor.h,
+                Color::from_rgba(40, 56, 65, 255),
+            );
+            let mut from = self.note.len();
+            let mut width = 0.;
+            for (i, c) in self.note.char_indices().rev().take(512) {
+                width += measure_text(c.encode_utf8(&mut [0; 4]), None, 18, 1.).width;
+                if width > editor.w - 20. {
+                    break;
+                }
+                from = i;
+            }
+            draw_text(
+                if self.note.is_empty() {
+                    "Type your request…"
+                } else {
+                    &self.note[from..]
+                },
+                editor.x + 8.,
+                editor.y + 32.,
+                18.,
+                WHITE,
+            );
+            draw_rectangle(
+                send.x,
+                send.y,
+                send.w,
+                send.h,
+                Color::from_rgba(40, 105, 116, 255),
+            );
+            draw_text("Send", send.x + 21., send.y + 32., 20., WHITE);
+        }
+    }
+    pub fn feedback(&mut self, result: Result<(), String>) {
+        self.status = match result {
+            Ok(()) => "Preview applied".into(),
+            Err(e) => format!("Preview rejected: {e}"),
+        };
+    }
+}

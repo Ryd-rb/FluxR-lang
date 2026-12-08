@@ -60,6 +60,33 @@ fn compiler() -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(fs::read(std::env::current_exe().unwrap()).unwrap()).into()
 }
+#[cfg(fluxr_dev_overlay)]
+#[test]
+fn interactive_preview_keeps_tick_and_state_until_the_next_checked_frame() {
+    let (_host, mut c) = coordinator(Bounds::default());
+    let request = |body: &str| {
+        serde_json::from_value(serde_json::json!({"edits":[{"name":"gain","tail":body}]})).unwrap()
+    };
+    let mut effects = Effects::headless();
+    let before = c.generation();
+    assert!(
+        c.interactive_preview(request("ret div 1 0"), [2; 32], &mut effects)
+            .is_err()
+    );
+    assert_eq!(c.generation().world.pin(), before.world.pin());
+    c.interactive_preview(request("ret 8"), [2; 32], &mut effects)
+        .unwrap();
+    let after = c.generation();
+    assert_eq!(before.world.state(), after.world.state());
+    assert_eq!(before.world.tick(), after.world.tick());
+    let result = c
+        .simulate(Configuration::default(), |sim| {
+            sim.step(&[Default::default()], &mut effects)
+        })
+        .unwrap();
+    assert!(result.fault.is_none());
+    assert_eq!(c.generation().world.state(), &Value::I64(10));
+}
 fn proposal(source: &CurrentSource, name: &str, tail: &str) -> CurrentProposal {
     let cancel = Cancellation::default();
     let key = DeclarationKey {
