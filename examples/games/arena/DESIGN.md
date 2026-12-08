@@ -70,9 +70,18 @@ observations required, not a second mutable state implementation.
 
 Use a flat readable record with bounded lists rather than one dense untyped
 integer vector. Mark actual entity/asset/ticket cells explicitly in the schema.
-If optional handles cannot be represented under the qualified reference visitor,
-keep them in bounded lists which become empty when absent. Never use uint zero
-as a fake native handle. Retain the accepted schema descriptor and identity.
+The provider's entity projection uses exact manifest paths and its Handle schema
+requires a live nonzero token. Therefore keep a fixed-size scene handle list in
+both scenes, with every slot valid: floor, four walls, cover, target, pickup,
+gate, two enemies and five markers/decorations (16 total). Inactive/defeated
+actors retain valid handles at declared off-arena parking positions and do not
+draw, move, attack or participate in play. A consumed pickup is inactive, never
+consumed twice. Transition/restart destroy and recreate all 16 scene slots, then
+replace their handles atomically; the player persists only across transition.
+No optional empty list, stale dead-actor reference or fake uint-zero handle can
+cross the current exact-path projection. Retain the accepted schema descriptor
+and all 17 exact entity paths. Asset lookup results and cue tickets may remain
+transaction-local if the qualified generic service supports that pattern.
 
 ## Expected budgets
 
