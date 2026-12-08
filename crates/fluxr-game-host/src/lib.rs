@@ -83,7 +83,7 @@ pub fn native_identity() -> String {
 }
 
 pub fn capabilities() -> serde_json::Value {
-    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES})
+    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities()})
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -397,7 +397,7 @@ impl Host {
             tick: "0".into(),
             state_schema_id: manifest.state_schema_id,
             asset_revision: digest(&assets.catalog),
-            resource_generation: "1".into(),
+            resource_generation: physics.resource_generation.to_string(),
             abi_version: ABI_VERSION.into(),
         };
         let alive = Arc::new(AtomicBool::new(true));

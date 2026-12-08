@@ -134,9 +134,14 @@ when publishing code. A separate bounded-evaluation mutex serializes callbacks
 and input admission, keeping concurrent retained readers on their own captured
 native generation. FLX-019/020 should stage the full checkpoint
 alongside checked/task/asset roots, apply the translation, and publish once through
-FLX-018. The observation's semantic bytes include full backend state but exclude
-wire tokens and owner freshness, permitting continuation comparison under
-logical-resource remapping. These process-local backend payloads are trusted
+FLX-018. The observation's `fluxr-rapier-observable-v1` semantic bytes include
+all entity properties, geometry and poses, material/mask/sensor settings,
+controller/integration settings, logical allocator, queued movements, tick,
+camera, contacts and events. They exclude wire tokens, owner freshness and
+backend traversal/cache layout. Raw backend serialization is not a canonical
+semantic identity after removal/recreation; full backend state remains in the
+checkpoint, and tests compare future observable continuation under logical
+resource remapping. These process-local backend payloads are trusted
 host snapshots, not a portable untrusted archive or durable migration format.
 
 `cleanup()` is idempotent and expires handles. Retained-memory reporting separates

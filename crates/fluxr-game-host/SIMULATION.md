@@ -1,9 +1,10 @@
 # Fixed simulation and replay v1
 
 This host has one fixed 60 Hz simulation path for primitive checked games, with
-headless validation or real rendering. It does not provide production physics,
-audio, streaming assets, checkpoints, publication, experiment isolation or an
-agent transport. Windows x64 debug and release execution are qualification
+headless validation or real rendering. [PHYSICS.md](PHYSICS.md) defines native
+physics; [PUBLICATION.md](PUBLICATION.md) defines safe-point code changes.
+Checkpoint migration, experiment isolation and an agent transport remain
+separate downstream work. Windows x64 debug and release execution are qualification
 targets for FLX-014; task evidence states which commands actually ran. No visual,
 cross-platform, graphics determinism or physics determinism claim follows.
 
@@ -121,8 +122,8 @@ provenance and requires an initial or explicitly reset state before executing.
 whole-trace admission. Receipt origins always keep their actual world/session.
 
 Provenance pins runtime build-input identity, target, checked numeric descriptor,
-physics=`none`, host/game ABI/native identity, complete source revision, exact
-asset catalog digest, reachable state descriptor/schema, configuration, per-tick
+the pinned Rapier physics profile, host/game ABI/native identity, complete source revision, exact
+asset catalog digest, reachable state descriptor/schema and explicit entity-reference paths, configuration, per-tick
 budgets, seed, RNG descriptor and semantic hash version. Runtime identity covers
 root/entry/host Rust source, manifests, locks, generated API descriptor, build
 script, rustc identity, target, profile, optimization/debug and Rust flags. It is
@@ -132,9 +133,9 @@ assets, budgets or unsupported provenance reject explicitly before replay ticks;
 the CLI validates before opening a replay window. The bundle loader's admitted
 initializer precedes this comparison and uses only bounded staged services.
 
-`fluxr-semantic-state-v1` hashes domain/length-framed fields with SHA-256:
-provenance, integer tick, RNG, event cursor, close flag, authored Value, complete
-last input, and the `unit-box` logical binding/catalog identity. Values encode
+`fluxr-semantic-state-v2` hashes domain/length-framed fields with SHA-256:
+provenance, integer tick, RNG, event cursor, close flag, authored Value with declared entity cells projected to logical IDs,
+complete native physics semantic state, complete last input, and the `unit-box` logical binding/catalog identity. Values encode
 distinct tags for unit/bool/i64/u64/f32/record/variant/list; lengths and integers
 are little-endian u64 (i64 signed bytes), f32 is its exact four-byte encoding,
 record/list order is declared order and variants include tag/payload-presence.
@@ -143,13 +144,15 @@ struct-field JSON order and sorted action names, with integer float bit patterns
 This is a new domain codec; released FluxR artifact readers/encodings are untouched.
 
 Presentation draws, device/audio timing and handles, wall/session/world identity,
-freshness revisions and pause/debt are excluded from semantic hashes. The primitive
-profile's explicit logical-ID remapping is `replay::logical_resources(game)`:
-`unit-box -> fresh arena handle`. Repeated worlds may have different tokens and
-equal semantic hashes. No checked service in this profile issues resource handles;
-arbitrary authored uints are ordinary data and never guessed to be handles.
-FLX-021/022 must provide schema-aware logical reference projection and fresh
-logical-ID translation before their service state can join this hash contract.
+freshness revisions and pause/debt are excluded from semantic hashes. The explicit logical-ID remapping is `replay::logical_resources(game)`:
+`unit-box -> fresh arena handle` and `entity-N -> current entity handle`.
+Manifests list the entity-bearing state cells with `state_entities`; only those
+paths are projected to logical IDs. Zero denotes an empty reference. Repeated
+worlds and restored/forked native resources may have different safe tokens and
+equal semantic hashes. Ordinary authored uints are never guessed to be handles.
+`replay::remap_state` applies the explicit snapshot/fork translation to these
+same paths atomically. See PHYSICS.md for full solver snapshot coverage and
+trusted process-local payload limits.
 
 ## Reproducible entry points
 

@@ -18,12 +18,21 @@ use std::{
 
 pub const PROFILE: &str = "fluxr-rapier-arena-v1/rapier3d-0.26.1/f32/enhanced-determinism/60hz";
 pub const SNAPSHOT_VERSION: &str = "fluxr-rapier-state-v1";
+pub const SEMANTIC_VERSION: &str = "fluxr-rapier-observable-v1";
 pub const MAX_ENTITIES: usize = 256;
 pub const MAX_EVENTS: usize = 1024;
 pub const MAX_BYTES: usize = 1024 * 1024;
 const DT: f32 = 1. / 60.;
 const MAX_POSITION: f32 = 100_000.;
 const MAX_SIZE: f32 = 1000.;
+
+pub fn capabilities() -> serde_json::Value {
+    serde_json::json!({"profile": PROFILE, "snapshot": SNAPSHOT_VERSION,
+        "semantic_state": SEMANTIC_VERSION, "rate": 60,
+        "coordinates": "right-handed;+Y-up;metres", "entities": MAX_ENTITIES,
+        "colliders": MAX_ENTITIES, "events": MAX_EVENTS, "checkpoint_bytes": MAX_BYTES,
+        "unsupported": ["dynamic bodies", "impulses", "joints", "rotation", "cross-platform determinism"]})
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Entity {
@@ -206,8 +215,9 @@ impl Physics {
             .map(|(h, _, id, _)| (id, h.to_wire()))
             .collect()
     }
-    /// Full native state projected through logical IDs; handle incarnations and
-    /// world freshness are deliberately excluded from continuation comparison.
+    /// Canonical observable state projected through logical IDs. Full backend
+    /// checkpoint bytes also contain traversal/cache layout, which is not a
+    /// semantic identity and can differ after deserialization or slot reuse.
     pub fn semantic_state(&self) -> Result<Vec<u8>, ApiError> {
         semantic(&self.arena, &self.native)
     }
@@ -266,10 +276,74 @@ fn observe(arena: &Arena<Entity>, native: &Native) -> Result<Observation, ApiErr
     })
 }
 fn semantic(arena: &Arena<Entity>, native: &Native) -> Result<Vec<u8>, ApiError> {
-    let mut entities: Vec<_> = arena.iter().map(|(_, _, id, e)| (id, e)).collect();
-    entities.sort_by_key(|(id, _)| *id);
-    // Include all persistent solver state, not just exported transforms.
-    bincode::serialize(&(PROFILE, entities, native)).map_err(|_| ApiError::Incompatible)
+    #[derive(Serialize)]
+    enum Geometry {
+        Box([f32; 3]),
+        Capsule {
+            a: [f32; 3],
+            b: [f32; 3],
+            radius: f32,
+        },
+    }
+    let mut entities = Vec::new();
+    for (_, _, id, e) in arena.iter() {
+        let collider = e
+            .collider
+            .map(|h| {
+                let c = native.colliders.get(h).ok_or(ApiError::StaleHandle)?;
+                let shape = if let Some(b) = c.shape().as_cuboid() {
+                    Geometry::Box([b.half_extents.x, b.half_extents.y, b.half_extents.z])
+                } else if let Some(b) = c.shape().as_capsule() {
+                    Geometry::Capsule {
+                        a: [b.segment.a.x, b.segment.a.y, b.segment.a.z],
+                        b: [b.segment.b.x, b.segment.b.y, b.segment.b.z],
+                        radius: b.radius,
+                    }
+                } else {
+                    return Err(ApiError::Unsupported);
+                };
+                Ok((
+                    shape,
+                    *c.position(),
+                    c.is_sensor(),
+                    c.collision_groups(),
+                    c.active_collision_types(),
+                    c.friction(),
+                    c.restitution(),
+                ))
+            })
+            .transpose()?;
+        entities.push((
+            id,
+            e.counter,
+            e.position,
+            e.velocity,
+            e.character,
+            e.grounded,
+            e.membership,
+            e.filter,
+            collider,
+        ));
+    }
+    entities.sort_by_key(|row| row.0);
+    // Keep every logical resource property, controller/configuration, contact
+    // transition, queued command and identity allocator. Solver sets, pair/cache
+    // ordering and workspace capacities remain complete in the snapshot codec;
+    // they are validated by future observable continuation, not byte parity.
+    bincode::serialize(&(
+        SEMANTIC_VERSION,
+        PROFILE,
+        entities,
+        native.integration,
+        native.controller,
+        native.tick,
+        native.next_logical,
+        &native.pairs,
+        &native.events,
+        native.camera,
+        &native.moves,
+    ))
+    .map_err(|_| ApiError::Incompatible)
 }
 fn codec() -> impl Options {
     bincode::DefaultOptions::new()

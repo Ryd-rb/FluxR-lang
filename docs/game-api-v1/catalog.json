@@ -333,7 +333,7 @@
       },
       "effect": "Transaction",
       "permission": "physics",
-      "behavior": "Newton seconds; conformance records bounded velocity delta only; production FLX-021.",
+      "behavior": "Newton seconds; conformance records bounded velocity delta only; the native static/kinematic profile rejects Unsupported.",
       "example": [
         "entity",
         0.5,
@@ -789,7 +789,8 @@
       "joints",
       "rotation",
       "cross-platform deterministic physics"
-    ]
+    ],
+    "semantic_state": "fluxr-rapier-observable-v1"
   },
   "wire_policy": "scalar/list only; finite binary32; handles explicitly marked; atomic commands; errors use stable game_* codes"
 }

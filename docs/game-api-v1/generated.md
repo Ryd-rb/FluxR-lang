@@ -96,7 +96,7 @@ Example arguments: `[]`.
 
 ### `game_physics_impulse`
 
-Newton seconds; conformance records bounded velocity delta only; production FLX-021.
+Newton seconds; conformance records bounded velocity delta only; the native static/kinematic profile rejects Unsupported.
 
 Example arguments: `["entity", 0.5, 0.5, 0.5]`.
 

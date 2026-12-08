@@ -41,7 +41,8 @@ fn fixture(source: &str) -> PathBuf {
         "game_entity_snapshot",
         "game_character_move",
         "game_physics_box",
-        "game_physics_capsule"
+        "game_physics_capsule",
+        "game_entity_destroy"
     ]);
     m["state_schema_id"] = json!("physics-host@v1");
     m["state_entities"] = json!([[0]]);
@@ -72,6 +73,23 @@ fn native_and_checked_state_reject_together_on_vm_or_draw_failure() {
         assert_eq!(sim.world().physics().semantic, native);
         assert_eq!(sim.semantic_hash(), before);
     }
+}
+#[test]
+fn initialization_deletion_publishes_the_actual_resource_generation() {
+    let source = SOURCE.replace("ignored unit 5", "ignored unit 6").replace(
+        "ret new State 5 entity",
+        "set ignored host game_entity_destroy unit 1 uint floor\n  ret new State 5 entity",
+    );
+    let mut host = Host::new();
+    let mut game = host.load(&fixture(&source)).unwrap();
+    assert_eq!(game.world.pin().resource_generation, "2");
+    assert_eq!(game.world.physics().resource_generation, 2);
+    let mut sim = Simulation::new(&mut game, Configuration::default()).unwrap();
+    assert!(
+        sim.step(&[Default::default()], &mut Effects::headless())
+            .fault
+            .is_none()
+    );
 }
 
 #[test]

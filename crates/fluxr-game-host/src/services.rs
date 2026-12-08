@@ -1,5 +1,5 @@
-//! Immutable typed registry, scoped to one world. Only snapshot input is
-//! and transactional native physics share one per-tick call budget.
+//! Immutable typed registry, scoped to one world. Input, RNG and transactional
+//! native physics share one per-tick call budget.
 use crate::{Fault, Result};
 use fluxr::{
     game_api::{self, Arena, Handle, Kind, Owner, ServiceLifecycle},

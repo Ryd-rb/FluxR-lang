@@ -1,6 +1,7 @@
 use fluxr::game_api::{ApiError, FromWire, Handle, IntoWire, Owner, ServiceLifecycle};
 use fluxr::runtime::Value;
 use fluxr_game_host::physics::{MAX_BYTES, MAX_ENTITIES, Physics};
+use std::sync::Arc;
 
 fn owner(world: &str, generation: u64) -> Owner {
     Owner {
@@ -325,16 +326,35 @@ fn full_solver_snapshot_continuation_fresh_handles_and_isolated_clone() {
         movement(&mut original, h, [0.05, -0.1, 0.02]);
         original.step().unwrap();
     }
+    // Capture pending backend removal/recreation bookkeeping as well as an
+    // established contact state; transforms alone cannot reproduce this.
+    let wall = Handle::from_wire(original.logical_resources()[&2]);
+    call(&mut original, "game_entity_destroy", vec![wall.into_wire()]);
+    box_at(
+        &mut original,
+        [2., 2., 0.],
+        [0.1, 2., 10.],
+        1,
+        u32::MAX as u64,
+        false,
+    );
     let snapshot = original.snapshot(MAX_BYTES).unwrap();
     assert_eq!(original.snapshot(1), Err(ApiError::Oversized));
     assert!(Physics::stage_restore(&snapshot, owner("original", 1), MAX_BYTES).is_err());
-    let restored = Physics::stage_restore(&snapshot, owner("original", 2), MAX_BYTES).unwrap();
+    let restored = Physics::stage_restore(&snapshot, owner("original", 3), MAX_BYTES).unwrap();
     let rh = Handle::from_wire(restored.translation[&h.to_wire()]);
+    let authored = Value::Record(Arc::from(vec![h.into_wire(), h.into_wire()]));
+    let mut restored_authored = authored.clone();
+    fluxr_game_host::replay::remap_state(&mut restored_authored, &[vec![0]], &restored.translation)
+        .unwrap();
     let mut restored = restored.world;
     assert_ne!(h, rh);
     assert_eq!(restored.validate_handle(h), Err(ApiError::ForeignWorld));
     let fork = original.fork(owner("fork", 1), MAX_BYTES).unwrap();
     let fh = Handle::from_wire(fork.translation[&h.to_wire()]);
+    let mut fork_authored = authored.clone();
+    fluxr_game_host::replay::remap_state(&mut fork_authored, &[vec![0]], &fork.translation)
+        .unwrap();
     let mut fork = fork.world;
     assert_eq!(
         original.semantic_state().unwrap(),
@@ -352,6 +372,18 @@ fn full_solver_snapshot_continuation_fresh_handles_and_isolated_clone() {
         assert_eq!(
             original.semantic_state().unwrap(),
             fork.semantic_state().unwrap()
+        );
+        let project = |state: &Value, world: &Physics| {
+            fluxr_game_host::replay::project_state(state, &[vec![0]], &world.logical_resources())
+                .unwrap()
+        };
+        assert_eq!(
+            project(&authored, &original),
+            project(&restored_authored, &restored)
+        );
+        assert_eq!(
+            project(&authored, &original),
+            project(&fork_authored, &fork)
         );
     }
     let before = original.semantic_state().unwrap();
