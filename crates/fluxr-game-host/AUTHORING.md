@@ -216,3 +216,17 @@ after the integration owner releases the sustained build slot and composes the
 actual production provider branch. `examples/authoring/test_client.py` exercises
 correlation, unknown outcomes, byte bounds and socket cleanup using a fake byte
 transport; it launches no real authors or game and performs no image tests.
+
+The executable wire fixture uses four independently authenticated loopback sockets
+and one prebuilt host. It checks grants, private worlds, stale/conflicting edits,
+migration/rollback, semantic assets and socket-loss cleanup. It starts fixture
+clients only, and deletes its ephemeral credential config after native shutdown:
+
+```powershell
+python -B crates/fluxr-game-host/examples/authoring/qualify.py C:/frozen/fluxr-game-host.exe C:/external/new-wire-fixture C:/external/wire-report.json
+```
+
+Its optional `--render` mode checks native capture admission and cancellation
+before readback, with no image creation or inspection. On Windows qualification,
+launch it on the designated hidden, never-switched desktop. Actual device asset
+projection and cue dispatch require the separately composed presentation provider.
