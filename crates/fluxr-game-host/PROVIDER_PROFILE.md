@@ -23,9 +23,12 @@ reachable-state bound; `provider_retention` exposes its bytes/generations/limit.
 The supported service closure is an explicit allowlist in
 `services::checkpoint_supported`: input/RNG and the production entity, camera,
 counter, collision, controller, query and contact procedures. A new runtime
-procedure does not automatically qualify for checkpoint composition. Checked
-logical audio cues and asset lookup require their actual integration fixture
-before they can be added to this closure.
+procedure does not automatically qualify for checkpoint composition. The next
+composition candidate explicitly adds `game_asset_lookup` and `game_audio_play`
+for quiescent CPU worlds, with a staged fresh cue transaction/catalog and one
+shared irreversible-effect ledger across same-world restore. Its real muted-cue
+fixture is `tests/composed_cue_providers.rs`; this candidate requires the next
+authorized composed build and must not inherit the 805f265 qualification claim.
 
 Semantic asset control methods are `semantic_asset_request(client, world,
 expected, asset_id, Source)`, `semantic_asset_status(client, world, ticket)`,

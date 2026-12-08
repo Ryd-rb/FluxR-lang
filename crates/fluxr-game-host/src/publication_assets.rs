@@ -125,6 +125,12 @@ impl Coordinator {
                 "semantic asset zero is reserved for the immutable built-in primitive",
             ));
         }
+        if source.format == fluxr::native_runtime::asset_data::Format::Glb && id >= 512 {
+            return Err(fault(
+                "game_shape",
+                "semantic mesh ID must fit the renderer catalog",
+            ));
+        }
         if !source.semantic
             || matches!(
                 source.format,

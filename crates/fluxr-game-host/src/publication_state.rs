@@ -29,8 +29,7 @@ pub(super) struct Control {
     asset_retention: Option<Arc<dyn std::any::Any + Send + Sync>>,
     retained: Retention<RetainedCheckpoint>,
     preparation: Weak<()>,
-    ledger: Vec<u64>,
-    next_effect: u64,
+    ledger: crate::presentation::EffectLedger,
     task_floors: BTreeMap<String, TaskFloor>,
     schema_bindings: BTreeMap<String, String>,
     pub(super) code_preparations: Arc<crate::retention::Permits>,
@@ -43,7 +42,7 @@ struct TaskFloor {
     output: u64,
 }
 impl Control {
-    pub(super) fn new(queued: usize) -> Self {
+    pub(super) fn new(queued: usize, ledger: crate::presentation::EffectLedger) -> Self {
         Self {
             schema: None,
             task_shapes: BTreeMap::new(),
@@ -56,8 +55,7 @@ impl Control {
             asset_retention: None,
             retained: Retention::new(4, 64 * 1024 * 1024).expect("fixed checkpoint bounds"),
             preparation: Weak::new(),
-            ledger: vec![],
-            next_effect: 0,
+            ledger,
             task_floors: BTreeMap::new(),
             schema_bindings: BTreeMap::new(),
             code_preparations: Arc::new(crate::retention::Permits::new(queued + 1)),
@@ -336,6 +334,18 @@ impl Coordinator {
         Ok(())
     }
     fn checkpoint_capabilities(&self) -> Result<()> {
+        if !self
+            .game
+            .services
+            .lock()
+            .map_err(|_| fault("poisoned", "service lock"))?
+            .presentation
+            .quiescent()
+        {
+            return Err(checkpoint::unsupported(
+                "quiesce committed/pending presentation intents before capture",
+            ));
+        }
         if !self.game.world.physics.logical_resources.is_empty()
             && self.game.world.state_entities.is_empty()
         {
@@ -422,17 +432,12 @@ impl Coordinator {
     /// later fails. The bounded ledger is never replaced by checkpoint contents.
     pub fn note_irreversible_effect(&mut self) -> Result<u64> {
         self.reserve()?;
-        if self.checkpoints.ledger.len() >= 1024 {
-            return Err(fault("effect_pressure", "irreversible ledger full"));
-        }
-        let id = self
+        Ok(self
             .checkpoints
-            .next_effect
-            .checked_add(1)
-            .ok_or_else(|| fault("exhausted", "effect IDs"))?;
-        self.checkpoints.next_effect = id;
-        self.checkpoints.ledger.push(id);
-        Ok(id)
+            .ledger
+            .lock()
+            .map_err(|_| fault("poisoned", "effect ledger"))?
+            .reserve(1)?[0])
     }
     pub fn conformance_complete_job(
         &mut self,
@@ -495,7 +500,12 @@ impl Coordinator {
                 .transpose()?
                 .into_iter()
                 .collect(),
-            effect_watermark: self.checkpoints.next_effect,
+            effect_watermark: self
+                .checkpoints
+                .ledger
+                .lock()
+                .map_err(|_| fault("poisoned", "effect ledger"))?
+                .watermark(),
         };
         data.validate()?;
         let mut references = self
@@ -773,16 +783,16 @@ impl Coordinator {
                 "foreign world, ABI, asset or code closure",
             ));
         }
-        if data.effect_watermark > self.checkpoints.next_effect {
-            return Err(fault("checkpoint_identity", "future effect watermark"));
-        }
-        let effects: Vec<_> = self
+        let ledger = self
             .checkpoints
             .ledger
-            .iter()
-            .copied()
-            .filter(|id| *id > data.effect_watermark)
-            .collect();
+            .lock()
+            .map_err(|_| fault("poisoned", "effect ledger"))?;
+        if data.effect_watermark > ledger.watermark() {
+            return Err(fault("checkpoint_identity", "future effect watermark"));
+        }
+        let effects = ledger.since(data.effect_watermark)?;
+        drop(ledger);
         if matches!(mode, RollbackMode::RequireReversible) && !effects.is_empty() {
             return Err(fault(
                 "irreversible_effects",
@@ -858,6 +868,17 @@ impl Coordinator {
         if let Some((_, _, translation)) = &staged_assets {
             map.extend(translation);
         }
+        let mut staged_presentation = crate::presentation::Transaction::new(Owner {
+            session_id: current.session_id.clone(),
+            world_id: current.world_id.clone(),
+            resource_generation: resource_generation.parse().expect("host counter"),
+        })?;
+        staged_presentation.configure(crate::presentation::Catalog::from_bindings(
+            staged_assets
+                .as_ref()
+                .map(|(_, snapshot, _)| snapshot.as_ref()),
+        )?);
+        staged_presentation.bind_ledger(self.checkpoints.ledger.clone());
         let reissued = map.iter().filter(|(a, b)| a != b).count();
         data.world.state = data.schema.remap(&data.world.state, &map)?;
         let mut entity_translation = native.translation.clone();
@@ -989,6 +1010,7 @@ impl Coordinator {
             self.checkpoints.provider = Some(s.root);
         }
         service_root.physics = native.world;
+        service_root.presentation = staged_presentation;
         service_root.rng = world.rng;
         service_root.discard_native_transaction();
         let (asset_provider, asset_bindings) = staged_assets
@@ -1132,6 +1154,7 @@ fn observations_for(
 mod tests {
     use super::*;
     use crate::state_schema::{Field, Shape};
+    use fluxr::structured::Value;
     fn schema(id: &str, fields: Vec<(&str, Shape)>) -> Schema {
         Schema {
             id: id.into(),
@@ -1421,5 +1444,61 @@ mod tests {
             c.task(&id).unwrap().state().cells,
             vec![entity as i64, asset.to_wire() as i64]
         );
+        let saved = c.checkpoint().unwrap();
+        let ledger = c.game.services.lock().unwrap().presentation.ledger();
+        assert!(Arc::ptr_eq(&ledger, &c.checkpoints.ledger));
+        // Reserve conservatively as a device dispatcher does, without emitting
+        // sound in this CPU test. Rollback must preserve the same shared ledger.
+        assert_eq!(ledger.lock().unwrap().reserve(1).unwrap(), vec![1]);
+        assert_eq!(c.note_irreversible_effect().unwrap(), 2);
+        let before = c.generation().world.pin().clone();
+        assert_eq!(
+            c.rollback(&saved, RollbackMode::RequireReversible)
+                .unwrap_err()
+                .code,
+            "irreversible_effects"
+        );
+        assert_eq!(c.generation().world.pin(), &before);
+        assert_eq!(
+            c.rollback(&saved, RollbackMode::LogicalState)
+                .unwrap()
+                .irreversible_effects_since_checkpoint,
+            vec![1, 2]
+        );
+        let restored_ledger = c.game.services.lock().unwrap().presentation.ledger();
+        assert!(Arc::ptr_eq(&ledger, &restored_ledger));
+        assert_eq!(c.note_irreversible_effect().unwrap(), 3);
+        let fresh = c.asset_pin(8).unwrap().0;
+        let stale_ticket = {
+            let mut services = c.game.services.lock().unwrap();
+            services.presentation.begin().unwrap();
+            let ticket = services
+                .presentation
+                .invoke(
+                    "game_audio_play",
+                    &[Value::U64(fresh.to_wire()), Value::F32(0f32.to_bits())],
+                )
+                .unwrap();
+            ticket
+        };
+        assert_eq!(
+            c.checkpoint().err().unwrap().code,
+            "unsupported_checkpoint_capability"
+        );
+        c.game.services.lock().unwrap().presentation.discard();
+        let saved = c.checkpoint().unwrap();
+        c.rollback(&saved, RollbackMode::LogicalState).unwrap();
+        let fresh = c.asset_pin(8).unwrap().0;
+        let mut services = c.game.services.lock().unwrap();
+        services.presentation.begin().unwrap();
+        let fresh_ticket = services
+            .presentation
+            .invoke(
+                "game_audio_play",
+                &[Value::U64(fresh.to_wire()), Value::F32(0f32.to_bits())],
+            )
+            .unwrap();
+        assert_ne!(fresh_ticket, stale_ticket);
+        services.presentation.discard();
     }
 }

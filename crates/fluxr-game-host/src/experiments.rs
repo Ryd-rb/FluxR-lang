@@ -1081,6 +1081,10 @@ impl Manager {
                 "select the interactive world explicitly",
             ));
         }
+        let owned = try_lock(&world.0.owned)?;
+        if !effects.prepare_provider_generation(owned.coordinator.generation())? {
+            return Err(fault("not_ready", "device asset projection pending"));
+        }
         let draws = lock(&world.0.draws)?.clone();
         effects.present_recorded(&draws)?;
         Ok(())
@@ -1089,6 +1093,7 @@ impl Manager {
         &self,
         client: &Client,
         world: &World,
+        expected: &WorldPin,
         effects: &mut Effects,
         width: u32,
         height: u32,
@@ -1103,6 +1108,19 @@ impl Manager {
                 "effect_route",
                 "select the interactive world explicitly",
             ));
+        }
+        // Inspection drops its prior guard before entering here. Recheck the
+        // original full pin while owning this guard, before any projection or
+        // render admission can consume the scene.
+        let owned = try_lock(&world.0.owned)?;
+        if owned.coordinator.game.world.pin() != expected {
+            return Err(fault(
+                "state_conflict",
+                "capture input pin changed before projection",
+            ));
+        }
+        if !effects.prepare_provider_generation(owned.coordinator.generation())? {
+            return Err(fault("not_ready", "device asset projection pending"));
         }
         let draws = lock(&world.0.draws)?.clone();
         effects.render_capture_target(&draws, width, height)
@@ -1263,5 +1281,45 @@ impl Drop for Manager {
                 world.alive.store(false, Ordering::Release);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    #[test]
+    fn capture_rechecks_the_original_full_pin_before_device_admission() {
+        let m = Manager::new(
+            BTreeMap::from([("owner".into(), b"production-owner-key".to_vec())]),
+            Budget::default(),
+        )
+        .unwrap();
+        let a = m.authenticate("owner", b"production-owner-key").unwrap();
+        let w = m
+            .create(
+                &a,
+                Path::new(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/examples/minimal/game.json"
+                )),
+                17,
+            )
+            .unwrap();
+        let old = m.inspect(&a, &w).unwrap().world;
+        m.pause(&a, &w, false).unwrap();
+        m.step(&a, &w, &[Default::default()]).unwrap();
+        m.select_interactive(&a, &w).unwrap();
+        let current = m.inspect(&a, &w).unwrap().world;
+        let mut effects = Effects::headless();
+        // No capture/render/image operation runs: stale admission must precede
+        // the headless renderer's unsupported-device check.
+        assert_eq!(
+            m.capture_target(&a, &w, &old, &mut effects, 1, 1)
+                .err()
+                .unwrap()
+                .code,
+            "state_conflict"
+        );
+        assert_eq!(m.inspect(&a, &w).unwrap().world, current);
     }
 }

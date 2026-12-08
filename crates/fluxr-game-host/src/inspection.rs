@@ -1003,6 +1003,7 @@ impl<'a> Tools<'a> {
                 let target = match self.manager.capture_target(
                     &owner,
                     &world,
+                    &j.expected,
                     effects,
                     request.width,
                     request.height,

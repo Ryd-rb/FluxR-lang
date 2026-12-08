@@ -39,7 +39,10 @@ impl Catalog {
         let mut entries = BTreeMap::new();
         if let Some(bindings) = bindings {
             for (id, handle, pin) in bindings.presentation_bindings() {
-                if entries.len() >= MAX_ASSETS || id == 0 {
+                if entries.len() >= MAX_ASSETS
+                    || id == 0
+                    || (pin.generation().receipt.source.format == Format::Glb && id >= 512)
+                {
                     return Err(fault("game_oversized", "presentation catalog bound"));
                 }
                 entries.insert(
