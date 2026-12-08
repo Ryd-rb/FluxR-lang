@@ -133,18 +133,47 @@ impl Peer {
         Ok(Self { slot, shared, stop })
     }
 
+    #[cfg(test)]
+    pub fn transaction_fixture() -> Self {
+        Self {
+            slot: 0,
+            shared: Arc::new(Mutex::new(Shared {
+                accepting: true,
+                ..Default::default()
+            })),
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn take_order(&self) -> Option<i64> {
+        self.shared.lock().unwrap().order.take()
+    }
+
     pub(super) fn snapshot(&self) -> (Option<(Value, Json)>, Option<String>) {
         let shared = self.shared.lock().expect("peer snapshot");
         (shared.snapshot.clone(), shared.error.clone())
     }
 
-    pub(super) fn submit(&self, order: i64) -> bool {
-        let mut shared = self.shared.lock().expect("peer snapshot");
+    pub(super) fn reserve(&self, order: i64) -> Result<OrderReservation<'_>> {
+        let shared = self.shared.lock().map_err(|_| "peer order slot poisoned")?;
         if !shared.accepting || shared.order.is_some() || shared.error.is_some() {
-            return false;
+            return Err("peer order reservation unavailable".into());
         }
-        shared.order = Some(order);
-        true
+        Ok(OrderReservation { shared, order })
+    }
+}
+
+// A single-slot admission token. Holding the lock pins accepting/error/queue
+// state until publication. Cancellation only drops the guard; no order is sent.
+pub(super) struct OrderReservation<'a> {
+    shared: std::sync::MutexGuard<'a, Shared>,
+    order: i64,
+}
+
+impl OrderReservation<'_> {
+    pub fn publish(mut self) {
+        self.shared.order = Some(self.order);
     }
 }
 
@@ -373,4 +402,34 @@ fn bounded_ms(delay: i64, maximum: u64) -> Result<Duration> {
         return Err("peer delay exceeds host limit".into());
     }
     Ok(Duration::from_millis(delay))
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+
+    #[test]
+    fn reservation_pins_publication_and_cancellation_releases_the_single_slot() {
+        let peer = Peer::transaction_fixture();
+        let token = peer.reserve(7).unwrap();
+        assert!(peer.shared.try_lock().is_err());
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let shared = peer.shared.clone();
+        let publication = thread::spawn(move || {
+            ready.send(()).unwrap();
+            let mut shared = shared.lock().unwrap();
+            shared.accepting = false;
+            shared.error = Some("new peer publication".into());
+            shared.order
+        });
+        waiting.recv().unwrap();
+        token.publish();
+        assert_eq!(publication.join().unwrap(), Some(7));
+        assert!(peer.reserve(8).is_err());
+        let peer = Peer::transaction_fixture();
+        drop(peer.reserve(9).unwrap());
+        assert_eq!(peer.take_order(), None);
+        peer.reserve(10).unwrap().publish();
+        assert_eq!(peer.take_order(), Some(10));
+    }
 }

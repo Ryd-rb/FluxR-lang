@@ -3,7 +3,8 @@ use super::{
     application_error::Context,
     application_peer::{Peer, PeerRequest},
     application_service::Service,
-    canvas,
+    audio, canvas,
+    frame_plan::PreparedFrame,
     geometry::Geometry,
     heightfield::Heightfield,
     inspection, mesh,
@@ -541,6 +542,7 @@ async fn run_frames(
     loop {
         context.borrow_mut().stage("inspection_read");
         context.borrow_mut().tick = None;
+        context.borrow_mut().committed = false;
         let request = inspector.as_ref().and_then(|i| i.requests.try_recv().ok());
         {
             let mut context = context.borrow_mut();
@@ -662,7 +664,11 @@ async fn run_frames(
         } else {
             (None, None)
         };
-        let next = program.invoke_with("app_frame", &[state, input], program.frame_limits)?;
+        // Transaction entry: earlier service/peer updates are independently committed.
+        // Keep the recoverable state while the VM evaluates a candidate.
+        context.borrow_mut().stage("frame_evaluate");
+        let next =
+            program.invoke_with("app_frame", &[state.clone(), input], program.frame_limits)?;
         context.borrow_mut().stage("frame_validation");
         let Record(fields) = next else {
             return Err("expected an application frame".into());
@@ -680,6 +686,7 @@ async fn run_frames(
                 );
             }
         };
+        let mut candidate_geometry = None;
         if let Some(key) = key {
             if key.len() > 16 || !key.iter().all(|value| matches!(value, I64(_))) {
                 return Err("geometry key must contain up to 16 integers".into());
@@ -694,41 +701,67 @@ async fn run_frames(
                     },
                 )?;
                 context.borrow_mut().stage("geometry_prepare");
-                meshes.geometry = Geometry::load(&scene, &meshes.textures)?;
-                geometry_key = Some(key.clone());
+                candidate_geometry = Some(Geometry::load(&scene, &meshes.textures)?);
             }
         }
-        state = next_state.clone();
-        if let Some(peer) = &peer {
-            let result = program.invoke("app_peer_order", &[state])?;
+        let mut candidate_state = next_state.clone();
+        context.borrow_mut().stage("peer_prepare");
+        let peer_order = if peer.is_some() {
+            let result = program.invoke("app_peer_order", &[candidate_state])?;
             let Record(result) = result else {
                 return Err("expected an application peer order".into());
             };
             let [next, Value::List(orders)] = result.as_ref() else {
                 return Err("expected application state and optional peer order".into());
             };
-            state = next.clone();
-            if let [I64(order)] = orders.as_slice() {
-                if !peer.submit(*order) {
-                    state = program.invoke("app_peer_rejected", &[state])?;
-                }
-            } else if !orders.is_empty() {
-                return Err("application queued more than one peer order".into());
+            candidate_state = next.clone();
+            match orders.as_slice() {
+                [] => None,
+                [I64(order)] => Some(*order),
+                _ => return Err("application queued an invalid peer order".into()),
             }
-        }
-        context.borrow_mut().stage("audio_apply");
+        } else {
+            None
+        };
+        context.borrow_mut().stage("audio_prepare");
         let mix = Mix::from_value(audio)?;
         let levels = id.as_ref().map(|_| mix.levels().to_vec());
         let cues = id.as_ref().map(|_| mix.cues().to_vec());
-        if let Some(mixer) = mixer.as_deref_mut() {
-            mixer.apply(mix)?;
-            mixer.advance(dt);
-        }
-        context.borrow_mut().stage("render");
+        let prepared = PreparedFrame::prepare(
+            &context,
+            candidate_state,
+            key.cloned().or_else(|| geometry_key.clone()),
+            || canvas::prepare(draws, labels, font, meshes, candidate_geometry),
+            || audio::prepare(mixer.as_deref_mut(), mix),
+            || {
+                peer_order
+                    .map(|order| peer.as_ref().expect("peer intent").reserve(order))
+                    .transpose()
+            },
+        )?;
         let mut contacts = id.as_ref().map(|_| Vec::new());
-        let (mesh_draws, camera) =
-            canvas::render(draws, labels, font, dpi, meshes, contacts.as_mut())?;
-        index += 1;
+        if let Some(contacts) = &mut contacts {
+            context.borrow_mut().stage("render_prepare");
+            contacts.try_reserve_exact(draws.len())?;
+        }
+        let (mesh_draws, camera) = prepared.commit(
+            &context,
+            &mut state,
+            &mut geometry_key,
+            &mut index,
+            |render| render.publish(),
+            |reservation| {
+                if let Some(reservation) = reservation {
+                    reservation.publish();
+                }
+                Ok(())
+            },
+            |audio| {
+                audio.dispatch(dt);
+                Ok(())
+            },
+            |render| render.dispatch(dpi, contacts.as_mut()),
+        )?;
         if let (Some(inspector), Some(_id)) = (&inspector, id) {
             let path = frame
                 .capture
