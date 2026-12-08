@@ -55,6 +55,7 @@ pub struct Effects {
     rendered: bool,
     audio_enabled: bool,
     camera: Option<bool>,
+    mesh_draws: Option<usize>,
     device: crate::presentation::Device,
     cues: crate::presentation::CueReceipt,
     projection_owner: Option<Arc<crate::publication::Generation>>,
@@ -185,6 +186,7 @@ impl Effects {
             rendered: false,
             audio_enabled: false,
             camera: None,
+            mesh_draws: None,
             device: Default::default(),
             cues: Default::default(),
             projection_owner: None,
@@ -202,6 +204,7 @@ impl Effects {
             rendered: true,
             audio_enabled: true,
             camera: None,
+            mesh_draws: None,
             device: Default::default(),
             cues: Default::default(),
             projection_owner: None,
@@ -220,6 +223,8 @@ pub struct TickReceipt {
     pub draws: Arc<Vec<Value>>,
     pub close: bool,
     pub camera: Option<bool>,
+    /// Actual dispatched mesh calls; unavailable for device-free validation.
+    pub mesh_draws: Option<usize>,
     pub cues: crate::presentation::CueReceipt,
 }
 #[derive(Debug, Serialize)]
@@ -528,6 +533,7 @@ impl<'a> Simulation<'a> {
                     draws: self.last_draws.clone(),
                     close: self.world.closed,
                     camera: effects.camera,
+                    mesh_draws: effects.mesh_draws,
                     cues: effects.cues.clone(),
                 });
             }
@@ -542,6 +548,7 @@ impl<'a> Simulation<'a> {
 
     fn tick(&mut self, input: &InputSnapshot, effects: &mut Effects) -> Result<()> {
         effects.camera = None;
+        effects.mesh_draws = None;
         effects.cues = Default::default();
         if !self.prepare_presentation(effects)? {
             return Err(Fault::new(
@@ -609,6 +616,7 @@ impl<'a> Simulation<'a> {
                 fault
             })?;
             effects.camera = Some(receipt.camera);
+            effects.mesh_draws = Some(receipt.mesh_draws);
             effects.cues = effects
                 .device
                 .dispatch(batch, effects.audio_enabled)

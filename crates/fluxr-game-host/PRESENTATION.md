@@ -66,6 +66,8 @@ preview, abandoned candidate or stale commit emits nothing. Successful commit
 publishes a one-use batch pinned to the exact committed WorldPin. The normal
 simulation consumes that batch after render admission and commit. Receipts
 contain logical asset IDs and gain bits, independent of fresh native handles.
+Rendered tick/frame receipts also report the renderer's actual `mesh_draws`
+count; headless validation reports no device count.
 Device failures after commit are marked committed and never retry the tick.
 
 Headless/experiment stepping consumes batches as `muted_recorded` intents.

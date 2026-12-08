@@ -102,7 +102,7 @@ async fn run_frames(
             emit(
                 "frame_completed",
                 json!({"world_id": tick.world.world_id, "tick": tick.world.tick,
-                    "semantic_hash": tick.semantic_hash, "camera": tick.camera, "draw_intents": tick.draw_intents, "cues": tick.cues}),
+                    "semantic_hash": tick.semantic_hash, "camera": tick.camera, "mesh_draws": tick.mesh_draws, "draw_intents": tick.draw_intents, "cues": tick.cues}),
             );
         }
         if outcome.step.ticks.last().is_some_and(|tick| tick.close) {

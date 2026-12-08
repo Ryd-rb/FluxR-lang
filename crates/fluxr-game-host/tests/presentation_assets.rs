@@ -255,6 +255,7 @@ fn native_checked_game_projects_mesh_and_dispatches_only_new_committed_audio() {
             assert_eq!(result.ticks[0].cues.delivery, "played");
             assert_eq!(result.ticks[0].cues.irreversible_ids.len(), 1);
             assert!(result.ticks[0].camera.unwrap());
+            assert_eq!(result.ticks[0].mesh_draws, Some(1));
             next_frame().await;
             let watermark = simulation.effect_watermark().unwrap();
             for _ in 0..3 {
@@ -325,6 +326,7 @@ fn native_regular_game_json_dispatches_checked_cues_in_the_shipped_entry_path() 
         .collect();
     assert_eq!(frames.len(), 3, "{text}");
     for (n, frame) in frames.iter().enumerate() {
+        assert_eq!(frame["data"]["mesh_draws"], 1);
         assert_eq!(frame["data"]["cues"]["delivery"], "played");
         assert_eq!(frame["data"]["cues"]["intents"][0]["asset_id"], 2);
         assert_eq!(frame["data"]["cues"]["irreversible_ids"][0], (n + 1) as u64);
@@ -392,6 +394,7 @@ fn native_emitted_audio_ids_survive_logical_rollback_without_old_cue_replay() {
                     .unwrap();
                 assert!(result.fault.is_none(), "{:?}", result.fault);
                 assert_eq!(result.ticks[0].cues.delivery, "played");
+                assert_eq!(result.ticks[0].mesh_draws, Some(1));
                 assert_eq!(result.ticks[0].cues.irreversible_ids, vec![expected]);
                 assert_eq!(result.ticks[0].world.tick, "1");
                 next_frame().await;
