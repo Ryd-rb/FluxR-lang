@@ -54,7 +54,7 @@ The direct native invocation is also usable without Python:
 C:/frozen/fluxr-game-host.exe --authoring C:/external/author-session/config.json
 ```
 
-Config has `authors` (name to 16–256 byte secret encoded as hex), `projects`
+Config has `authors` (name to 16â€“256 byte secret encoded as hex), `projects`
 (allowlisted project name to manifest, optional embedded checkpoint Schema,
 `conformance_checkpoints`), and optional `capture_root`. Relative paths are
 relative to the config. Production games must use their qualified production
@@ -98,7 +98,7 @@ Use `{"kind":"author","operation":{...}}` for the following operations:
 | `op` | Fields and result |
 | --- | --- |
 | `capabilities` | Bounds and actual composed provider/capture availability |
-| `source` | `expected`, UTF-8 byte `offset`, `limit` 1–32768; bounded current checked source page |
+| `source` | `expected`, UTF-8 byte `offset`, `limit` 1â€“32768; bounded current checked source page |
 | `fork` | `expected`; owner or mutation grantee gets a new independently owned private world through Manager admission and the existing checkpoint fork |
 | `prepare_patch` | `expected`, `edits` of receiver/name/tail, optional `state_revision`; returns retained artifact and original base |
 | `prepare_migration` | `expected`, complete replacement `source`, `game` MigrationSpec, `tasks` map, `exact_state`; returns retained StateProposal artifact |
@@ -167,16 +167,29 @@ through a grant to another world. CPU readiness is not GPU/device qualification.
 Normal playable `GAME.json` mode uses these live controls: axis 0 is D minus A,
 axis 1 is W minus S, axis 2 is right-arrow minus left-arrow, and axis 3 is Space
 minus R. Each axis is -1, 0 or +1; holding both keys cancels that axis. Held bits
-0–7 are D, A, W, S, Right, Left, Space, R. Pressed/released bits refer to the last
+0â€“7 are D, A, W, S, Right, Left, Space, R. Pressed/released bits refer to the last
 committed held snapshot, and catch-up delivers edges only on its first tick.
 The pure `live_input::snapshot` helper supplies the exact mapping to the native
 collector and snapshot tests without OS key injection. Tools worlds stay
 recorded-only even with `--render`; neither display mode nor capture polls live
 gameplay keys. Normal gameplay and deterministic Tools input remain separate.
 
+The `trusted-local-authors-v1` host profile reserves 4 MiB of retained CPU
+assets per world separately from 80 MiB of private import workspace for its one
+native import job. Committed roots also obey provider state-retention limits.
+Device projection uses the presentation sink's independent budget; the Manager
+profile itself grants zero GPU bytes. Capabilities report these distinct bounds
+and each world's conservative reservation. Four separately authenticated worlds
+fit under the existing global reservation; no allocator/RSS guarantee is implied.
+
 Headless mode reports capture unavailable. `--render` creates one real native
 window and uses the existing capture implementation after actual presentation
-boundaries. Configure a dedicated existing capture directory. A normal FLX-024
+boundaries. Device projection may remain pending across owner quanta: poll
+reports `awaiting_asset_projection` until admission, with the existing eight-job
+bound, fair rotation and 60-second ticket deadline. Cancellation/disconnect keep
+working while projection waits. The capture submission marker is set only after
+a target exists. Capture and saved scene presentation never replay audio cues.
+Configure a dedicated existing capture directory. A normal FLX-024
 capture request intentionally selects and renders the committed world, retaining
 the artifact for manual inspection. This is a product operation; no automated
 image, pixel, metadata, encoding or visual regression tests are introduced.

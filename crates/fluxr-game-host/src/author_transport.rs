@@ -17,10 +17,26 @@ use std::{
 };
 
 pub const PROTOCOL: &str = "fluxr-game-authoring-v1";
+pub const LOCAL_PROFILE: &str = "trusted-local-authors-v1";
+/// Frozen host profile: private decoding workspace is independently reserved
+/// from retained semantic CPU roots. Device projection has its own sink budget.
+pub fn local_budget() -> Budget {
+    Budget {
+        asset_bytes: 4 * 1024 * 1024,
+        asset_import_bytes: 80 * 1024 * 1024,
+        ..Budget::default()
+    }
+}
 pub fn capabilities() -> Json {
+    let budget = local_budget();
     json!({"protocol":PROTOCOL,"schema":serde_json::from_str::<Json>(include_str!("../../../schemas/game-authoring-v1.json")).expect("authoring schema"),
         "authentication":"trusted local named authors; credential required on every envelope","request_bytes":inspection::MAX_BYTES,
-        "stdio_queue":4,"rust_compilation_during_edits":false,"native_fault_sandbox":false})
+        "stdio_queue":4,"rust_compilation_during_edits":false,"native_fault_sandbox":false,
+        "profile":{"name":LOCAL_PROFILE,"worlds":budget.worlds,"worlds_per_author":budget.worlds_per_agent,
+            "sessions":budget.sessions,"retained_asset_bytes_per_world":budget.asset_bytes,
+            "asset_import_bytes_per_job":budget.asset_import_bytes,"native_jobs_per_world":budget.native_jobs,
+            "world_reservation_bytes":budget.world_reservation(),"global_reserved_bytes":budget.global_reserved_bytes,
+            "bytes_per_author":budget.bytes_per_agent,"manager_gpu_bytes":budget.gpu_bytes}})
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -281,7 +297,7 @@ fn load(
         .capture_root
         .map(|p| CaptureStore::open(&if p.is_absolute() { p } else { base.join(p) }))
         .transpose()?;
-    let manager = Manager::new(credentials.clone(), Budget::default())?;
+    let manager = Manager::new(credentials.clone(), local_budget())?;
     Ok((manager, credentials, projects, captures))
 }
 struct Intake {

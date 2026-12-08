@@ -515,3 +515,22 @@ fn asset_cancel_and_disconnect_remain_available_after_ordinary_output_exhaustion
     call(&mut s, 0, json!({"kind":"disconnect"}));
     assert_eq!(m.pressure().unwrap().worlds, 0);
 }
+
+#[test]
+fn frozen_local_profile_reserves_four_independent_import_workspaces() {
+    let budget = author_transport::local_budget();
+    assert_eq!(budget.asset_bytes, 4 * 1024 * 1024);
+    assert_eq!(budget.asset_import_bytes, 80 * 1024 * 1024);
+    assert_eq!(budget.native_jobs, 1);
+    assert_eq!(budget.gpu_bytes, 0);
+    assert!(4 * budget.world_reservation() <= budget.global_reserved_bytes);
+    assert!(budget.world_reservation() <= budget.bytes_per_agent);
+    assert!(budget.worlds >= 4);
+    assert!(budget.sessions >= 4);
+    let caps = author_transport::capabilities();
+    assert_eq!(caps["profile"]["name"], author_transport::LOCAL_PROFILE);
+    assert_eq!(
+        caps["profile"]["asset_import_bytes_per_job"],
+        budget.asset_import_bytes
+    );
+}
