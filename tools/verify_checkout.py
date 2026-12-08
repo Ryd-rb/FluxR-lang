@@ -27,7 +27,9 @@ import tempfile
 import threading
 import time
 
-PROFILES = ("debug", "release", "all-features", "python", "full")
+PROFILES = ("debug", "release", "all-features", "native-runtime", "native-runtime-render", "python", "full")
+SMOKE_TEST = "native_runtime::render_smoke::renders_bounded_scene"
+SMOKE_MARKER = "FLUXR_NATIVE_RENDER_COMPLETE frames=3"
 MAX_LOG_BYTES = 16 * 1024 * 1024
 
 
@@ -128,6 +130,9 @@ class Check:
     argv: tuple[str, ...]
     scope: str
     resources: tuple[str, ...] = ()
+    inventory_prefix: str | None = None
+    executed_prefix: str | None = None
+    required_marker: str | None = None
 
 
 def profile_checks(repository, profile):
@@ -141,9 +146,23 @@ def profile_checks(repository, profile):
                                                "--features", "typed-jit,host-transport"), "runtime_tests", ("cargo-target",)))
     if profile in ("all-features", "full"):
         checks.append(Check("cargo-all-features", ("cargo", "check", "--locked", "--all-targets", "--all-features"), "compile_check_only", ("cargo-target",)))
+    if profile in ("native-runtime", "native-runtime-render", "full"):
+        native = ("cargo", "test", "--locked", "--features", "native-runtime", "--lib", "--tests")
+        checks.append(Check("native-runtime-inventory", (*native, "--", "--list"),
+                            "test_inventory_only", ("cargo-target",), inventory_prefix="native_runtime::"))
+        checks.append(Check("native-runtime-tests", native, "display_free_runtime_tests",
+                            ("cargo-target",), executed_prefix="native_runtime::"))
+    if profile == "native-runtime-render":
+        smoke = ("cargo", "test", "--locked", "--features", "native-runtime", "--lib", SMOKE_TEST,
+                 "--", "--ignored", "--exact", "--test-threads=1")
+        checks.append(Check("native-render-inventory", (*smoke, "--list"), "test_inventory_only",
+                            ("cargo-target",), inventory_prefix=SMOKE_TEST))
+        checks.append(Check("native-render-smoke", (*smoke, "--nocapture"), "window_render_execution",
+                            ("cargo-target",), required_marker=SMOKE_MARKER))
     if profile in ("debug", "python", "full"):
         suites = [
             ("verification-driver", "tests", "test_verify_checkout.py", False),
+            ("ci-coverage", "tests", "test_ci_coverage.py", False),
             ("release-pack", "tests", "test_release_pack.py", False),
             ("resource-guard", "tests", "test_resource_guard.py", True),
             ("context-token-accounting", "tools", "test_context_token_accounting.py", False),
@@ -328,6 +347,29 @@ def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cance
                 log.flush()
     if terminal == "passed" and (not done.is_set() or not cleanup_complete):
         terminal = "failed"
+    # A successful launcher is insufficient: retain inventories and require
+    # actual selected native tests / a post-render completion marker.
+    contract_errors = []
+    selected_tests = []
+    if check.inventory_prefix or check.executed_prefix or check.required_marker:
+        output_text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+        if check.inventory_prefix:
+            selected_tests = [line[:-6] for line in output_text.splitlines()
+                              if line.startswith(check.inventory_prefix) and line.endswith(": test")]
+            if not selected_tests:
+                contract_errors.append("no required tests in inventory")
+        if check.executed_prefix:
+            selected_tests = re.findall(r"^test (" + re.escape(check.executed_prefix) + r"\S+) \.\.\. ok$",
+                                        output_text, re.MULTILINE)
+            if not selected_tests:
+                contract_errors.append("no required native tests completed successfully")
+        if check.required_marker:
+            if check.required_marker not in output_text.splitlines():
+                contract_errors.append("required render completion marker absent")
+            if not re.search(r"test result: ok\. [1-9][0-9]* passed;", output_text):
+                contract_errors.append("no smoke test completed successfully")
+        if contract_errors and terminal == "passed":
+            terminal = "failed"
     return {
         "name": check.name, "argv": list(check.argv), "cwd": str(repository), "scope": check.scope,
         "temporary_directory": temporary, "temporary_directory_removed": not Path(temporary).exists(),
@@ -335,6 +377,7 @@ def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cance
         "duration_seconds": (time.monotonic_ns() - started_ns) / 1_000_000_000,
         "terminal": terminal, "exit_code": None if process is None else process.returncode,
         "launch_error": launch_error, "timeout_seconds": timeout_seconds, "max_log_bytes": max_log_bytes,
+        "contract_errors": contract_errors, "selected_tests": selected_tests,
         "output_truncated": overflow.is_set(), "output_observed_bytes": state["observed_bytes"],
         "output_drain_complete": done.is_set(), "output_read_error": state["read_error"],
         "termination_observed_complete": cleanup_complete,
@@ -354,7 +397,8 @@ def collect_toolchain(repository, output):
         "temporary_directory_policy": "private-per-command-directory-beside-evidence-log",
         "selected_environment": {key: os.environ[key] for key in
                                  ("RUSTUP_TOOLCHAIN", "CARGO_HOME", "TMPDIR", "CARGO_BUILD_TARGET", "CARGO_TARGET_DIR", "RUSTFLAGS",
-                                  "CARGO_ENCODED_RUSTFLAGS", "CARGO_TERM_COLOR") if key in os.environ},
+                                  "CARGO_ENCODED_RUSTFLAGS", "CARGO_TERM_COLOR", "CARGO_BUILD_JOBS",
+                                  "DISPLAY", "LIBGL_ALWAYS_SOFTWARE", "GITHUB_RUN_ID", "RUNNER_OS", "RUNNER_ARCH") if key in os.environ},
         "probes": [run_check(check, repository, output / f"{check.name}.log", 30, 65536) for check in probes],
     }
 
@@ -438,6 +482,11 @@ def verify(repository, output, profile="debug", timeout_seconds=1800, max_log_by
         elif any(item.get("required") for item in skipped):
             report["status"] = "incomplete_profile"
             report["errors"].append("required verification suites are missing; refusing a partial success")
+        elif any(check.name == "native-runtime-tests" for check in checks) and (
+                not os.environ.get("CARGO_TARGET_DIR") or
+                (repository / os.environ["CARGO_TARGET_DIR"]).resolve().is_relative_to(repository)):
+            report["status"] = "incomplete_configuration"
+            report["errors"].append("native-runtime profiles require CARGO_TARGET_DIR outside the checkout")
         else:
             report["toolchain"] = collect_toolchain(repository, output)
             execute_checks(checks, repository, output, before, report, jobs, timeout_seconds, max_log_bytes)

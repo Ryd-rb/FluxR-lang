@@ -20,6 +20,11 @@ pub use application_service::serve as application_service;
 pub use audio::{Mix, Mixer};
 pub use swarm::{Swarm, SwarmSample, Workpiece};
 
+// Test-only access to the current renderer; no production API or image capture.
+#[cfg(test)]
+#[path = "../../tests/native_runtime_smoke/fixture.rs"]
+mod render_smoke;
+
 fn request(module: &Module, export: &str, arguments: &[Value]) -> Result<Value, crate::Error> {
     module.run(Invocation {
         export,

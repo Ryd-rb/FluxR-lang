@@ -4,11 +4,21 @@ on:
     tags: ['app-host-v*']
   pull_request:
     paths:
+      # app-host -> fluxr -> fluxr-entry; win32 is a separate lockfile graph.
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'crates/fluxr-entry/**'
       - 'crates/fluxr-app-host/**'
       - 'crates/fluxr-win32/**'
       - '.github/workflows/application-host.yml'
 permissions:
   contents: read
+env:
+  CARGO_BUILD_JOBS: '2'
+  RUSTUP_TOOLCHAIN: '1.99.1'
 jobs:
   qualify:
     runs-on: windows-latest
@@ -22,6 +32,8 @@ jobs:
       - run: cargo clippy --locked --manifest-path crates/fluxr-app-host/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path crates/fluxr-app-host/Cargo.toml
       - run: cargo test --locked --manifest-path crates/fluxr-win32/Cargo.toml
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fluxr-win32
       - run: cargo build --locked --release --manifest-path crates/fluxr-app-host/Cargo.toml
       - name: Run checked standard-library tests
         shell: pwsh
