@@ -238,6 +238,7 @@ impl telemetry::Clock for OwnerClock {
 struct Tick {
     world: WorldPin,
     semantic_hash: String,
+    cues: crate::presentation::CueReceipt,
 }
 struct Job {
     client: Client,
@@ -1055,6 +1056,7 @@ impl<'a> Tools<'a> {
             j.ticks.push(Tick {
                 world: tick.world.clone(),
                 semantic_hash: tick.semantic_hash.clone(),
+                cues: tick.cues.clone(),
             });
         }
         let result = bounded_json(&receipt, JOB_BYTES);

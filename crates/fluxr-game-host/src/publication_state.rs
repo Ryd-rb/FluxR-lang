@@ -22,7 +22,7 @@ pub(super) struct Control {
     task_shapes: BTreeMap<String, Schema>,
     provider: Option<MemoryService>,
     conformance_muted: bool,
-    asset_provider: Option<crate::assets::Assets>,
+    pub(super) asset_provider: Option<crate::assets::Assets>,
     pending_assets: Option<PendingAssets>,
     asset_serial: u64,
     asset_receipts: VecDeque<(String, crate::assets::Receipt)>,

@@ -187,6 +187,43 @@ fn manifest_requires_catalog_capability_and_preserves_checked_failure() {
 }
 
 #[test]
+fn manifest_rejects_unqualified_catalog_entries_and_duplicate_ids() {
+    for (imports, expected) in [
+        (
+            r#""0":{"path":"mesh.glb","format":"Glb","semantic":true}"#,
+            "capability",
+        ),
+        (
+            r#""512":{"path":"mesh.glb","format":"Glb","semantic":true}"#,
+            "capability",
+        ),
+        (
+            r#""1":{"path":"mesh.glb","format":"Glb","semantic":false}"#,
+            "capability",
+        ),
+        (
+            r#""1":{"path":"mesh.glb","format":"Texture","semantic":true}"#,
+            "capability",
+        ),
+        (
+            r#""1":{"path":"mesh.glb","format":"Glb","semantic":true},"1":{"path":"mesh.glb","format":"Glb","semantic":true}"#,
+            "assets",
+        ),
+    ] {
+        let root = fixture(&checked_source());
+        fs::write(root.join("assets/catalog.json"), format!(r#"{{"schema":"fluxr-game-assets-v1","resources":["unit-box"],"imports":{{{imports}}}}}"#)).unwrap();
+        assert_eq!(
+            Host::new()
+                .load(&root.join("game.json"))
+                .err()
+                .unwrap()
+                .code,
+            expected
+        );
+    }
+}
+
+#[test]
 #[ignore = "real native renderer/audio; run on an owned private never-switched desktop"]
 fn native_checked_game_projects_mesh_and_dispatches_only_new_committed_audio() {
     use macroquad::prelude::*;
@@ -299,4 +336,92 @@ fn native_regular_game_json_dispatches_checked_cues_in_the_shipped_entry_path() 
         env!("CARGO_BIN_EXE_fluxr-game-host"),
         root.display()
     );
+}
+
+#[test]
+#[ignore = "real audio and rollback on a private never-switched desktop"]
+fn native_emitted_audio_ids_survive_logical_rollback_without_old_cue_replay() {
+    use fluxr_game_host::{
+        checkpoint::{Data, RollbackMode},
+        publication::{Bounds, Coordinator},
+        state_schema::{Schema, Shape},
+    };
+    use macroquad::prelude::*;
+    let root = fixture(&checked_source());
+    let (_host, game) = load(&root);
+    let mut owner = Coordinator::new(game, Bounds::default()).unwrap();
+    owner
+        .configure_checkpoints(
+            Schema {
+                id: "minimal-counter@v1".into(),
+                shape: Shape::I64,
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let saved = owner.checkpoint().unwrap();
+    let complete = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = complete.clone();
+    macroquad::Window::from_config(
+        Conf {
+            window_title: "FluxR audio rollback contract".into(),
+            window_width: 256,
+            window_height: 256,
+            sample_count: 1,
+            ..Default::default()
+        },
+        async move {
+            let mut effects = Effects::rendered();
+            for expected in [1u64, 2] {
+                let mut attempts = 0;
+                while !owner
+                    .simulate(Default::default(), |sim| {
+                        sim.prepare_presentation(&mut effects)
+                    })
+                    .unwrap()
+                    .unwrap()
+                {
+                    attempts += 1;
+                    assert!(attempts < 64);
+                    next_frame().await;
+                }
+                let result = owner
+                    .simulate(Default::default(), |sim| {
+                        sim.step(&[Default::default()], &mut effects)
+                    })
+                    .unwrap();
+                assert!(result.fault.is_none(), "{:?}", result.fault);
+                assert_eq!(result.ticks[0].cues.delivery, "played");
+                assert_eq!(result.ticks[0].cues.irreversible_ids, vec![expected]);
+                assert_eq!(result.ticks[0].world.tick, "1");
+                next_frame().await;
+                let before = owner.generation().world.pin().clone();
+                assert_eq!(
+                    owner
+                        .rollback(&saved, RollbackMode::RequireReversible)
+                        .err()
+                        .unwrap()
+                        .code,
+                    "irreversible_effects"
+                );
+                assert_eq!(owner.generation().world.pin(), &before);
+                let receipt = owner.rollback(&saved, RollbackMode::LogicalState).unwrap();
+                assert_eq!(
+                    receipt.irreversible_effects_since_checkpoint,
+                    (1..=expected).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    Data::decode(owner.checkpoint().unwrap().value.bytes())
+                        .unwrap()
+                        .effect_watermark,
+                    expected
+                );
+            }
+            println!(
+                "FLUXR_AUDIO_ROLLBACK_COMPLETE played_ids=1,2 strict_rollback=rejected logical_rollback=accepted old_cues=replay_impossible ledger=nonrewindable"
+            );
+            observed.set(true);
+        },
+    );
+    assert!(complete.get());
 }

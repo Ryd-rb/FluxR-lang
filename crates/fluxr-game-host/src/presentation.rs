@@ -216,14 +216,6 @@ impl Transaction {
         }
         Ok(batch)
     }
-    pub fn mute_committed(&mut self, stamp: &WorldPin) -> Result<CueReceipt> {
-        let batch = self.take(stamp)?;
-        Ok(CueReceipt {
-            intents: batch.cues,
-            delivery: "muted_recorded",
-            irreversible_ids: vec![],
-        })
-    }
     pub fn invoke(
         &mut self,
         name: &str,

@@ -69,6 +69,8 @@ contain logical asset IDs and gain bits, independent of fresh native handles.
 Device failures after commit are marked committed and never retry the tick.
 
 Headless/experiment stepping consumes batches as `muted_recorded` intents.
+Authenticated tool tick summaries retain the same bounded cue receipts, so
+clients can inspect logical cue IDs without requesting external playback.
 `Effects::rendered_muted` and explicit replay remain muted. Re-presenting saved
 draws, selecting an experiment later and capture are draw-only operations;
 none can turn an old receipt into audio output. A preview never publishes a
@@ -103,6 +105,8 @@ The coordinator shares the presentation EffectLedger with its existing
 irreversible-effect watermark. Admission checks bounded ledger capacity before
 commit; dispatch reserves IDs before the first audio operation. This ledger is
 not serialized or rewound on rollback. Fresh fork worlds get fresh ledgers.
+Each world's ledger retains at most 1,024 effect IDs. Capacity refusal happens
+before the next interactive tick commits; prior effects remain recorded.
 Already emitted effects remain excluded from logical rollback, and reversible
 rollback requests must reject when the shared ledger requires it. Do not relax
 checkpoint capability exclusions until the composed quiescent CPU-provider and
@@ -116,6 +120,10 @@ Its opt-in native tests use the actual renderer/audio path and the regular
 host executable with a GAME.json argument. Run native windows only on a private,
 never-switched desktop. Assertions are bounded state, resource and render
 contracts; there are no image, pixel, encoding or visual-fixture tests.
+The composed cue/provider fixture also authenticates transport requests, projects
+both committed generations around a live mesh replacement, renders actual
+offscreen targets, and cancels before readback. A separate native audio fixture
+checks strict rollback rejection and monotonic emitted IDs after logical rollback.
 
 Qualification commands and outcomes belong in the task's retained evidence.
 This document describes the interface; it does not claim unexecuted tests,

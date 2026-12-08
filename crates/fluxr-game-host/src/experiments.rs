@@ -529,12 +529,22 @@ impl Manager {
             let mut host = Host::new();
             // Validate the same manifest/source read before its initializer;
             // never precheck a file then reread it under a different allowance.
-            let game = host.load_seeded_bounded(
-                manifest,
-                seed,
-                self.budget.checked_quantum,
-                self.budget.asset_bytes,
-            )?;
+            let game = if self.budget.native_jobs == 0 {
+                host.load_seeded_bounded(
+                    manifest,
+                    seed,
+                    self.budget.checked_quantum,
+                    self.budget.asset_bytes,
+                )?
+            } else {
+                host.load_seeded_with_asset_workspace(
+                    manifest,
+                    seed,
+                    self.budget.checked_quantum,
+                    self.budget.asset_bytes,
+                    self.budget.asset_import_bytes,
+                )?
+            };
             Ok((
                 host,
                 Coordinator::new(game, self.budget.coordinator.clone())?,
@@ -1289,22 +1299,36 @@ mod projection_tests {
     use super::*;
     #[test]
     fn capture_rechecks_the_original_full_pin_before_device_admission() {
+        // The standalone example requests more cells than this experiment
+        // profile. Retain an external fixture with the admitted cell limit.
+        let root = std::path::PathBuf::from(std::env::var_os("FLUXR_GAME_TEST_ROOT").unwrap())
+            .join(format!("capture-pin-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(
+            root.join("game.fluxr"),
+            include_bytes!("../examples/minimal/game.fluxr"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("assets/catalog.json"),
+            include_bytes!("../examples/minimal/assets/catalog.json"),
+        )
+        .unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../examples/minimal/game.json")).unwrap();
+        manifest["frame_cells"] = 8192.into();
+        std::fs::write(
+            root.join("game.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
         let m = Manager::new(
             BTreeMap::from([("owner".into(), b"production-owner-key".to_vec())]),
             Budget::default(),
         )
         .unwrap();
         let a = m.authenticate("owner", b"production-owner-key").unwrap();
-        let w = m
-            .create(
-                &a,
-                Path::new(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/examples/minimal/game.json"
-                )),
-                17,
-            )
-            .unwrap();
+        let w = m.create(&a, &root.join("game.json"), 17).unwrap();
         let old = m.inspect(&a, &w).unwrap().world;
         m.pause(&a, &w, false).unwrap();
         m.step(&a, &w, &[Default::default()]).unwrap();
