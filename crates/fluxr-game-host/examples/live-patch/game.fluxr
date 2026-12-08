@@ -1,0 +1,6 @@
+fluxr 1
+enum Draw 8 Clear int R1 none R2 none R3 none Camera none Box none R6 none Overlay none
+rec Frame 3 state int draws list enum Draw close bool
+pub game_init 0 int ret 0
+pub gain 0 int ret 3
+pub game_frame 1 state int record Frame ret new Frame 3 add state call gain 0 list enum Draw 0 false

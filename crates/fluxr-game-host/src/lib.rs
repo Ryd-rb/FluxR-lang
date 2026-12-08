@@ -1,15 +1,16 @@
 //! One process, one native window, consecutive checked-source sessions.
-//! No compiler subprocesses, generated projects or live code replacement.
+//! No compiler subprocesses or generated projects. Explicit live publication
+//! uses the same generation boundary through the publication coordinator.
 mod asset_workers;
 pub mod assets;
 pub mod input;
 pub mod manifest;
+pub mod publication;
 pub mod replay;
 mod services;
 pub mod simulation;
 
 use fluxr::{
-    collaboration::Snapshot,
     game_api::{ABI_VERSION, ApiError, Handle, Kind, Owner},
     runtime::{ModuleInfo, ModuleSnapshot, PreparedExport, Runtime, RuntimeError},
     structured::{Limits, SourceDocument, Type, Value, Workspace},
@@ -50,6 +51,7 @@ pub fn native_identity() -> String {
         include_bytes!("assets.rs").as_slice(),
         include_bytes!("asset_workers.rs").as_slice(),
         include_bytes!("simulation.rs").as_slice(),
+        include_bytes!("publication.rs").as_slice(),
         include_bytes!("replay.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/game_renderer.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/asset_data.rs").as_slice(),
@@ -134,14 +136,16 @@ pub struct WorldPin {
 /// borrows this generation, never a later lookup by module name.
 pub struct CodeGeneration {
     snapshot: ModuleSnapshot,
+    pinned: fluxr::runtime::PinnedSnapshot,
+    pub revision: CodeRevision,
     owner: Owner,
     pub source: String,
     pub state_descriptor: Vec<u8>,
     services: Arc<Mutex<services::Services>>,
 }
 
-/// Single-owner root; there is no concurrent publication interface in v1.
-/// FLX-014/018 extend this boundary rather than creating another state registry.
+/// Single-owner semantic root shared by fixed steps and safe-point publication.
+#[derive(Clone)]
 pub struct WorldGeneration {
     pin: WorldPin,
     state: Value,
@@ -156,10 +160,11 @@ pub struct WorldGeneration {
 }
 
 pub struct Game {
-    pub code: CodeGeneration,
+    pub code: Arc<CodeGeneration>,
     pub world: WorldGeneration,
     pub assets: manifest::Assets,
-    semantic_assets: Option<assets::RetainedBindings>,
+    semantic_assets: Option<Arc<assets::RetainedBindings>>,
+    staging: Arc<Mutex<Runtime>>,
     services: Arc<Mutex<services::Services>>,
     limits: Limits,
     stopped: bool,
@@ -286,6 +291,9 @@ impl Host {
             ));
         }
         let snapshot = runtime.snapshot("game").map_err(Fault::runtime)?;
+        let pinned = runtime
+            .capture_pinned(&snapshot.pin())
+            .map_err(|e| Fault::runtime(e.error))?;
         let limits = Limits {
             instructions: manifest.frame_instructions,
             cells: manifest.frame_cells,
@@ -296,7 +304,7 @@ impl Host {
         snapshot
             .prepare_export("game_frame")
             .map_err(Fault::runtime)?;
-        let program_snapshot = Snapshot::new(doc.source.clone(), vec![])
+        let program_snapshot = publication::authoring_snapshot(&doc)
             .map_err(Fault::checked)?
             .id()
             .to_string();
@@ -338,7 +346,7 @@ impl Host {
                     native_digest: info.native_digest,
                 }],
             },
-            publication_epoch: "1".into(),
+            publication_epoch: "0".into(),
             state_revision: "0".into(),
             tick: "0".into(),
             state_schema_id: manifest.state_schema_id,
@@ -352,13 +360,15 @@ impl Host {
             .insert(pin.state_schema_id.clone(), descriptor_digest);
         let rng = services.lock().expect("host-owned services").rng;
         Ok(Game {
-            code: CodeGeneration {
+            code: Arc::new(CodeGeneration {
                 snapshot,
+                pinned,
+                revision: pin.code_revision.clone(),
                 owner,
                 source,
                 state_descriptor,
                 services: services.clone(),
-            },
+            }),
             world: WorldGeneration {
                 pin,
                 state,
@@ -373,6 +383,7 @@ impl Host {
             },
             assets,
             semantic_assets: None,
+            staging: Arc::new(Mutex::new(runtime)),
             services,
             limits,
             stopped: false,
@@ -465,7 +476,7 @@ pub struct PreparedGame<'a> {
     init: PreparedExport<'a>,
     limits: Limits,
     workspace: Workspace,
-    source_sha256: String,
+    code_pin: ModulePin,
     owner: Owner,
     services: Arc<Mutex<services::Services>>,
 }
@@ -491,7 +502,15 @@ impl CodeGeneration {
                 .map_err(Fault::runtime)?,
             limits,
             workspace: Workspace::default(),
-            source_sha256: self.snapshot.info().map_err(Fault::runtime)?.source_sha256,
+            code_pin: {
+                let pin = self.snapshot.pin();
+                ModulePin {
+                    name: pin.name,
+                    revision: pin.revision.to_string(),
+                    source_sha256: pin.source_sha256,
+                    native_digest: pin.native_digest,
+                }
+            },
             owner: self.owner.clone(),
             services: self.services.clone(),
         })
@@ -502,7 +521,7 @@ impl PreparedGame<'_> {
         if !world.alive.load(Ordering::Acquire) {
             return Err(Fault::new("stopped", "vm", "session has stopped"));
         }
-        if world.pin.code_revision.modules[0].source_sha256 != self.source_sha256
+        if world.pin.code_revision.modules.as_slice() != std::slice::from_ref(&self.code_pin)
             || world.pin.session_id != self.owner.session_id
             || world.pin.world_id != self.owner.world_id
         {
@@ -635,7 +654,7 @@ impl Game {
         let revision = digest(
             &serde_json::to_vec(&(digest(&self.assets.catalog), imported_revision)).unwrap(),
         );
-        self.semantic_assets = Some(retained);
+        self.semantic_assets = Some(Arc::new(retained));
         self.world.pin.asset_revision = revision;
         self.world.pin.state_revision = state_revision.to_string();
         self.world.pin.resource_generation = resource_generation.to_string();

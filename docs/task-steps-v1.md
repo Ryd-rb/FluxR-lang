@@ -15,8 +15,10 @@ FLX-015 `PinnedSnapshot`, exact export and a conservatively code-bound interface
 SHA-256 of the canonical module plus codec/schema descriptor (including complete
 record/enum layouts; it changes on body edits too). The export executes against that retained Module,
 using a locally borrowed prepared call; registry replacement and subsequent
-native AOT bindings cannot redirect it. Checked host requirements and authored
-native digests are rejected at admission. Effects must be **returned intents**;
+native AOT bindings cannot redirect it. Checked host requirements in the task's
+complete reachable export closure and authored native digests are rejected at
+admission. Unrelated gameplay exports may use owner-lane host services (FLX-018).
+Effects must be **returned intents**;
 arbitrary registered callbacks cannot join this transaction.
 
 The fixture's declarations show the exact shapes (field order is significant):
