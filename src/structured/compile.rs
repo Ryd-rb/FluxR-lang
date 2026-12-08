@@ -1,5 +1,9 @@
+use super::diagnostics::{
+    DiagnosticCode, NodeKey, OperationSource, SourceLocation, SourceMap, expr_key, stmt_key,
+};
 use super::*;
 use crate::rules::Binary as RuleBinary;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 const MAX_DECLARATIONS: usize = 512;
@@ -93,6 +97,8 @@ impl From<Op> for Instruction {
 
 #[derive(Debug)]
 pub(crate) struct Code {
+    pub(super) name: String,
+    pub(super) source_ops: Vec<Option<OperationSource>>,
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
     pub(super) slots: usize,
@@ -138,6 +144,23 @@ pub(super) fn encode_source(source: &Source) -> Result<Vec<u8>, Error> {
     FsmSource::serialize(source, &mut serde_json::Serializer::new(&mut bytes))
         .map_err(|e| error(e.to_string()))?;
     Ok(bytes.0)
+}
+
+pub(super) fn source_fingerprint(source: &Source) -> [u8; 32] {
+    struct Hasher(Sha256);
+    impl std::io::Write for Hasher {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut hash = Hasher(Sha256::new());
+    FsmSource::serialize(source, &mut serde_json::Serializer::new(&mut hash))
+        .expect("hash writer cannot fail");
+    hash.0.finalize().into()
 }
 
 // Reject overflow before extending the canonical output buffer. Admitted
@@ -207,25 +230,34 @@ impl Module {
     }
 
     pub(crate) fn compile_borrowed(source: &Source) -> Result<Self, Error> {
-        Self::compile_source(source, false, false)
+        Self::compile_source(source, false, false, None)
     }
 
     /// A unified document may contain only native items. Its checked module is
     /// then empty, with no synthetic or hidden exports.
     pub(crate) fn compile_unified(source: &Source) -> Result<Self, Error> {
-        Self::compile_source(source, false, true)
+        Self::compile_unified_mapped(source, None)
+    }
+
+    pub(crate) fn compile_unified_mapped(
+        source: &Source,
+        map: Option<&SourceMap>,
+    ) -> Result<Self, Error> {
+        Self::compile_source(source, false, true, map)
+            .map_err(|e| e.annotate(DiagnosticCode::Check, None))
     }
 
     /// Only the opaque checked rule projection can hold this module. Its
     /// compiler input permits rule-only operations and has no released encoding.
     pub(crate) fn compile_rule_projection(source: &Source) -> Result<Self, Error> {
-        Self::compile_source(source, true, false)
+        Self::compile_source(source, true, false, None)
     }
 
     fn compile_source(
         source: &Source,
         rule_projection: bool,
         allow_empty: bool,
+        source_map: Option<&SourceMap>,
     ) -> Result<Self, Error> {
         if !(1..=VERSION).contains(&source.version) {
             return Err(error(format!(
@@ -233,14 +265,32 @@ impl Module {
                 source.version
             )));
         }
-        let mut env = Environment::with_empty(source, allow_empty)?;
+        let mut env = Environment::with_empty_mapped(
+            source,
+            allow_empty,
+            source_map.filter(|map| map.matches(source)),
+        )?;
         env.rule_projection = rule_projection;
         let mut code = Vec::with_capacity(source.functions.len());
         let mut exports = BTreeMap::new();
         let mut signatures = BTreeMap::new();
+        let locations = Arc::new(
+            source_map
+                .map(|map| map.locations(source))
+                .unwrap_or_default(),
+        );
         let mut operations = 0;
         for (index, function) in source.functions.iter().enumerate() {
-            let body = compile_body(&env, function, &function.body)?;
+            let body = compile_body(&env, function, &function.body, &locations).map_err(|e| {
+                let location = source_map
+                    .filter(|map| map.matches(source))
+                    .and_then(|map| map.functions.get(index))
+                    .map(|f| SourceLocation {
+                        source: f.identity.clone(),
+                        span: f.span,
+                    });
+                e.annotate(DiagnosticCode::Check, location)
+            })?;
             operations += body.ops.len();
             if operations > MAX_CODE {
                 return Err(error("module instruction count exceeds limit"));
@@ -423,12 +473,24 @@ impl<'a> BodyChecker<'a> {
         {
             return Ok(Arc::clone(compiled));
         }
-        compile_body(&self.env, &self.env.functions[index], body).map(Arc::new)
+        compile_body(
+            &self.env,
+            &self.env.functions[index],
+            body,
+            &Arc::new(BTreeMap::new()),
+        )
+        .map(Arc::new)
     }
 }
 
-fn compile_body(env: &Environment<'_>, function: &Function, body: &[Stmt]) -> Result<Code, Error> {
+fn compile_body(
+    env: &Environment<'_>,
+    function: &Function,
+    body: &[Stmt],
+    locations: &Arc<BTreeMap<NodeKey, SourceLocation>>,
+) -> Result<Code, Error> {
     let mut compiler = Compiler::new(env, function)?;
+    compiler.locations = locations.clone();
     if !compiler.block(body, 0)? {
         return Err(error(format!(
             "{} can finish without returning",
@@ -443,6 +505,8 @@ fn compile_body(env: &Environment<'_>, function: &Function, body: &[Stmt]) -> Re
         slot_types[index] = ty;
     }
     Ok(Code {
+        name: function.name.clone(),
+        source_ops: compiler.source_ops,
         params: function.params.iter().map(|p| p.ty.clone()).collect(),
         result: function.result.clone(),
         slots: slot_types.len(),
@@ -468,6 +532,13 @@ impl<'a> Environment<'a> {
         Self::with_empty(source, false)
     }
     fn with_empty(source: &'a Source, allow_empty: bool) -> Result<Self, Error> {
+        Self::with_empty_mapped(source, allow_empty, None)
+    }
+    fn with_empty_mapped(
+        source: &'a Source,
+        allow_empty: bool,
+        map: Option<&SourceMap>,
+    ) -> Result<Self, Error> {
         if (!allow_empty && source.functions.is_empty())
             || source.functions.len() > MAX_DECLARATIONS
             || source.records.len() + source.enums.len() > MAX_DECLARATIONS
@@ -479,94 +550,136 @@ impl<'a> Environment<'a> {
             rule_projection: false,
             functions: &source.functions,
             function_ids: BTreeMap::new(),
-            inputs: bindings(source.inputs.iter())?,
+            inputs: bindings_mapped(
+                source.inputs.iter(),
+                map.map(|m| &m.inputs[..]).unwrap_or_default(),
+            )?,
             records: BTreeMap::new(),
             enums: BTreeMap::new(),
         };
-        for record in &source.records {
-            identifier(&record.name)?;
-            bindings(record.fields.iter())?;
-            if env
-                .records
-                .insert(record.name.clone(), record.clone())
-                .is_some()
-            {
-                return Err(error(format!("duplicate record {}", record.name)));
-            }
-        }
-        for enumeration in &source.enums {
-            identifier(&enumeration.name)?;
-            if env.records.contains_key(&enumeration.name)
-                || env
-                    .enums
-                    .insert(enumeration.name.clone(), enumeration.clone())
-                    .is_some()
-            {
-                return Err(error(format!("duplicate type {}", enumeration.name)));
-            }
-            if !(1..=MAX_BINDINGS).contains(&enumeration.variants.len()) {
-                return Err(error("enum variant count outside limits"));
-            }
-            let mut names = BTreeSet::new();
-            for variant in &enumeration.variants {
-                identifier(&variant.name)?;
-                if !names.insert(&variant.name) {
-                    return Err(error(format!("duplicate variant {}", variant.name)));
-                }
-            }
-        }
-        for ty in source
-            .inputs
-            .iter()
-            .map(|input| &input.ty)
-            .chain(
-                source
+        for (index, record) in source.records.iter().enumerate() {
+            (|| {
+                identifier(&record.name)?;
+                bindings(record.fields.iter())?;
+                if env
                     .records
-                    .iter()
-                    .flat_map(|r| r.fields.iter().map(|f| &f.ty)),
-            )
-            .chain(
-                source
-                    .enums
-                    .iter()
-                    .flat_map(|e| e.variants.iter().filter_map(|v| v.payload.as_ref())),
-            )
-        {
-            env.check_type(ty)?;
+                    .insert(record.name.clone(), record.clone())
+                    .is_some()
+                {
+                    return Err(error(format!("duplicate record {}", record.name)));
+                }
+                Ok(())
+            })()
+            .map_err(|e: Error| {
+                e.annotate(
+                    DiagnosticCode::Check,
+                    map.and_then(|m| m.records.get(index)).cloned(),
+                )
+            })?;
+        }
+        for (index, enumeration) in source.enums.iter().enumerate() {
+            (|| {
+                identifier(&enumeration.name)?;
+                if env.records.contains_key(&enumeration.name)
+                    || env
+                        .enums
+                        .insert(enumeration.name.clone(), enumeration.clone())
+                        .is_some()
+                {
+                    return Err(error(format!("duplicate type {}", enumeration.name)));
+                }
+                if !(1..=MAX_BINDINGS).contains(&enumeration.variants.len()) {
+                    return Err(error("enum variant count outside limits"));
+                }
+                let mut names = BTreeSet::new();
+                for variant in &enumeration.variants {
+                    identifier(&variant.name)?;
+                    if !names.insert(&variant.name) {
+                        return Err(error(format!("duplicate variant {}", variant.name)));
+                    }
+                }
+                Ok(())
+            })()
+            .map_err(|e: Error| {
+                e.annotate(
+                    DiagnosticCode::Check,
+                    map.and_then(|m| m.enums.get(index)).cloned(),
+                )
+            })?;
+        }
+        for (index, input) in source.inputs.iter().enumerate() {
+            env.check_type(&input.ty).map_err(|e| {
+                e.annotate(
+                    DiagnosticCode::Check,
+                    map.and_then(|m| m.inputs.get(index)).cloned(),
+                )
+            })?;
+        }
+        for (index, record) in source.records.iter().enumerate() {
+            for field in &record.fields {
+                env.check_type(&field.ty).map_err(|e| {
+                    e.annotate(
+                        DiagnosticCode::Check,
+                        map.and_then(|m| m.records.get(index)).cloned(),
+                    )
+                })?;
+            }
+        }
+        for (index, enumeration) in source.enums.iter().enumerate() {
+            for ty in enumeration
+                .variants
+                .iter()
+                .filter_map(|v| v.payload.as_ref())
+            {
+                env.check_type(ty).map_err(|e| {
+                    e.annotate(
+                        DiagnosticCode::Check,
+                        map.and_then(|m| m.enums.get(index)).cloned(),
+                    )
+                })?;
+            }
         }
         for (index, function) in source.functions.iter().enumerate() {
-            identifier(&function.name)?;
-            for ty in function
-                .params
-                .iter()
-                .chain(&function.locals)
-                .map(|b| &b.ty)
-                .chain(std::iter::once(&function.result))
-            {
-                env.check_type(ty)?;
-            }
-            if let Some(receiver) = &function.receiver
-                && (function.export
-                    || function
-                        .params
-                        .first()
-                        .is_none_or(|p| p.name != "self" || p.ty != Type::Record(receiver.clone())))
-            {
-                return Err(error(format!(
-                    "method {} needs a record self parameter",
-                    function.name
-                )));
-            }
-            if env
-                .function_ids
-                .insert((function.receiver.clone(), function.name.clone()), index)
-                .is_some()
-            {
-                return Err(error(format!(
-                    "duplicate function or method {}",
-                    function.name
-                )));
-            }
+            (|| {
+                identifier(&function.name)?;
+                for ty in function
+                    .params
+                    .iter()
+                    .chain(&function.locals)
+                    .map(|b| &b.ty)
+                    .chain(std::iter::once(&function.result))
+                {
+                    env.check_type(ty)?;
+                }
+                if let Some(receiver) = &function.receiver
+                    && (function.export
+                        || function.params.first().is_none_or(|p| {
+                            p.name != "self" || p.ty != Type::Record(receiver.clone())
+                        }))
+                {
+                    return Err(error(format!(
+                        "method {} needs a record self parameter",
+                        function.name
+                    )));
+                }
+                if env
+                    .function_ids
+                    .insert((function.receiver.clone(), function.name.clone()), index)
+                    .is_some()
+                {
+                    return Err(error(format!(
+                        "duplicate function or method {}",
+                        function.name
+                    )));
+                }
+                Ok(())
+            })()
+            .map_err(|e: Error| {
+                e.annotate(
+                    DiagnosticCode::Check,
+                    map.and_then(|m| m.function_location(index)),
+                )
+            })?;
         }
         Ok(env)
     }
@@ -606,7 +719,12 @@ impl<'a> Environment<'a> {
             Type::Record(_) => self
                 .records
                 .get(name)
-                .ok_or_else(|| error(format!("unknown record {name}")))?
+                .ok_or_else(|| {
+                    Error::coded(
+                        DiagnosticCode::UnknownSymbol,
+                        format!("unknown record {name}"),
+                    )
+                })?
                 .fields
                 .iter()
                 .map(|f| &f.ty)
@@ -614,7 +732,12 @@ impl<'a> Environment<'a> {
             Type::Enum(_) => self
                 .enums
                 .get(name)
-                .ok_or_else(|| error(format!("unknown enum {name}")))?
+                .ok_or_else(|| {
+                    Error::coded(
+                        DiagnosticCode::UnknownSymbol,
+                        format!("unknown enum {name}"),
+                    )
+                })?
                 .variants
                 .iter()
                 .filter_map(|v| v.payload.as_ref())
@@ -685,7 +808,12 @@ impl<'a> Environment<'a> {
             .enumerate()
             .find(|(_, binding)| binding.name == field)
             .map(|(index, binding)| (index, binding.ty.clone()))
-            .ok_or_else(|| error(format!("unknown field {record}.{field}")))
+            .ok_or_else(|| {
+                Error::coded(
+                    DiagnosticCode::UnknownSymbol,
+                    format!("unknown field {record}.{field}"),
+                )
+            })
     }
 
     fn variant(&self, name: &str, variant: &str) -> Result<(usize, Option<Type>), Error> {
@@ -699,7 +827,12 @@ impl<'a> Environment<'a> {
                     .find(|(_, v)| v.name == variant)
             })
             .map(|(tag, definition)| (tag, definition.payload.clone()))
-            .ok_or_else(|| error(format!("unknown variant {name}.{variant}")))
+            .ok_or_else(|| {
+                Error::coded(
+                    DiagnosticCode::UnknownSymbol,
+                    format!("unknown variant {name}.{variant}"),
+                )
+            })
     }
 }
 
@@ -719,18 +852,28 @@ fn identifier(name: &str) -> Result<(), Error> {
 fn bindings<'a>(
     list: impl Iterator<Item = &'a Binding>,
 ) -> Result<BTreeMap<String, (usize, Type)>, Error> {
+    bindings_mapped(list, &[])
+}
+fn bindings_mapped<'a>(
+    list: impl Iterator<Item = &'a Binding>,
+    locations: &[SourceLocation],
+) -> Result<BTreeMap<String, (usize, Type)>, Error> {
     let mut result = BTreeMap::new();
     for (index, binding) in list.enumerate() {
-        if index >= MAX_BINDINGS {
-            return Err(error("binding count exceeds limit"));
-        }
-        identifier(&binding.name)?;
-        if result
-            .insert(binding.name.clone(), (index, binding.ty.clone()))
-            .is_some()
-        {
-            return Err(error(format!("duplicate binding {}", binding.name)));
-        }
+        (|| {
+            if index >= MAX_BINDINGS {
+                return Err(error("binding count exceeds limit"));
+            }
+            identifier(&binding.name)?;
+            if result
+                .insert(binding.name.clone(), (index, binding.ty.clone()))
+                .is_some()
+            {
+                return Err(error(format!("duplicate binding {}", binding.name)));
+            }
+            Ok(())
+        })()
+        .map_err(|e: Error| e.annotate(DiagnosticCode::Check, locations.get(index).cloned()))?;
     }
     Ok(result)
 }
@@ -739,7 +882,10 @@ fn require(actual: &Type, expected: &Type) -> Result<(), Error> {
     if actual == expected {
         Ok(())
     } else {
-        Err(error(format!("expected {expected:?}, got {actual:?}")))
+        Err(Error::coded(
+            DiagnosticCode::TypeMismatch,
+            format!("expected {expected:?}, got {actual:?}"),
+        ))
     }
 }
 
@@ -747,7 +893,10 @@ fn list_element(ty: Type) -> Result<Type, Error> {
     if let Type::List(element) = ty {
         Ok(*element)
     } else {
-        Err(error("list operation needs a list"))
+        Err(Error::coded(
+            DiagnosticCode::TypeMismatch,
+            "list operation needs a list",
+        ))
     }
 }
 
@@ -762,6 +911,8 @@ struct Compiler<'a, 'src> {
     slots: BTreeMap<String, (usize, Type)>,
     ops: Vec<Op>,
     loops: Vec<Loop>,
+    locations: Arc<BTreeMap<NodeKey, SourceLocation>>,
+    source_ops: Vec<Option<OperationSource>>,
 }
 
 impl<'a, 'src> Compiler<'a, 'src> {
@@ -772,14 +923,18 @@ impl<'a, 'src> Compiler<'a, 'src> {
             slots: bindings(function.params.iter().chain(&function.locals))?,
             ops: Vec::new(),
             loops: Vec::new(),
+            locations: Arc::new(BTreeMap::new()),
+            source_ops: Vec::new(),
         })
     }
 
     fn local(&self, name: &str) -> Result<(usize, Type), Error> {
-        self.slots
-            .get(name)
-            .cloned()
-            .ok_or_else(|| error(format!("unknown local {name}")))
+        self.slots.get(name).cloned().ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::UnknownSymbol,
+                format!("unknown local {name}"),
+            )
+        })
     }
 
     fn block(&mut self, body: &[Stmt], depth: usize) -> Result<bool, Error> {
@@ -808,6 +963,29 @@ impl<'a, 'src> Compiler<'a, 'src> {
     }
 
     fn statement(&mut self, stmt: &Stmt, depth: usize) -> Result<bool, Error> {
+        let first = self.ops.len();
+        let location = self.locations.get(&stmt_key(stmt)).cloned();
+        let result = self
+            .statement_inner(stmt, depth)
+            .map_err(|e| e.annotate(DiagnosticCode::Check, location.clone()));
+        if self.locations.is_empty() {
+            return result;
+        }
+        self.source_ops.resize(self.ops.len(), None);
+        if let Some(primary) = location {
+            let source = OperationSource {
+                primary,
+                operands: [None, None],
+            };
+            for entry in &mut self.source_ops[first..] {
+                if entry.is_none() {
+                    *entry = Some(source.clone());
+                }
+            }
+        }
+        result
+    }
+    fn statement_inner(&mut self, stmt: &Stmt, depth: usize) -> Result<bool, Error> {
         let op = match stmt {
             Stmt::Set { local, value } => {
                 let (index, ty) = self.local(local)?;
@@ -902,6 +1080,35 @@ impl<'a, 'src> Compiler<'a, 'src> {
     }
 
     fn expr(&mut self, expr: &Expr, depth: usize) -> Result<Type, Error> {
+        let first = self.ops.len();
+        let location = self.locations.get(&expr_key(expr)).cloned();
+        let result = self
+            .expr_inner(expr, depth)
+            .map_err(|e| e.annotate(DiagnosticCode::Check, location.clone()));
+        if self.locations.is_empty() {
+            return result;
+        }
+        self.source_ops.resize(self.ops.len(), None);
+        if let Some(primary) = location {
+            let mut source = OperationSource {
+                primary,
+                operands: [None, None],
+            };
+            if let Expr::Binary { left, right, .. } = expr {
+                source.operands = [
+                    self.locations.get(&expr_key(left)).cloned(),
+                    self.locations.get(&expr_key(right)).cloned(),
+                ];
+            }
+            for entry in &mut self.source_ops[first..] {
+                if entry.is_none() {
+                    *entry = Some(source.clone());
+                }
+            }
+        }
+        result
+    }
+    fn expr_inner(&mut self, expr: &Expr, depth: usize) -> Result<Type, Error> {
         if depth >= MAX_DEPTH {
             return Err(error("expression nesting limit exceeded"));
         }
@@ -920,11 +1127,12 @@ impl<'a, 'src> Compiler<'a, 'src> {
                 (Op::Operand(Operand::Local(index)), ty)
             }
             Expr::Input { name } => {
-                let (index, ty) = self
-                    .env
-                    .inputs
-                    .get(name)
-                    .ok_or_else(|| error(format!("unknown input {name}")))?;
+                let (index, ty) = self.env.inputs.get(name).ok_or_else(|| {
+                    Error::coded(
+                        DiagnosticCode::UnknownSymbol,
+                        format!("unknown input {name}"),
+                    )
+                })?;
                 (Op::Operand(Operand::Input(*index)), ty.clone())
             }
             Expr::Binary { kind, left, right } => return self.binary(*kind, left, right, next),
@@ -941,11 +1149,12 @@ impl<'a, 'src> Compiler<'a, 'src> {
                 (Op::Unary(*kind), result)
             }
             Expr::Record { name, fields } => {
-                let record = self
-                    .env
-                    .records
-                    .get(name)
-                    .ok_or_else(|| error(format!("unknown record {name}")))?;
+                let record = self.env.records.get(name).ok_or_else(|| {
+                    Error::coded(
+                        DiagnosticCode::UnknownSymbol,
+                        format!("unknown record {name}"),
+                    )
+                })?;
                 self.arguments(fields, &record.fields, next)?;
                 (Op::Record(fields.len()), Type::Record(name.clone()))
             }
@@ -1129,11 +1338,17 @@ impl<'a, 'src> Compiler<'a, 'src> {
             Add | Sub | Mul | Div if numeric => ty,
             Rem if matches!(ty, Type::I64 | Type::U64) => ty,
             And if signed_and => ty,
-            _ => return Err(error(format!("invalid {kind:?} operands of type {ty:?}"))),
+            _ => {
+                return Err(Error::coded(
+                    DiagnosticCode::TypeMismatch,
+                    format!("invalid {kind:?} operands of type {ty:?}"),
+                ));
+            }
         };
         if let [Op::Operand(left), Op::Operand(right)] = &self.ops[first..] {
             let combined = Op::BinaryOperands(kind, left.clone(), right.clone());
             self.ops.truncate(first);
+            self.source_ops.truncate(first);
             self.ops.push(combined);
         } else {
             self.ops.push(Op::Binary(kind));
@@ -1153,7 +1368,12 @@ impl<'a, 'src> Compiler<'a, 'src> {
             .env
             .function_ids
             .get(&(receiver, name.to_owned()))
-            .ok_or_else(|| error(format!("unknown function or method {name}")))?;
+            .ok_or_else(|| {
+                Error::coded(
+                    DiagnosticCode::UnknownSymbol,
+                    format!("unknown function or method {name}"),
+                )
+            })?;
         let function = &self.env.functions[index];
         self.arguments(args, &function.params[offset..], depth)?;
         Ok((Op::Call(index), function.result.clone()))

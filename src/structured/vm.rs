@@ -1,4 +1,5 @@
 use super::compile::{Code, Instruction, Op, Operand};
+use super::diagnostics::{CheckedFrame, DiagnosticCode, MAX_FRAMES};
 use super::*;
 
 impl Module {
@@ -6,10 +7,12 @@ impl Module {
     /// returned handle borrows this exact immutable module revision; it cannot
     /// be rebound to a replacement module or to a caller-supplied export index.
     pub fn prepare_call(&self, export: &str) -> Result<PreparedCall<'_>, Error> {
-        let (export, &function) = self
-            .exports
-            .get_key_value(export)
-            .ok_or_else(|| error(format!("unknown export {export}")))?;
+        let (export, &function) = self.exports.get_key_value(export).ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::UnknownSymbol,
+                format!("unknown export {export}"),
+            )
+        })?;
         self.prepare_function(function);
         Ok(PreparedCall {
             module: self,
@@ -59,15 +62,20 @@ impl Module {
         workspace: &mut Workspace,
         host: &dyn HostServices,
     ) -> Result<Value, Error> {
-        let function = *self
-            .exports
-            .get(invocation.export)
-            .ok_or_else(|| error(format!("unknown export {}", invocation.export)))?;
+        let function = *self.exports.get(invocation.export).ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::UnknownSymbol,
+                format!("unknown export {}", invocation.export),
+            )
+        })?;
         let code = &self.code[function];
         if invocation.inputs.len() != self.interface.inputs.len()
             || invocation.arguments.len() != code.params.len()
         {
-            return Err(error("host argument or input count differs from interface"));
+            return Err(Error::coded(
+                DiagnosticCode::TypeMismatch,
+                "host argument or input count differs from interface",
+            ));
         }
         let result =
             self.evaluate_portable_with_host(invocation, workspace, function, code, Some(host));
@@ -83,15 +91,20 @@ impl Module {
         workspace: &mut Workspace,
         _native: bool,
     ) -> Result<Value, Error> {
-        let function = *self
-            .exports
-            .get(invocation.export)
-            .ok_or_else(|| error(format!("unknown export {}", invocation.export)))?;
+        let function = *self.exports.get(invocation.export).ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::UnknownSymbol,
+                format!("unknown export {}", invocation.export),
+            )
+        })?;
         let code = &self.code[function];
         if invocation.inputs.len() != self.interface.inputs.len()
             || invocation.arguments.len() != code.params.len()
         {
-            return Err(error("host argument or input count differs from interface"));
+            return Err(Error::coded(
+                DiagnosticCode::TypeMismatch,
+                "host argument or input count differs from interface",
+            ));
         }
         #[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
         if _native
@@ -101,7 +114,9 @@ impl Module {
                 .and_then(Option::as_ref)
                 .and_then(|native| native.run(&invocation))
         {
-            return result;
+            // Some(Err) is an executed native trap, not a pre-execution decline.
+            // Preserve it; native machine PCs have no checked source map.
+            return result.map_err(|e| e.annotate(DiagnosticCode::Check, None));
         }
         #[cfg(all(
             feature = "typed-jit",
@@ -207,38 +222,48 @@ impl Module {
             operands: &mut workspace.operands,
             locals: &mut workspace.locals,
             frames: &mut workspace.frames,
+            trap_function: function,
+            trap_pc: None,
         };
-        for (value, binding) in invocation.inputs.iter().zip(&self.interface.inputs) {
-            machine.check_value(value, &binding.ty, 0)?;
-        }
-        for (value, ty) in invocation.arguments.iter().zip(&code.params) {
-            machine.check_value(value, ty, 0)?;
-        }
-        if machine.remaining.frames == 0 {
-            return Err(error("module frame limit exceeded"));
-        }
-        machine.charge_cells(code.slots + 1)?;
-        let result =
-            if let Some((values, scan_fuel, return_fuel)) = scan_leaf(&code.ops, &invocation) {
-                machine.charge_fuel(scan_fuel)?;
-                let index = machine.scan_min_f32(values)?;
-                machine.charge_fuel(return_fuel)?;
-                Value::U64(index)
-            } else {
-                machine
-                    .locals
-                    .extend(invocation.arguments.iter().cloned().map(Some));
-                machine.locals.resize_with(code.slots, || None);
-                machine.frames.push(Frame {
-                    function,
-                    pc: 0,
-                    slots: 0,
-                    stack: 0,
-                });
-                machine.execute()?
-            };
-        machine.check_value(&result, &code.result, 0)?;
-        Ok(result)
+        let evaluation = (|| {
+            for (value, binding) in invocation.inputs.iter().zip(&self.interface.inputs) {
+                machine.check_value(value, &binding.ty, 0)?;
+            }
+            for (value, ty) in invocation.arguments.iter().zip(&code.params) {
+                machine.check_value(value, ty, 0)?;
+            }
+            if machine.remaining.frames == 0 {
+                return Err(Error::coded(
+                    DiagnosticCode::ResourceExhaustion,
+                    "module frame limit exceeded",
+                ));
+            }
+            machine.charge_cells(code.slots + 1)?;
+            let result =
+                if let Some((values, scan_fuel, return_fuel)) = scan_leaf(&code.ops, &invocation) {
+                    machine.trap_pc = Some(1);
+                    machine.charge_fuel(scan_fuel)?;
+                    let index = machine.scan_min_f32(values)?;
+                    machine.trap_pc = Some(2);
+                    machine.charge_fuel(return_fuel)?;
+                    Value::U64(index)
+                } else {
+                    machine
+                        .locals
+                        .extend(invocation.arguments.iter().cloned().map(Some));
+                    machine.locals.resize_with(code.slots, || None);
+                    machine.frames.push(Frame {
+                        function,
+                        pc: 0,
+                        slots: 0,
+                        stack: 0,
+                    });
+                    machine.execute()?
+                };
+            machine.check_value(&result, &code.result, 0)?;
+            Ok(result)
+        })();
+        evaluation.map_err(|e: Error| machine.diagnose(e))
     }
 }
 
@@ -287,7 +312,10 @@ impl PreparedCall<'_> {
         if inputs.len() != self.module.interface.inputs.len()
             || arguments.len() != self.code.params.len()
         {
-            return Err(error("host argument or input count differs from interface"));
+            return Err(Error::coded(
+                DiagnosticCode::TypeMismatch,
+                "host argument or input count differs from interface",
+            ));
         }
         let result = self.module.evaluate_portable_with_host(
             Invocation {
@@ -341,7 +369,10 @@ impl PreparedCall<'_> {
             || arguments.len() != self.code.params.len()
         {
             return (
-                Err(error("host argument or input count differs from interface")),
+                Err(Error::coded(
+                    DiagnosticCode::TypeMismatch,
+                    "host argument or input count differs from interface",
+                )),
                 ExecutionRoute::Portable,
             );
         }
@@ -403,6 +434,8 @@ struct Machine<'a> {
     operands: &'a mut Vec<Value>,
     locals: &'a mut Vec<Option<Value>>,
     frames: &'a mut Vec<Frame>,
+    trap_function: usize,
+    trap_pc: Option<usize>,
 }
 
 fn check_host_depth(depth: usize) -> Result<(), Error> {
@@ -512,21 +545,73 @@ fn consider_f32_minimum(bits: u32, key: u32, index: usize, best: &mut u32, selec
 }
 
 impl Machine<'_> {
+    fn operand_error(&self, error: Error, operand: usize) -> Error {
+        let location = self
+            .trap_pc
+            .and_then(|pc| self.module.code[self.trap_function].source_ops.get(pc))
+            .and_then(Option::as_ref)
+            .and_then(|op| op.operands[operand].clone());
+        error.annotate(DiagnosticCode::Check, location)
+    }
+    fn diagnose(&self, error: Error) -> Error {
+        let operation = self
+            .trap_pc
+            .and_then(|pc| self.module.code[self.trap_function].source_ops.get(pc))
+            .and_then(Option::as_ref);
+        let location = operation.map(|op| op.primary.clone());
+        let mut error = error.annotate(DiagnosticCode::Check, location);
+        if let Some(diagnostic) = error.diagnostic_mut() {
+            if let Some(operation) = operation {
+                for location in operation.operands.iter().flatten() {
+                    if diagnostic.primary.as_ref() != Some(location)
+                        && !diagnostic.related.contains(location)
+                    {
+                        diagnostic.related.push(location.clone());
+                    }
+                }
+            }
+            for (depth, frame) in self.frames.iter().rev().take(MAX_FRAMES).enumerate() {
+                let code = &self.module.code[frame.function];
+                let pc = if depth == 0 {
+                    self.trap_pc
+                } else {
+                    frame.pc.checked_sub(1)
+                };
+                let location = pc
+                    .and_then(|pc| code.source_ops.get(pc))
+                    .and_then(Option::as_ref)
+                    .map(|op| op.primary.clone());
+                diagnostic.frames.push(CheckedFrame {
+                    function: code.name.clone(),
+                    function_index: frame.function,
+                    location,
+                });
+            }
+            diagnostic.truncated |= self.frames.len() > MAX_FRAMES;
+        }
+        error
+    }
     fn charge_fuel(&mut self, amount: u64) -> Result<(), Error> {
-        self.remaining.instructions = self
-            .remaining
-            .instructions
-            .checked_sub(amount)
-            .ok_or_else(|| error("module instruction budget exhausted"))?;
+        self.remaining.instructions =
+            self.remaining
+                .instructions
+                .checked_sub(amount)
+                .ok_or_else(|| {
+                    Error::coded(
+                        DiagnosticCode::ResourceExhaustion,
+                        "module instruction budget exhausted",
+                    )
+                })?;
         Ok(())
     }
 
     fn charge_cells(&mut self, amount: usize) -> Result<(), Error> {
-        self.remaining.cells = self
-            .remaining
-            .cells
-            .checked_sub(amount)
-            .ok_or_else(|| error("module cell budget exhausted"))?;
+        self.remaining.cells = self.remaining.cells.checked_sub(amount).ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::ResourceExhaustion,
+                "module cell budget exhausted",
+            )
+        })?;
         Ok(())
     }
 
@@ -606,7 +691,10 @@ impl Machine<'_> {
     fn call(&mut self, function: usize) -> Result<(), Error> {
         let Code { params, slots, .. } = self.module.code[function].as_ref();
         if self.frames.len() >= self.remaining.frames {
-            return Err(error("module frame limit exceeded"));
+            return Err(Error::coded(
+                DiagnosticCode::ResourceExhaustion,
+                "module frame limit exceeded",
+            ));
         }
         self.charge_cells(slots + 1)?;
         let frame = Frame {
@@ -627,15 +715,21 @@ impl Machine<'_> {
     }
 
     fn local(&self, index: usize) -> Result<&Value, Error> {
-        self.locals[index]
-            .as_ref()
-            .ok_or_else(|| error("read of uninitialized local"))
+        self.locals[index].as_ref().ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::Initialization,
+                "read of uninitialized local",
+            )
+        })
     }
 
     fn local_mut(&mut self, index: usize) -> Result<&mut Value, Error> {
-        self.locals[index]
-            .as_mut()
-            .ok_or_else(|| error("update of uninitialized local"))
+        self.locals[index].as_mut().ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::Initialization,
+                "update of uninitialized local",
+            )
+        })
     }
 
     fn operand<'a>(&'a self, source: &'a Operand, slots: usize) -> Result<&'a Value, Error> {
@@ -683,7 +777,7 @@ impl Machine<'_> {
         if let Some(value) = value {
             values.push(value);
         } else if values.pop().is_none() {
-            return Err(error("pop from empty list"));
+            return Err(Error::coded(DiagnosticCode::Bounds, "pop from empty list"));
         }
         Ok(())
     }
@@ -694,6 +788,8 @@ impl Machine<'_> {
             |frame: &Frame| (&module.code[frame.function].ops[..], frame.slots, frame.pc);
         let (mut ops, mut slots, mut pc) = activate(self.frames.last().expect("active frame"));
         loop {
+            self.trap_function = self.frames.last().expect("active frame").function;
+            self.trap_pc = Some(pc);
             let instruction = &ops[pc];
             self.charge_fuel(instruction.fuel)?;
             let op = &instruction.op;
@@ -714,28 +810,34 @@ impl Machine<'_> {
                     binary(*kind, &self.pop(), &right)?
                 }
                 Op::BinaryOperands(kind, left, right) => {
+                    // Preserve operand order and retain the failing operand's span.
                     let value = binary(
                         *kind,
-                        self.operand(left, slots)?,
-                        self.operand(right, slots)?,
+                        self.operand(left, slots)
+                            .map_err(|e| self.operand_error(e, 0))?,
+                        self.operand(right, slots)
+                            .map_err(|e| self.operand_error(e, 1))?,
                     )?;
                     // Preserve the second instruction's charge after arithmetic
                     // so an arithmetic failure still takes precedence.
                     if let Some(next) = ops.get(pc) {
                         match &next.op {
                             Op::Store(index) => {
+                                self.trap_pc = Some(pc);
                                 self.charge_fuel(next.fuel)?;
                                 self.locals[slots + index] = Some(value);
                                 pc += 1;
                                 continue;
                             }
                             Op::StoreField(index, field) => {
+                                self.trap_pc = Some(pc);
                                 self.charge_fuel(next.fuel)?;
                                 self.record_update(slots + index, *field, value)?;
                                 pc += 1;
                                 continue;
                             }
                             Op::JumpFalse(target) | Op::JumpTrue(target) => {
+                                self.trap_pc = Some(pc);
                                 self.charge_fuel(next.fuel)?;
                                 let Value::Bool(condition) = value else {
                                     unreachable!("typed branch");
@@ -787,10 +889,16 @@ impl Machine<'_> {
                 }
                 Op::Payload(want) => {
                     let Value::Variant(tag, Some(payload)) = self.pop() else {
-                        return Err(error("enum payload does not match variant"));
+                        return Err(Error::coded(
+                            DiagnosticCode::Bounds,
+                            "enum payload does not match variant",
+                        ));
                     };
                     if tag != *want {
-                        return Err(error("enum payload does not match variant"));
+                        return Err(Error::coded(
+                            DiagnosticCode::Bounds,
+                            "enum payload does not match variant",
+                        ));
                     }
                     Arc::unwrap_or_clone(payload)
                 }
@@ -803,9 +911,12 @@ impl Machine<'_> {
                     // The load's fuel was charged above. Resolve its local
                     // before the second charge, so uninitialized reads keep
                     // precedence over an exhausted list-operation budget.
-                    let value = self.locals[slots + index]
-                        .as_ref()
-                        .ok_or_else(|| error("read of uninitialized local"))?;
+                    let value = self.locals[slots + index].as_ref().ok_or_else(|| {
+                        Error::coded(
+                            DiagnosticCode::Initialization,
+                            "read of uninitialized local",
+                        )
+                    })?;
                     let Value::List(values) = value else {
                         unreachable!("typed list");
                     };
@@ -816,19 +927,24 @@ impl Machine<'_> {
                     // Both original instruction slots and charges survive.
                     // Borrow the local across this disjoint fuel update;
                     // no temporary list Arc or operand-stack entry is needed.
+                    self.trap_pc = Some(pc);
                     self.remaining.instructions = self
                         .remaining
                         .instructions
                         .checked_sub(ops[pc].fuel)
-                        .ok_or_else(|| error("module instruction budget exhausted"))?;
+                        .ok_or_else(|| {
+                            Error::coded(
+                                DiagnosticCode::ResourceExhaustion,
+                                "module instruction budget exhausted",
+                            )
+                        })?;
                     pc += 1;
                     if matches!(op, Op::EmptyLocal(_)) {
                         Value::Bool(values.is_empty())
                     } else {
-                        values
-                            .last()
-                            .cloned()
-                            .ok_or_else(|| error("last from empty list"))?
+                        values.last().cloned().ok_or_else(|| {
+                            Error::coded(DiagnosticCode::Bounds, "last from empty list")
+                        })?
                     }
                 }
                 Op::Empty => {
@@ -841,10 +957,9 @@ impl Machine<'_> {
                     let Value::List(values) = self.pop() else {
                         unreachable!("typed list");
                     };
-                    values
-                        .last()
-                        .cloned()
-                        .ok_or_else(|| error("last from empty list"))?
+                    values.last().cloned().ok_or_else(|| {
+                        Error::coded(DiagnosticCode::Bounds, "last from empty list")
+                    })?
                 }
                 Op::Index => {
                     let Value::U64(index) = self.pop() else {
@@ -857,7 +972,9 @@ impl Machine<'_> {
                         .ok()
                         .and_then(|index| values.get(index))
                         .cloned()
-                        .ok_or_else(|| error("list index out of bounds"))?
+                        .ok_or_else(|| {
+                            Error::coded(DiagnosticCode::Bounds, "list index out of bounds")
+                        })?
                 }
                 Op::ArgMinF32 => {
                     let Value::List(values) = self.pop() else {
@@ -881,9 +998,12 @@ impl Machine<'_> {
                     continue;
                 }
                 Op::HostCall { name, signature } => {
-                    let host = self
-                        .host
-                        .ok_or_else(|| error("native host service registry is unavailable"))?;
+                    let host = self.host.ok_or_else(|| {
+                        Error::coded(
+                            DiagnosticCode::HostFailure,
+                            "native host service registry is unavailable",
+                        )
+                    })?;
                     let arguments = self
                         .operands
                         .split_off(self.operands.len() - signature.params.len());
@@ -892,7 +1012,7 @@ impl Machine<'_> {
                     for (value, ty) in arguments.iter().zip(&signature.params) {
                         self.check_value(value, ty, 0)?;
                     }
-                    let value = host.call(name, &arguments)?;
+                    let value = host.call(name, &arguments).map_err(Error::host_boundary)?;
                     self.check_value(&value, &signature.result, 0)?;
                     value
                 }
@@ -949,9 +1069,12 @@ fn unary(kind: Unary, value: Value) -> Value {
 fn binary(kind: Binary, left: &Value, right: &Value) -> Result<Value, Error> {
     use Binary::*;
     fn checked<T>(value: Option<T>, make: fn(T) -> Value) -> Result<Value, Error> {
-        value
-            .map(make)
-            .ok_or_else(|| error("invalid or overflowing integer arithmetic"))
+        value.map(make).ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::Arithmetic,
+                "invalid or overflowing integer arithmetic",
+            )
+        })
     }
     macro_rules! integer {
         ($left:ident, $right:ident, $variant:path) => {{

@@ -1,3 +1,4 @@
+mod diagnostics_cli;
 mod migration;
 mod structured_cli;
 mod unified_cli;
@@ -75,6 +76,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if let [command, rest @ ..] = args
+        && command == "check-json"
+    {
+        return diagnostics_cli::check(rest);
+    }
     if unified_cli::accepts(args) {
         return unified_cli::run(args);
     }
