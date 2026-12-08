@@ -282,6 +282,85 @@ fn stale_revisions_generations_queries_and_strict_wire_reject_before_effects() {
 }
 
 #[test]
+fn accepted_code_promotion_invalidates_old_scene_until_a_new_tick() {
+    let m = manager(Budget::default());
+    let a = client(&m, 0);
+    let p = projects(&root());
+    let native = m.create(&a, &p["game"].manifest, 7).unwrap();
+    let mut t = Tools::new(&m, p, None, false).unwrap();
+    let mut w = pin(&t.adopt(&a, native.clone()).unwrap());
+    let step = |t: &mut Tools<'_>, w: &WorldPin| {
+        let id = ticket(
+            t.execute(
+                &a,
+                Operation::Step {
+                    expected: w.clone(),
+                    ticks: 1,
+                },
+                0,
+            )
+            .unwrap(),
+        );
+        t.advance(1, None);
+        let committed = poll(t, &a, id);
+        t.execute(&a, Operation::Release { ticket: id }, 2).unwrap();
+        pin(&committed)
+    };
+    let scene = |t: &mut Tools<'_>, w: &WorldPin| {
+        t.execute(
+            &a,
+            Operation::Inspect {
+                expected: w.clone(),
+                query: query(QueryKind::Scene, 0, 8),
+            },
+            3,
+        )
+        .unwrap()
+    };
+    w = step(&mut t, &w);
+    assert_eq!(scene(&mut t, &w)["items"].as_array().unwrap().len(), 1);
+    let target = m.grant_proposals(&a, &native, &a).unwrap();
+    let replacement = || {
+        fluxr_game_host::publication::PrepareRequest {
+        edits: vec![fluxr_game_host::publication::BodyEdit {
+            receiver: None,
+            name: "game_frame".into(),
+            tail: "ret new Frame 3 new Game 2 add field state progress call gain 0 host game_random_next uint 0 list enum Draw 2 wrap Draw Clear 0 tag Draw Overlay false"
+                .into(),
+        }],
+        state_revision: None,
+    }
+    };
+    let winning = m
+        .capture(&a, &target)
+        .unwrap()
+        .prepare(replacement(), [1; 32])
+        .unwrap();
+    let stale = m
+        .capture(&a, &target)
+        .unwrap()
+        .prepare(replacement(), [1; 32])
+        .unwrap();
+    assert!(m.promote(&a, winning).unwrap().accepted);
+    let after_publication = latest(&mut t, &a, &w);
+    assert_ne!(after_publication.code_revision, w.code_revision);
+    assert_eq!(after_publication.tick, w.tick);
+    // A logical scene query must not attribute old-code intents to a new pin.
+    // This observes scene state only; no render, image or capture is performed.
+    assert!(
+        scene(&mut t, &after_publication)["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    w = step(&mut t, &after_publication);
+    assert_eq!(scene(&mut t, &w)["items"].as_array().unwrap().len(), 2);
+    assert!(!m.promote(&a, stale).unwrap().accepted);
+    // A rejected publication preserves the newly committed scene.
+    assert_eq!(scene(&mut t, &w)["items"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn queued_stale_race_and_conflicting_control_have_no_unreported_ticks() {
     let m = manager(Budget::default());
     let a = client(&m, 0);

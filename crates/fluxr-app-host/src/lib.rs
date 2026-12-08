@@ -361,6 +361,8 @@ fn evaluate(r: &Value) -> Result<Value> {
     Ok(out)
 }
 struct Program {
+    #[cfg(fluxr_dev_overlay)]
+    sources: Vec<String>,
     modules: std::collections::BTreeMap<String, Module>,
     config: Value,
     assets: application::Assets,
@@ -370,7 +372,14 @@ impl Program {
     fn load(bundle: &Path) -> Result<std::sync::Arc<Self>> {
         let bundle = bundle.canonicalize()?;
         let config: Value = serde_json::from_slice(&read(&bundle.join("app.json"))?)?;
+        #[cfg(fluxr_dev_overlay)]
+        let sources = application::sources(&bundle, &config)?;
         Ok(std::sync::Arc::new(Self {
+            #[cfg(fluxr_dev_overlay)]
+            modules: SourceDocument::compile_entry_modules(sources.iter().map(String::as_str))?,
+            #[cfg(fluxr_dev_overlay)]
+            sources,
+            #[cfg(not(fluxr_dev_overlay))]
             modules: application::link(&bundle, &config)?,
             assets: application::Assets::load(&bundle, &config)?,
             config,
@@ -379,6 +388,8 @@ impl Program {
     }
 }
 pub struct App {
+    #[cfg(fluxr_dev_overlay)]
+    previewing: bool,
     program: std::sync::Arc<Program>,
     db: Connection,
     pub data: PathBuf,
@@ -447,6 +458,8 @@ impl App {
             .context("Another daemon owns the data directory")?;
         let db = open_database(&data)?;
         let mut app = Self {
+            #[cfg(fluxr_dev_overlay)]
+            previewing: false,
             program,
             db,
             bundle,
@@ -483,6 +496,92 @@ impl App {
     pub fn change_count(&self) -> u64 {
         self.db.total_changes()
     }
+    /// Return the immutable source snapshot used by this running program.
+    #[cfg(fluxr_dev_overlay)]
+    pub fn dev_source(&self, module: &str) -> Result<String> {
+        let modules = self.program.config["modules"]
+            .as_array()
+            .context("Missing modules")?;
+        let index = modules
+            .iter()
+            .position(|m| m.as_str() == Some(module))
+            .context("Unknown bundle module")?;
+        let offset = self.program.sources.len() - modules.len();
+        Ok(self.program.sources[offset + index].clone())
+    }
+
+    /// Check the entire candidate graph, then validate its frame inside an outer
+    /// database savepoint. Rejected candidates never replace the running code;
+    /// successful redraws keep database state, services and the existing lock.
+    #[cfg(fluxr_dev_overlay)]
+    pub fn dev_replace<T>(
+        &mut self,
+        module: &str,
+        source: Option<&str>,
+        render: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        ensure!(!self.previewing, "Nested development preview");
+        let candidate = if let Some(source) = source {
+            ensure!(source.len() <= LIMIT, "Source exceeds limit");
+            let modules = self.program.config["modules"]
+                .as_array()
+                .context("Missing modules")?;
+            let index = modules
+                .iter()
+                .position(|m| m.as_str() == Some(module))
+                .context("Unknown bundle module")?;
+            let mut sources = self.program.sources.clone();
+            let offset = sources.len() - modules.len();
+            sources[offset + index] = application::checked_text(source.as_bytes().to_vec())?;
+            std::sync::Arc::new(Program {
+                modules: SourceDocument::compile_entry_modules(sources.iter().map(String::as_str))?,
+                config: self.program.config.clone(),
+                assets: self.program.assets.clone(),
+                bundle: self.bundle.clone(),
+                sources,
+            })
+        } else {
+            let candidate = Program::load(&self.bundle)?;
+            ensure!(
+                candidate.config == self.program.config,
+                "Reload requires unchanged app.json; restart for manifest changes"
+            );
+            candidate
+        };
+        ensure!(
+            self.program.modules.keys().eq(candidate.modules.keys()),
+            "Preview must preserve the exact application export set"
+        );
+        for (name, old) in &self.program.modules {
+            let next = &candidate.modules[name];
+            ensure!(
+                old.same_interface(next),
+                "Preview changes export signature for {name}"
+            );
+            let allowed = old.host_requirements()?;
+            ensure!(
+                next.host_requirements()?
+                    .iter()
+                    .all(|(service, signature)| allowed.get(service) == Some(signature)),
+                "Preview widens host services for {name}"
+            );
+        }
+        self.db.execute_batch("SAVEPOINT fluxr_overlay_preview")?;
+        let previous = std::mem::replace(&mut self.program, candidate);
+        let previous_live = std::mem::take(&mut self.live);
+        self.previewing = true;
+        let result = render(self);
+        self.previewing = false;
+        self.live = previous_live;
+        let rollback = self
+            .db
+            .execute_batch("ROLLBACK TO fluxr_overlay_preview; RELEASE fluxr_overlay_preview");
+        if result.is_err() || rollback.is_err() {
+            self.program = previous;
+        }
+        rollback?;
+        result
+    }
     pub fn metadata(&self) -> &Value {
         &self.program.config
     }
@@ -514,6 +613,11 @@ impl App {
                 return Ok(value);
             };
             let next = text(&value["resume"])?.to_owned();
+            #[cfg(fluxr_dev_overlay)]
+            ensure!(
+                !self.previewing,
+                "Preview rendering cannot execute external effects"
+            );
             let allowed = &self.program.config["continuations"][&origin][kind];
             ensure!(
                 allowed
@@ -543,9 +647,25 @@ impl App {
             bytes: 0,
         };
         let arg = arena.add(input)?;
-        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        #[cfg(fluxr_dev_overlay)]
+        let previewing = self.previewing;
+        #[cfg(fluxr_dev_overlay)]
+        let (begin, commit, rollback) = if previewing {
+            (
+                "SAVEPOINT fluxr_overlay_invoke",
+                "RELEASE fluxr_overlay_invoke",
+                "ROLLBACK TO fluxr_overlay_invoke; RELEASE fluxr_overlay_invoke",
+            )
+        } else {
+            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+        };
+        #[cfg(not(fluxr_dev_overlay))]
+        let (begin, commit, rollback) = ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK");
+        self.db.execute_batch(begin)?;
         let executed = (|| -> Result<Value> {
             let host = Bindings {
+                #[cfg(fluxr_dev_overlay)]
+                previewing,
                 live: &self.live,
                 runtime: &self.program.config["runtime"],
                 arena: Mutex::new(arena),
@@ -584,11 +704,11 @@ impl App {
         })();
         match executed {
             Ok(v) => {
-                self.db.execute_batch("COMMIT")?;
+                self.db.execute_batch(commit)?;
                 Ok(v)
             }
             Err(e) => {
-                self.db.execute_batch("ROLLBACK")?;
+                self.db.execute_batch(rollback)?;
                 Err(e)
             }
         }
@@ -617,6 +737,8 @@ impl Arena {
     }
 }
 struct Bindings<'a> {
+    #[cfg(fluxr_dev_overlay)]
+    previewing: bool,
     live: &'a Mutex<watch::LiveSources>,
     runtime: &'a Value,
     arena: Mutex<Arena>,
@@ -652,6 +774,23 @@ fn json_string_bytes(text: &str) -> usize {
 
 impl Bindings<'_> {
     fn apply(&self, name: &str, args: &[Vm]) -> Result<Vm> {
+        #[cfg(fluxr_dev_overlay)]
+        ensure!(
+            !self.previewing
+                || !matches!(
+                    name,
+                    "schema"
+                        | "stage"
+                        | "worktree_prepare"
+                        | "git_prepare"
+                        | "prepare_patch"
+                        | "prepare_chat_patch"
+                        | "publish"
+                        | "publish_checked"
+                        | "bundle"
+                ),
+            "Preview rendering cannot execute {name}"
+        );
         let mut arena = self.arena.lock().unwrap();
         let get = |i: usize| arena.get(args.get(i).context("Missing argument")?);
         let v = match name {
@@ -887,6 +1026,14 @@ impl Bindings<'_> {
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let mut stmt = conn.prepare(sql)?;
+                #[cfg(fluxr_dev_overlay)]
+                ensure!(
+                    !self.previewing
+                        || stmt.readonly()
+                            && stmt.column_count() > 0
+                            && !sql.trim_start().to_ascii_lowercase().starts_with("pragma"),
+                    "Preview rendering requires read-only SQL"
+                );
                 if stmt.column_count() == 0 {
                     json!(stmt.execute(params_from_iter(params))?)
                 } else {

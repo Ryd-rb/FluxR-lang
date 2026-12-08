@@ -27,6 +27,11 @@ The Rust embedding API can link checked free functions across source documents w
 
 ## Source and contract map
 
+The [development overlay](development-overlay.md) connects Win32 desktop apps,
+native applications, the graphical game host and the browser scene editor to
+local reports and session-specific checked previews. Physical handheld keyboard
+and interactive visual acceptance remain open.
+
 The optional application host embeds the VM, checked `std/app` bindings, persistent SQLite state, transactional file and Git services, bounded document formats, loopback and provider transports, and native desktop dispatch. It loads a checked application bundle directly. The same executable runs isolated FluxR integration suites. [Application host](application-host.md)
 
 The optional standalone `fluxr-win32` crate supplies a keyed JSON-driven native

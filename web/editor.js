@@ -1,6 +1,7 @@
 import init, {
     Scene, configureTelemetry, recordTelemetryReload, telemetryReloadEnabled, telemetrySnapshot,
 } from './pkg/fluxr.js';
+import { startPlayback } from './playback.js';
 
 const fields = { text: document.querySelector('#text'), typed: document.querySelector('#typed') };
 const status = document.querySelector('#status');
@@ -62,14 +63,13 @@ const render = (time) => {
     rope.setAttribute('d', `M220 76V${y - 32}`);
     presented = revision;
     frames += 1;
-    requestAnimationFrame(render);
 };
 
 try {
     await init();
     const response = await fetch('./well.fluxr');
     if (!response.ok || !edit('text', await response.text())) throw new Error('Example scene failed');
-    requestAnimationFrame(render);
+    startPlayback(render);
     for (const [format, input] of Object.entries(fields)) {
         input.addEventListener('input', () => {
             clearTimeout(timer);

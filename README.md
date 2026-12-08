@@ -20,6 +20,10 @@ host coordinator; it does not activate game state.
 
 ## Build and run
 
+In a development build, press **F12** in a graphical host to pause, mark an
+area and send a request. Agents can preview checked FluxR changes in the same
+running session. See the [development overlay guide](docs/development-overlay.md).
+
 Use the pinned Rust toolchain and Cargo lockfile. Python 3.11 or newer is needed
 by the project builder. Keep Cargo artifacts outside the source directory:
 

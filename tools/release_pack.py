@@ -44,7 +44,7 @@ REQUIRED_FILES = frozenset({
     "crates/fluxr-entry/src/lib.rs",
 })
 ROOT_FILES = REQUIRED_FILES | frozenset({
-    ".gitignore", ".gitattributes", "NOTICE", "COPYING",
+    ".gitignore", ".gitattributes", "NOTICE", "COPYING", "build.rs",
 })
 SOURCE_ROOTS = frozenset({
     ".github", "src", "crates", "tools", "tests", "docs", "examples",
@@ -64,7 +64,7 @@ EXCLUDED_ROOTS = frozenset({
 })
 CACHE_COMPONENTS = frozenset({
     ".git", ".hg", ".svn", "__pycache__", ".pytest_cache", ".mypy_cache",
-    ".ruff_cache", ".tox", ".venv", "venv", "node_modules", "target",
+    ".ruff_cache", ".tox", ".venv", "venv", "node_modules", "target", ".fluxr-dev",
 })
 EXCLUDED_PREFIXES = (
     "web/pkg/", "web/dist/", "web/build/", "web/coverage/",

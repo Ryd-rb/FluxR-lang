@@ -63,7 +63,7 @@ The admitted source roots are `.github/`, `src/`, `crates/`, `tools/`, `tests/`,
 `docs/`, `examples/`, `benchmarks/`, `third_party/`, `web/` and `syntaxes/`.
 Admitted root files are `AGENTS.md`, `Cargo.toml`, `Cargo.lock`, `LICENSE`,
 `README.md`, `rust-toolchain.toml`, `requirements-dev.txt`, `.gitignore`,
-`.gitattributes`, `NOTICE` and `COPYING`, plus `LICENSE`, `NOTICE` or `COPYING`
+`.gitattributes`, `build.rs`, `NOTICE` and `COPYING`, plus `LICENSE`, `NOTICE` or `COPYING`
 with a single dot suffix containing letters, digits, underscores or hyphens.
 An unknown root file or directory fails admission unless it is an explicitly
 excluded work location. New product roots require a reviewed policy update.

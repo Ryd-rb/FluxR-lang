@@ -56,6 +56,15 @@ pub struct Effects {
     camera: Option<bool>,
 }
 impl Effects {
+    #[cfg(fluxr_dev_overlay)]
+    pub(crate) fn admit_preview(&mut self, draws: &[Value]) -> Result<()> {
+        if self.rendered {
+            self.renderer.prepare(draws).map(drop)
+        } else {
+            self.renderer.validate(draws)
+        }
+        .map_err(|e| Fault::new("render_prepare", "preview", e.to_string()))
+    }
     pub(crate) fn render_capture_target(
         &mut self,
         draws: &[Value],
@@ -193,6 +202,15 @@ pub struct Simulation<'a> {
     last_draws: Arc<Vec<Value>>,
 }
 impl<'a> Simulation<'a> {
+    #[cfg(fluxr_dev_overlay)]
+    pub fn presentation(&self) -> &[Value] {
+        &self.last_draws
+    }
+    #[cfg(fluxr_dev_overlay)]
+    pub fn swap_presentation(&mut self, saved: &mut (u128, Arc<Vec<Value>>)) {
+        std::mem::swap(&mut self.debt, &mut saved.0);
+        std::mem::swap(&mut self.last_draws, &mut saved.1);
+    }
     pub fn new(game: &'a mut Game, configuration: Configuration) -> Result<Self> {
         configuration.validate()?;
         if game.stopped || !game.world.alive.load(std::sync::atomic::Ordering::Acquire) {

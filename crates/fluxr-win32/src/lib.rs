@@ -141,6 +141,9 @@ struct Selection {
 }
 #[derive(Debug, Deserialize)]
 struct Frame {
+    #[cfg(fluxr_dev_overlay)]
+    #[serde(default)]
+    dev_overlay: Value,
     /// Select graphite colors for a newly created window.
     #[serde(default)]
     graphite: bool,
@@ -183,6 +186,14 @@ struct Frame {
     #[serde(default)]
     close: bool,
 }
+/// Ask Windows to display its system touch keyboard for the foreground editor.
+#[cfg(all(windows, fluxr_dev_overlay))]
+pub fn show_touch_keyboard(parent: isize) -> std::result::Result<(), String> {
+    development_keyboard::show(parent)
+}
+#[cfg(all(windows, fluxr_dev_overlay))]
+#[path = "../../../src/dev_overlay/windows_keyboard.rs"]
+mod development_keyboard;
 fn parse(value: Value) -> Result<Frame> {
     let frame: Frame = serde_json::from_value(value)?;
     if frame.selection.as_ref().is_some_and(|s| s.start > s.end) {

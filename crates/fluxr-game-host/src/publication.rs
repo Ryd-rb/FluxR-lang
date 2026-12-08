@@ -413,6 +413,49 @@ pub struct Coordinator {
     rejected: u64,
 }
 impl Coordinator {
+    /// Trial-evaluate on a captured world. Keep the draw list for paused presentation
+    /// and discard the trial state, RNG and staged service commands.
+    #[cfg(fluxr_dev_overlay)]
+    pub fn interactive_preview(
+        &mut self,
+        request: PrepareRequest,
+        compiler: [u8; 32],
+        effects: &mut crate::simulation::Effects,
+    ) -> Result<Arc<Vec<fluxr::structured::Value>>> {
+        if !self.queue.is_empty() {
+            return Err(fault("busy", "another publication is pending"));
+        }
+        let patch = self.capture().prepare_request(request, compiler)?;
+        let mut world = self.game.world.clone();
+        world.pin.code_revision = patch.revision.clone();
+        let preview = patch.code.prepare(self.game.limits)?.evaluate(&world)?;
+        effects.admit_preview(&preview.draws)?;
+        self.queue(patch)?;
+        let decision = self
+            .activate_next()
+            .ok_or_else(|| fault("preview", "empty queue"))?;
+        if !decision.accepted {
+            return Err(fault("preview", decision.message));
+        }
+        Ok(preview.draws)
+    }
+    #[cfg(fluxr_dev_overlay)]
+    pub async fn interactive_segment<T>(
+        &mut self,
+        run: impl AsyncFnOnce(&mut crate::simulation::Simulation<'_>) -> T,
+    ) -> Result<T> {
+        self.reserve()?;
+        let mut simulation =
+            crate::simulation::Simulation::new(&mut self.game, Default::default())?;
+        let value = run(&mut simulation).await;
+        drop(simulation);
+        self.refresh(self.active.memory.clone(), self.active.events.clone());
+        Ok(value)
+    }
+    #[cfg(fluxr_dev_overlay)]
+    pub fn finish_interactive(self) -> Game {
+        self.game
+    }
     /// A deterministic tool pause/input acknowledgement is a freshness boundary.
     /// Uses the same retained generation admission and observation publication.
     pub(crate) fn control_boundary(&mut self) -> Result<()> {
