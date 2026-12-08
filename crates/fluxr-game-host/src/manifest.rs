@@ -32,12 +32,44 @@ pub struct Manifest {
 struct Catalog {
     schema: String,
     resources: Vec<String>,
+    #[serde(default, deserialize_with = "unique_imports")]
+    imports: std::collections::BTreeMap<u64, crate::assets::Source>,
+}
+
+fn unique_imports<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<std::collections::BTreeMap<u64, crate::assets::Source>, D::Error> {
+    struct Imports;
+    impl<'de> serde::de::Visitor<'de> for Imports {
+        type Value = std::collections::BTreeMap<u64, crate::assets::Source>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a bounded catalog of unique asset IDs")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            use serde::de::Error;
+            let mut result = std::collections::BTreeMap::new();
+            while let Some((id, source)) = map.next_entry()? {
+                if result.len() >= crate::presentation::MAX_ASSETS {
+                    return Err(A::Error::custom("asset catalog bound"));
+                }
+                if result.insert(id, source).is_some() {
+                    return Err(A::Error::custom("duplicate asset ID"));
+                }
+            }
+            Ok(result)
+        }
+    }
+    de.deserialize_map(Imports)
 }
 
 #[derive(Clone)]
 pub struct Assets {
     pub root: PathBuf,
     pub catalog: Vec<u8>,
+    pub imports: std::collections::BTreeMap<u64, crate::assets::Source>,
 }
 
 pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
@@ -181,11 +213,38 @@ impl Manifest {
         let catalog = read(&child(&asset_root, &manifest.asset_catalog)?, 16384)?;
         let decoded: Catalog = serde_json::from_slice(&catalog)
             .map_err(|e| Fault::new("assets", "load", e.to_string()))?;
-        if decoded.schema != "fluxr-game-primitives-v1" || decoded.resources != ["unit-box"] {
+        let schema_ok = match decoded.schema.as_str() {
+            "fluxr-game-primitives-v1" => decoded.imports.is_empty(),
+            "fluxr-game-assets-v1" => !decoded.imports.is_empty(),
+            _ => false,
+        };
+        if !schema_ok
+            || decoded.resources != ["unit-box"]
+            || decoded.imports.len() > crate::presentation::MAX_ASSETS
+            || decoded.imports.iter().any(|(id, source)| {
+                *id == 0
+                    || !source.semantic
+                    || (source.format == fluxr::native_runtime::asset_data::Format::Glb
+                        && *id >= 512)
+                    || source.format == fluxr::native_runtime::asset_data::Format::Texture
+            })
+        {
             return Err(Fault::new(
                 "capability",
                 "load",
-                "this host preloads only the unit-box primitive; asset import requires a different host capability",
+                "bounded semantic rigid/audio catalog required; unit-box remains resource zero",
+            ));
+        }
+        if !decoded.imports.is_empty()
+            && !manifest
+                .required_capabilities
+                .iter()
+                .any(|cap| cap == "assets.catalog")
+        {
+            return Err(Fault::new(
+                "capability",
+                "load",
+                "imported catalog requires assets.catalog capability",
             ));
         }
         Ok((
@@ -194,6 +253,7 @@ impl Manifest {
             Assets {
                 root: asset_root,
                 catalog,
+                imports: decoded.imports,
             },
         ))
     }

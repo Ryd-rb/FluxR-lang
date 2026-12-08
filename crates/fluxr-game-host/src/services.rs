@@ -16,6 +16,7 @@ pub struct Services {
     pub rng: u64,
     remaining: usize,
     pub physics: crate::physics::Physics,
+    pub(crate) presentation: crate::presentation::Transaction,
     staged_physics: Option<crate::physics::PreparedPhysics>,
 }
 
@@ -23,6 +24,7 @@ impl Services {
     pub fn new(owner: Owner, seed: u64) -> Result<Self> {
         let physics = crate::physics::Physics::new(owner.clone()).map_err(Fault::api)?;
         let staged_physics = Some(physics.prepare());
+        let presentation = crate::presentation::Transaction::new(owner.clone())?;
         let mut resources = Arena::new(owner, 1).map_err(Fault::api)?;
         let primitive = resources.insert(Kind::Asset, 1, ()).map_err(Fault::api)?;
         Ok(Self {
@@ -34,6 +36,7 @@ impl Services {
             rng: seed,
             remaining: 256,
             physics,
+            presentation,
             staged_physics,
         })
     }
@@ -42,6 +45,7 @@ impl Services {
         if !input.iter().all(|v| v.is_finite()) {
             return Err(Fault::new("input", "input", "input axes must be finite"));
         }
+        self.presentation.begin()?;
         self.input = input;
         self.input_snapshot = crate::input::InputSnapshot {
             axes: input.map(f32::to_bits),
@@ -61,12 +65,14 @@ impl Services {
         staged.seal().map_err(Fault::api)?;
         let observation = Arc::new(staged.observation().map_err(Fault::api)?);
         self.physics.commit(staged).map_err(Fault::api)?;
+        self.presentation.discard();
         Ok(observation)
     }
     pub fn cleanup(&mut self) {
         self.resources.expire();
         self.physics.cleanup();
         self.staged_physics = None;
+        self.presentation.discard();
     }
     pub fn begin_generation(&mut self, input: [f32; 4], rng: u64, generation: u64) -> Result<()> {
         self.physics
@@ -91,6 +97,7 @@ impl Services {
     }
     pub fn discard_native_transaction(&mut self) {
         self.staged_physics = None;
+        self.presentation.discard();
     }
     pub fn begin_evaluation(
         &mut self,
@@ -122,6 +129,7 @@ impl Services {
             } else {
                 [0.; 4]
             };
+            self.presentation.begin()?;
             self.input = axes;
             self.input_snapshot = world.input.clone();
             self.rng = world.rng;
@@ -133,6 +141,44 @@ impl Services {
 }
 
 pub fn register(runtime: &Runtime, services: &Arc<Mutex<Services>>) -> Result<()> {
+    for descriptor in game_api::descriptors()
+        .into_iter()
+        .filter(|d| matches!(d.name, "game_asset_lookup" | "game_audio_play"))
+    {
+        let staged = services.clone();
+        runtime
+            .register_host(
+                descriptor.name,
+                descriptor.params.iter().map(|p| p.ty.clone()).collect(),
+                descriptor.result.ty.clone(),
+                move |args| {
+                    let fail = |e: game_api::ApiError| RuntimeError::new(e.code(), e.to_string());
+                    let mut world = staged.lock().map_err(|_| fail(game_api::ApiError::Busy))?;
+                    world
+                        .resources
+                        .get(world.primitive, Kind::Asset)
+                        .map_err(fail)?;
+                    if world.remaining == 0 {
+                        return Err(fail(game_api::ApiError::Busy));
+                    }
+                    world.remaining -= 1;
+                    if args.len() != descriptor.params.len() {
+                        return Err(fail(game_api::ApiError::Shape));
+                    }
+                    for (field, value) in descriptor.params.iter().zip(args) {
+                        game_api::validate_field(field, value).map_err(fail)?;
+                    }
+                    let result = world
+                        .presentation
+                        .invoke(descriptor.name, args)
+                        .map_err(fail)?;
+                    game_api::validate_field(&descriptor.result, &result).map_err(fail)?;
+                    Ok(result)
+                },
+            )
+            .map_err(Fault::runtime)?;
+    }
+
     for descriptor in game_api::descriptors()
         .into_iter()
         .filter(|d| supports(d.name))

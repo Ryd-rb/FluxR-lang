@@ -378,6 +378,26 @@
       ]
     },
     {
+      "name": "game_asset_lookup",
+      "params": [
+        {
+          "name": "asset_id",
+          "type": "uint"
+        }
+      ],
+      "result": {
+        "name": "asset",
+        "type": "uint",
+        "handle": "Asset"
+      },
+      "effect": "Snapshot",
+      "permission": "assets",
+      "behavior": "Look up an already committed catalog resource in the captured world. Absent/loading resources fail explicitly. This bounded query performs no import, I/O, device operation or job launch.",
+      "example": [
+        1
+      ]
+    },
+    {
       "name": "game_asset_request",
       "params": [
         {

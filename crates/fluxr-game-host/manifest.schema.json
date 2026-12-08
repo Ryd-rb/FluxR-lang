@@ -14,7 +14,7 @@
     "asset_root": {"type": "string", "minLength": 1},
     "asset_catalog": {"type": "string", "minLength": 1},
     "state_schema_id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}@v[1-9][0-9]{0,3}$"},
-    "required_capabilities": {"type": "array", "maxItems": 17, "uniqueItems": true, "items": {"enum": ["render.primitives", "game_input_snapshot", "game_random_next", "game_entity_create", "game_entity_snapshot", "game_entity_move", "game_entity_destroy", "game_counter_add", "game_camera_set", "game_physics_query", "game_physics_box", "game_physics_capsule", "game_character_move", "game_character_grounded", "game_physics_ray", "game_physics_events", "game_physics_event_count"]}},
+    "required_capabilities": {"type": "array", "maxItems": 20, "uniqueItems": true, "items": {"enum": ["render.primitives", "game_input_snapshot", "game_random_next", "game_entity_create", "game_entity_snapshot", "game_entity_move", "game_entity_destroy", "game_counter_add", "game_camera_set", "game_physics_query", "game_physics_box", "game_physics_capsule", "game_character_move", "game_character_grounded", "game_physics_ray", "game_physics_events", "game_physics_event_count", "assets.catalog", "game_asset_lookup", "game_audio_play"]}},
     "state_entities": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"type": "array", "maxItems": 16, "items": {"type": "integer", "minimum": 0, "maximum": 65535}}},
     "frame_instructions": {"type": "integer", "minimum": 1, "maximum": 1000000},
     "frame_cells": {"type": "integer", "minimum": 1, "maximum": 1000000}

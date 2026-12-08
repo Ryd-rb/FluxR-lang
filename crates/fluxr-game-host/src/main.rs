@@ -64,6 +64,11 @@ async fn run_frames(
         if is_quit_requested() {
             return Ok(Segment::Closed(true));
         }
+        if !simulation.prepare_presentation(effects)? {
+            next_frame().await;
+            previous = std::time::Instant::now();
+            continue;
+        }
         #[cfg(fluxr_dev_overlay)]
         {
             if panel.session.patch_ready() {
@@ -107,7 +112,7 @@ async fn run_frames(
             emit(
                 "frame_completed",
                 json!({"world_id": tick.world.world_id, "tick": tick.world.tick,
-                    "semantic_hash": tick.semantic_hash, "camera": tick.camera, "draw_intents": tick.draw_intents}),
+                    "semantic_hash": tick.semantic_hash, "camera": tick.camera, "draw_intents": tick.draw_intents, "cues": tick.cues}),
             );
         }
         if outcome.step.ticks.last().is_some_and(|tick| tick.close) {
@@ -160,7 +165,10 @@ async fn replay_rendered(
     };
     let mut simulation = Simulation::new(game, trace.provenance.configuration.clone())?;
     simulation.validate_replay(trace)?;
-    let mut effects = Effects::rendered();
+    let mut effects = Effects::rendered_muted();
+    while !simulation.prepare_presentation(&mut effects)? {
+        next_frame().await;
+    }
     for (n, recorded) in trace.inputs.iter().enumerate() {
         let input = input::authoritative(recorded, physical_input);
         let result = simulation.step(&[input], &mut effects);

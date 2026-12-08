@@ -553,6 +553,14 @@ impl MemoryService {
                     .collect::<Vec<_>>()
                     .into_wire())
             }
+            "game_asset_lookup" => self
+                .arena
+                .iter()
+                .find_map(|(handle, _, _, resource)| {
+                    matches!(resource,Resource::Asset {identity} if *identity==uint(&a[0]))
+                        .then_some(handle.into_wire())
+                })
+                .ok_or(ApiError::StaleHandle),
             "game_asset_request" => {
                 if self.pending_jobs() >= 8 {
                     return Err(ApiError::Busy);

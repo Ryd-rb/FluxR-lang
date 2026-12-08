@@ -53,9 +53,26 @@ impl Configuration {
 pub struct Effects {
     renderer: Renderer,
     rendered: bool,
+    audio_enabled: bool,
     camera: Option<bool>,
+    device: crate::presentation::Device,
+    cues: crate::presentation::CueReceipt,
 }
 impl Effects {
+    /// Call at the frame boundary before any new tick or recorded scene. Native
+    /// projection performs at most one complete pre-admitted upload per call.
+    pub fn prepare_assets(
+        &mut self,
+        stamp: &crate::WorldPin,
+        bindings: Option<&crate::assets::RetainedBindings>,
+    ) -> Result<bool> {
+        self.device
+            .prepare(stamp, bindings, self.rendered, &mut self.renderer)
+    }
+    pub fn cue_receipt(&self) -> &crate::presentation::CueReceipt {
+        &self.cues
+    }
+
     #[cfg(fluxr_dev_overlay)]
     pub(crate) fn admit_preview(&mut self, draws: &[Value]) -> Result<()> {
         if self.rendered {
@@ -153,14 +170,25 @@ impl Effects {
         Self {
             renderer: Renderer::default(),
             rendered: false,
+            audio_enabled: false,
             camera: None,
+            device: Default::default(),
+            cues: Default::default(),
         }
+    }
+    pub fn rendered_muted() -> Self {
+        let mut effects = Self::rendered();
+        effects.audio_enabled = false;
+        effects
     }
     pub fn rendered() -> Self {
         Self {
             renderer: Renderer::default(),
             rendered: true,
+            audio_enabled: true,
             camera: None,
+            device: Default::default(),
+            cues: Default::default(),
         }
     }
 }
@@ -175,6 +203,7 @@ pub struct TickReceipt {
     pub draws: Arc<Vec<Value>>,
     pub close: bool,
     pub camera: Option<bool>,
+    pub cues: crate::presentation::CueReceipt,
 }
 #[derive(Debug, Serialize)]
 pub struct StepReceipt {
@@ -200,6 +229,7 @@ pub struct Simulation<'a> {
     paused: bool,
     debt: u128,
     last_draws: Arc<Vec<Value>>,
+    assets: Option<Arc<crate::assets::RetainedBindings>>,
 }
 impl<'a> Simulation<'a> {
     #[cfg(fluxr_dev_overlay)]
@@ -255,7 +285,24 @@ impl<'a> Simulation<'a> {
             paused: false,
             debt: 0,
             last_draws: Arc::new(vec![]),
+            assets: game.semantic_assets.clone(),
         })
+    }
+    pub fn effect_watermark(&self) -> Result<u64> {
+        let ledger = self
+            .services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "presentation", "service lock poisoned"))?
+            .presentation
+            .ledger();
+        let value = ledger
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "presentation", "effect ledger poisoned"))?
+            .watermark();
+        Ok(value)
+    }
+    pub fn prepare_presentation(&self, effects: &mut Effects) -> Result<bool> {
+        effects.prepare_assets(&self.world.pin, self.assets.as_deref())
     }
     pub fn provenance(&self) -> &replay::Provenance {
         &self.provenance
@@ -428,7 +475,11 @@ impl<'a> Simulation<'a> {
                 fault: Some(fault),
             };
         }
-        self.step(&trace.inputs, effects)
+        let enabled = effects.audio_enabled;
+        effects.audio_enabled = false;
+        let result = self.step(&trace.inputs, effects);
+        effects.audio_enabled = enabled;
+        result
     }
 
     /// Explicit bounded stepping works while paused. Admission is all-or-none;
@@ -460,6 +511,7 @@ impl<'a> Simulation<'a> {
                     draws: self.last_draws.clone(),
                     close: self.world.closed,
                     camera: effects.camera,
+                    cues: effects.cues.clone(),
                 });
             }
             if let Err(mut fault) = outcome {
@@ -473,6 +525,14 @@ impl<'a> Simulation<'a> {
 
     fn tick(&mut self, input: &InputSnapshot, effects: &mut Effects) -> Result<()> {
         effects.camera = None;
+        effects.cues = Default::default();
+        if !self.prepare_presentation(effects)? {
+            return Err(Fault::new(
+                "not_ready",
+                "presentation",
+                "device asset projection pending; prepare before ticking",
+            ));
+        }
         if self.world.closed {
             return Err(Fault::new(
                 "closed",
@@ -492,7 +552,22 @@ impl<'a> Simulation<'a> {
                 input.clone(),
             )),
         )?;
+        if effects.audio_enabled {
+            let ledger = self
+                .services
+                .lock()
+                .map_err(|_| Fault::new("poisoned", "presentation", "service lock poisoned"))?
+                .presentation
+                .ledger();
+            // The simulation's exclusive world borrow prevents another owner
+            // from consuming this ledger between admission and dispatch.
+            ledger
+                .lock()
+                .map_err(|_| Fault::new("poisoned", "presentation", "effect ledger poisoned"))?
+                .admit(candidate.cues.len())?;
+        }
         let draws = candidate.draws.clone();
+        let intents = Arc::new(candidate.cues.clone());
         let render_fault = |e: Box<dyn std::error::Error>| {
             Fault::new("render_prepare", "render_prepare", e.to_string())
         };
@@ -500,16 +575,46 @@ impl<'a> Simulation<'a> {
             let render = effects.renderer.prepare(&draws).map_err(render_fault)?;
             self.world.closed = self.world.commit(candidate)?;
             self.last_draws = draws;
+            effects.cues = crate::presentation::CueReceipt {
+                intents: intents.clone(),
+                delivery: "suppressed",
+                irreversible_ids: vec![],
+            };
+            let batch = self
+                .services
+                .lock()
+                .map_err(|_| Fault::new("poisoned", "presentation", "service lock poisoned"))?
+                .presentation
+                .take(&self.world.pin)?;
             let receipt = render.dispatch().map_err(|e| {
                 let mut fault = Fault::new("effect_dispatch", "render_dispatch", e.to_string());
                 fault.committed = true;
                 fault
             })?;
             effects.camera = Some(receipt.camera);
+            effects.cues = effects
+                .device
+                .dispatch(batch, effects.audio_enabled)
+                .map_err(|mut fault| {
+                    fault.committed = true;
+                    fault
+                })?;
         } else {
             effects.renderer.validate(&draws).map_err(render_fault)?;
             self.world.closed = self.world.commit(candidate)?;
             self.last_draws = draws;
+            effects.cues = crate::presentation::CueReceipt {
+                intents: intents.clone(),
+                delivery: "suppressed",
+                irreversible_ids: vec![],
+            };
+            let batch = self
+                .services
+                .lock()
+                .map_err(|_| Fault::new("poisoned", "presentation", "service lock poisoned"))?
+                .presentation
+                .take(&self.world.pin)?;
+            effects.cues = effects.device.dispatch(batch, false)?;
         }
         Ok(())
     }
@@ -517,6 +622,13 @@ impl<'a> Simulation<'a> {
     /// Re-presenting the committed scene does no gameplay work and consumes no
     /// RNG. Useful above/below simulation rate; no interpolation mutates state.
     pub fn present(&self, effects: &mut Effects) -> Result<()> {
+        if !self.prepare_presentation(effects)? {
+            return Err(Fault::new(
+                "not_ready",
+                "presentation",
+                "device asset projection pending",
+            ));
+        }
         if !effects.rendered || self.last_draws.is_empty() {
             return Ok(());
         }

@@ -27,6 +27,7 @@ fn native_identity() -> String {
         include_bytes!("src/lib.rs").as_slice(),
         include_bytes!("src/main.rs").as_slice(),
         include_bytes!("src/services.rs").as_slice(),
+        include_bytes!("src/presentation.rs").as_slice(),
         include_bytes!("src/physics.rs").as_slice(),
         include_bytes!("Cargo.lock").as_slice(),
         include_bytes!("src/input.rs").as_slice(),

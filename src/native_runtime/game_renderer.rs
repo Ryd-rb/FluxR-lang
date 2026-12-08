@@ -60,6 +60,10 @@ impl Renderer {
         self.pins.insert(index, owner);
         Ok(())
     }
+    pub fn clear_cpu_assets(&mut self) {
+        self.catalog.clear_models();
+        self.pins.clear();
+    }
     pub fn clear_assets(&mut self) {
         unsafe {
             macroquad::window::get_internal_gl().flush();

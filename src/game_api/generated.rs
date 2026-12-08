@@ -14,6 +14,7 @@ ServiceDescriptor { name: "game_audio_play", params: vec![Field { ty: Type::U64,
 ServiceDescriptor { name: "game_random_next", params: vec![], result: Field { ty: Type::U64, handle: None, max: 0 }, effect: Effect::Transaction, permission: "gameplay" },
 ServiceDescriptor { name: "game_physics_impulse", params: vec![Field { ty: Type::U64, handle: Some(Kind::Entity), max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 }], result: Field { ty: Type::Unit, handle: None, max: 0 }, effect: Effect::Transaction, permission: "physics" },
 ServiceDescriptor { name: "game_physics_query", params: vec![Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 },Field { ty: Type::F32, handle: None, max: 0 }], result: Field { ty: Type::List(Box::new(Type::U64)), handle: Some(Kind::Entity), max: 256 }, effect: Effect::Snapshot, permission: "physics" },
+ServiceDescriptor { name: "game_asset_lookup", params: vec![Field { ty: Type::U64, handle: None, max: 0 }], result: Field { ty: Type::U64, handle: Some(Kind::Asset), max: 0 }, effect: Effect::Snapshot, permission: "assets" },
 ServiceDescriptor { name: "game_asset_request", params: vec![Field { ty: Type::U64, handle: None, max: 0 }], result: Field { ty: Type::U64, handle: Some(Kind::Ticket), max: 0 }, effect: Effect::Job, permission: "assets" },
 ServiceDescriptor { name: "game_job_poll", params: vec![Field { ty: Type::U64, handle: Some(Kind::Ticket), max: 0 }], result: Field { ty: Type::U64, handle: None, max: 0 }, effect: Effect::Snapshot, permission: "jobs" },
 ServiceDescriptor { name: "game_asset_resolve", params: vec![Field { ty: Type::U64, handle: Some(Kind::Ticket), max: 0 }], result: Field { ty: Type::U64, handle: Some(Kind::Asset), max: 0 }, effect: Effect::Transaction, permission: "assets" },
@@ -41,6 +42,7 @@ pub fn game_audio_play(&mut self, asset: Handle, gain: f32) -> Result<Handle, Ap
 pub fn game_random_next(&mut self) -> Result<u64, ApiError> { FromWire::from_wire(self.invoke("game_random_next", &[])?) }
 pub fn game_physics_impulse(&mut self, entity: Handle, x: f32, y: f32, z: f32) -> Result<(), ApiError> { FromWire::from_wire(self.invoke("game_physics_impulse", &[entity.into_wire(), x.into_wire(), y.into_wire(), z.into_wire()])?) }
 pub fn game_physics_query(&mut self, x: f32, y: f32, z: f32, radius: f32) -> Result<Vec<Handle>, ApiError> { FromWire::from_wire(self.invoke("game_physics_query", &[x.into_wire(), y.into_wire(), z.into_wire(), radius.into_wire()])?) }
+pub fn game_asset_lookup(&mut self, asset_id: u64) -> Result<Handle, ApiError> { FromWire::from_wire(self.invoke("game_asset_lookup", &[asset_id.into_wire()])?) }
 pub fn game_asset_request(&mut self, asset_id: u64) -> Result<Handle, ApiError> { FromWire::from_wire(self.invoke("game_asset_request", &[asset_id.into_wire()])?) }
 pub fn game_job_poll(&mut self, ticket: Handle) -> Result<u64, ApiError> { FromWire::from_wire(self.invoke("game_job_poll", &[ticket.into_wire()])?) }
 pub fn game_asset_resolve(&mut self, ticket: Handle) -> Result<Handle, ApiError> { FromWire::from_wire(self.invoke("game_asset_resolve", &[ticket.into_wire()])?) }
@@ -85,6 +87,7 @@ match name {
 "game_entity_create" => remap(&mut staged, Kind::Entity)?,
 "game_audio_play" => remap(&mut staged, Kind::Ticket)?,
 "game_physics_query" => { if let Value::List(items) = &mut staged { for v in Arc::make_mut(items) { remap(v, Kind::Entity)?; } } },
+"game_asset_lookup" => remap(&mut staged, Kind::Asset)?,
 "game_asset_request" => remap(&mut staged, Kind::Ticket)?,
 "game_asset_resolve" => remap(&mut staged, Kind::Asset)?,
 "game_physics_ray" => { if let Value::List(items) = &mut staged { for v in Arc::make_mut(items) { remap(v, Kind::Entity)?; } } },
