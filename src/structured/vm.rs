@@ -270,13 +270,77 @@ impl Module {
 /// The execution route that produced an invocation's result. A prepared native
 /// function is not proof of a hit: declined invocations report `Portable` after
 /// replaying the unchanged evaluator. `PrecompiledScan` is not generated code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExecutionRoute {
     Portable,
     AheadOfTime,
     NativeScalar,
     TypedJit,
     PrecompiledScan,
+}
+
+/// Version 1 reason vocabulary. Missing backend provenance stays unclassified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackReason {
+    FeatureDisabled,
+    PlatformUnsupported,
+    PreparationUnavailableUnclassified,
+    InvocationDeclinedUnclassified,
+    HostEffectsForcedPortable,
+    InvocationRejected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptTiming {
+    Absent,
+    NotSampled,
+    Unsupported,
+    Measured,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Attribution {
+    /// None means rejection before an evaluator was entered.
+    pub route: Option<ExecutionRoute>,
+    pub fallback: Option<FallbackReason>,
+    pub native_attempts: u8,
+    /// Aggregate attempt time, not an additional completed invocation. None
+    /// means no attempt or clock sampling disabled/unsupported, never zero.
+    pub native_attempt_ns: Option<u64>,
+    pub native_attempt_timing: AttemptTiming,
+}
+impl Attribution {
+    pub fn portable(reason: FallbackReason) -> Self {
+        Self {
+            route: Some(ExecutionRoute::Portable),
+            fallback: Some(reason),
+            native_attempts: 0,
+            native_attempt_ns: None,
+            native_attempt_timing: AttemptTiming::Absent,
+        }
+    }
+}
+fn unavailable_native_reason() -> FallbackReason {
+    if !cfg!(feature = "native-jit") {
+        FallbackReason::FeatureDisabled
+    } else if !cfg!(all(
+        target_arch = "x86_64",
+        any(
+            target_os = "windows",
+            all(
+                feature = "typed-jit",
+                target_os = "linux",
+                target_env = "gnu"
+            )
+        )
+    )) {
+        FallbackReason::PlatformUnsupported
+    } else {
+        FallbackReason::PreparationUnavailableUnclassified
+    }
 }
 
 /// A pre-resolved export belonging to one immutable module. Shared calls use
@@ -335,6 +399,31 @@ impl PreparedCall<'_> {
         result
     }
 
+    pub fn run_with_host_attribution(
+        &self,
+        inputs: &[Value],
+        arguments: &[Value],
+        limits: Limits,
+        workspace: &mut Workspace,
+        host: &dyn HostServices,
+    ) -> (Result<Value, Error>, Attribution) {
+        let entered = inputs.len() == self.module.interface.inputs.len()
+            && arguments.len() == self.code.params.len();
+        let result = self.run_with_host(inputs, arguments, limits, workspace, host);
+        let attribution = if entered {
+            Attribution::portable(FallbackReason::HostEffectsForcedPortable)
+        } else {
+            Attribution {
+                route: None,
+                fallback: Some(FallbackReason::InvocationRejected),
+                native_attempts: 0,
+                native_attempt_ns: None,
+                native_attempt_timing: AttemptTiming::Absent,
+            }
+        };
+        (result, attribution)
+    }
+
     #[inline]
     pub fn run(
         &self,
@@ -365,6 +454,41 @@ impl PreparedCall<'_> {
         limits: Limits,
         workspace: &mut Workspace,
     ) -> (Result<Value, Error>, ExecutionRoute) {
+        let (value, attribution) = self.run_with_attribution(inputs, arguments, limits, workspace);
+        (value, attribution.route.unwrap_or(ExecutionRoute::Portable))
+    }
+
+    /// The same execution, with proven decline provenance. No timing, locks,
+    /// extra execution, or semantic budget charges are introduced here.
+    pub fn run_with_attribution(
+        &self,
+        inputs: &[Value],
+        arguments: &[Value],
+        limits: Limits,
+        workspace: &mut Workspace,
+    ) -> (Result<Value, Error>, Attribution) {
+        self.run_attributed(inputs, arguments, limits, workspace, false)
+    }
+
+    /// Opt-in real-clock native attempt intervals. Attempt timing is nested in
+    /// total execution duration and must not be added to it.
+    pub fn run_with_observation(
+        &self,
+        inputs: &[Value],
+        arguments: &[Value],
+        limits: Limits,
+        workspace: &mut Workspace,
+    ) -> (Result<Value, Error>, Attribution) {
+        self.run_attributed(inputs, arguments, limits, workspace, true)
+    }
+    fn run_attributed(
+        &self,
+        inputs: &[Value],
+        arguments: &[Value],
+        limits: Limits,
+        workspace: &mut Workspace,
+        _measure: bool,
+    ) -> (Result<Value, Error>, Attribution) {
         if inputs.len() != self.module.interface.inputs.len()
             || arguments.len() != self.code.params.len()
         {
@@ -373,7 +497,13 @@ impl PreparedCall<'_> {
                     DiagnosticCode::TypeMismatch,
                     "host argument or input count differs from interface",
                 )),
-                ExecutionRoute::Portable,
+                Attribution {
+                    route: None,
+                    fallback: Some(FallbackReason::InvocationRejected),
+                    native_attempts: 0,
+                    native_attempt_ns: None,
+                    native_attempt_timing: AttemptTiming::Absent,
+                },
             );
         }
         let invocation = Invocation {
@@ -382,19 +512,61 @@ impl PreparedCall<'_> {
             arguments,
             limits,
         };
+        #[allow(unused_mut)]
+        let mut attribution = Attribution::portable(unavailable_native_reason());
         #[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
-        if let Some(Ok(value)) = self.scalar.and_then(|native| native.run(&invocation)) {
-            return (Ok(value), ExecutionRoute::NativeScalar);
+        if let Some(native) = self.scalar {
+            attribution.native_attempts += 1;
+            attribution.native_attempt_timing = if _measure {
+                AttemptTiming::Measured
+            } else {
+                AttemptTiming::NotSampled
+            };
+            attribution.fallback = Some(FallbackReason::InvocationDeclinedUnclassified);
+            let start = _measure.then(std::time::Instant::now);
+            let result = native.run(&invocation);
+            if let Some(start) = start {
+                attribution.native_attempt_ns =
+                    Some(start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+            }
+            if let Some(Ok(value)) = result {
+                attribution.route = Some(ExecutionRoute::NativeScalar);
+                attribution.fallback = None;
+                return (Ok(value), attribution);
+            }
         }
         #[cfg(all(
             feature = "typed-jit",
             target_arch = "x86_64",
             any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
         ))]
-        if let Some(native) = self.typed
-            && let Some(value) = native.run(&invocation)
-        {
-            return (Ok(value), native.route());
+        if let Some(native) = self.typed {
+            attribution.native_attempts += 1;
+            attribution.native_attempt_timing = if _measure {
+                AttemptTiming::Measured
+            } else {
+                AttemptTiming::NotSampled
+            };
+            attribution.fallback = Some(FallbackReason::InvocationDeclinedUnclassified);
+            let start = _measure.then(std::time::Instant::now);
+            let result = native.run(&invocation);
+            if let Some(start) = start {
+                let ns = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                attribution.native_attempt_ns = Some(
+                    attribution
+                        .native_attempt_ns
+                        .unwrap_or(0)
+                        .saturating_add(ns),
+                );
+            }
+            if let Some(value) = result {
+                attribution.route = Some(native.route());
+                // A previous tier may have declined even when this tier hits.
+                if attribution.native_attempts == 1 {
+                    attribution.fallback = None;
+                }
+                return (Ok(value), attribution);
+            }
         }
         // A speculative failure performs no externally visible effects. Replay
         // preserves the original admission/evaluation/first-trap schedule. No
@@ -407,7 +579,7 @@ impl PreparedCall<'_> {
                 self.code,
                 false,
             ),
-            ExecutionRoute::Portable,
+            attribution,
         )
     }
 }

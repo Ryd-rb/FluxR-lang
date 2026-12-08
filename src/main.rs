@@ -1,5 +1,6 @@
 mod diagnostics_cli;
 mod migration;
+mod observability_cli;
 mod structured_cli;
 mod unified_cli;
 
@@ -76,6 +77,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if let [command, rest @ ..] = args
+        && command == "observe-json"
+    {
+        return observability_cli::run(rest);
+    }
     if let [command, rest @ ..] = args
         && command == "check-json"
     {
