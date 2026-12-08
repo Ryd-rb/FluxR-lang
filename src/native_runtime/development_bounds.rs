@@ -56,7 +56,7 @@ pub(in crate::native_runtime) fn components(
                 camera = None;
                 continue;
             }
-            Draw::Clear(_) => continue,
+            Draw::Clear(_) => ("background", Some(viewport)),
             Draw::Rect(r, _) | Draw::Border(r, _) => (
                 "rectangle",
                 Some(Region {
@@ -90,7 +90,15 @@ pub(in crate::native_runtime) fn components(
                     }),
                 )
             }
-            Draw::Stroke(points, _, _) => ("stroke", bounds(points)),
+            Draw::Stroke(points, width, _) => (
+                "stroke",
+                bounds(points).map(|r| Region {
+                    x: r.x - width * 0.5,
+                    y: r.y - width * 0.5,
+                    width: r.width + width,
+                    height: r.height + width,
+                }),
+            ),
             Draw::Box(at, s, _) => (
                 "box",
                 bounds(corners(at, s).into_iter().filter_map(projected)),
