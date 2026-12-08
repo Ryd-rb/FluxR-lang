@@ -113,7 +113,9 @@ impl Identity {
     pub fn bounded(self) -> Result<Arc<Self>, &'static str> {
         bounded_json(&self, MAX_IDENTITY_BYTES)
             .map_err(|_| "telemetry identity exceeds byte limit")?;
-        Ok(Arc::new(self))
+        // Clone into compact owner storage: encoded length alone cannot bound
+        // caller-controlled spare String/Vec capacity retained by an Arc.
+        Ok(Arc::new(self.clone()))
     }
 }
 #[derive(Clone, Debug, Serialize)]
@@ -335,7 +337,7 @@ impl Recorder {
             self.summary.sampled_out = self.summary.sampled_out.saturating_add(1);
             return;
         }
-        let event = Event {
+        let mut event = Event {
             sequence,
             timestamp,
             duration,
@@ -350,6 +352,13 @@ impl Recorder {
             self.summary.oversize = self.summary.oversize.saturating_add(1);
             self.summary.dropped = self.summary.dropped.saturating_add(1);
             return;
+        }
+        // Hooks can construct Arc<Identity> directly, bypassing bounded().
+        // Retain compact copies of all variable-size payloads, including the
+        // source identity behind a diagnostic's otherwise shallow Arc clone.
+        event.identity = Arc::new((*event.identity).clone());
+        if let Some(location) = event.diagnostic.as_mut().and_then(|d| d.primary.as_mut()) {
+            location.source = Arc::new((*location.source).clone());
         }
         let p = &mut self.summary.phases[phase as usize];
         p.events = p.events.saturating_add(1);

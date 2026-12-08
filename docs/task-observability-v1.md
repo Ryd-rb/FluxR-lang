@@ -37,8 +37,8 @@ canonical module bytes. The older `fluxr::telemetry` schema/readers remain intac
   next cursor, cursor-gap flag and lifetime aggregate summary. `inspect_json`
   enforces a 512 KiB response ceiling. Envelope cursors, timestamps and duration
   values are canonical decimal strings. Native attempt nanoseconds and summary
-  counts are JSON integers (Rust u64; consumers must preserve integer precision). Cursors are owner-local and
-  cannot be used across sessions or clocks.
+  counts are JSON integers (Rust u64; consumers must preserve integer precision).
+  Cursors are owner-local and cannot be used across sessions or clocks.
 
 Events retain at most 64 KiB + 2048 encoded bytes. The bounded serializer stops
 before overflow. Events retain no checked result, arguments, state cells, host
@@ -49,7 +49,9 @@ Runtime configuration/ceiling errors do not invent a structured checked
 diagnostic reference. A null reference means unavailable, never success.
 
 Memory ownership is bounded by the configured event count and per-event payload
-limit; identities use immutable Arcs. Eviction releases the recorder's ownership.
+limit; identities use immutable Arcs backed by compact payload copies. The
+recorder also compacts diagnostic source identities, so oversized caller spare
+capacity cannot escape the retained payload bound. Eviction releases ownership.
 Each retained event may own a different bounded identity. There is no global
 hot-path lock and no unbounded history/map. Encoding, identity/context clones and
 bounded event allocations are real overhead; this API is not allocation-free.
@@ -185,14 +187,15 @@ returns an enum. Compare enabled versus disabled observation on the same API for
 instrumentation overhead; direct-API numbers are a separately labeled reference.
 Each overhead batch also counts actual returned route witnesses in every mode.
 
-Qualification on Windows x64, release, `typed-jit,host-transport` observed scalar
-native witnesses for all 600000 measured workload calls. Medians of five batch
-averages (20000 calls each) were 24.995 ns disabled versus 1495.575 ns enabled at
-prepared entry, and 44.785 ns disabled versus 2355.430 ns enabled at snapshot
-entry. These are batch elapsed/call arithmetic, not individual-call latency
-percentiles. The enabled-minus-disabled differences were 1.471 and 2.311 us per
-call respectively; enabled tracing includes bounded JSON encoding, identity work and clock reads. This is measured observation overhead, not a game
-iteration benchmark or a pre-change runtime speed comparison. The retained
-FLX-023 evidence includes raw alternating-order batches, sample counts, build
-artifacts, clock/profiler limits and an actual CLI phase report. Unexecuted
-platforms and unhooked queue/service/visible-frame phases remain unmeasured.
+Qualification measurements are retained in the FLX-023 evidence with exact
+binary identity, sample counts, raw batches and clock/profiler limitations.
+
+Final Windows x64 release qualification (`typed-jit,host-transport`) observed
+600000 scalar-native workload calls. Medians of five batch elapsed/call averages
+(20000 calls each) were 25.415 ns disabled versus 1762.615 ns enabled at prepared
+entry and 47.110 ns disabled versus 2818.180 ns enabled at snapshot entry. The
+enabled-minus-disabled differences were 1.737 and 2.771 us per call respectively.
+These are batch averages, not individual-call percentiles. Enabled tracing
+includes bounded encoding, compact payload copies and clock reads. This tiny
+scalar workload does not establish representative game or end-to-visible latency.
+The retained final overhead report includes all batches and actual route counts.

@@ -1071,3 +1071,100 @@ fn typed_jit_and_precompiled_scan_remain_distinct_execution_witnesses() {
         Some(FallbackReason::InvocationDeclinedUnclassified)
     );
 }
+
+#[test]
+fn retained_payloads_do_not_keep_caller_spare_capacity_or_source_arcs() {
+    use fluxr::structured::diagnostics::{
+        ByteSpan, DiagnosticCode, SourceIdentity, SourceLocation,
+    };
+    let mut export = String::with_capacity(1024 * 1024);
+    export.push('x');
+    let id = Arc::new(Identity {
+        module: None,
+        source_sha256: None,
+        export,
+        interface_sha256: None,
+        context: None,
+    });
+    let old_id = Arc::downgrade(&id);
+    let mut document = String::with_capacity(1024 * 1024);
+    document.push('d');
+    let source = Arc::new(SourceIdentity {
+        document,
+        revision: "a".repeat(64),
+    });
+    let old_source = Arc::downgrade(&source);
+    let diagnostic = Some(DiagnosticRef {
+        code: DiagnosticCode::Bounds,
+        primary: Some(SourceLocation {
+            source,
+            span: ByteSpan { start: 0, end: 0 },
+        }),
+    });
+    let mut t = recorder(1, 1);
+    t.finish(
+        id,
+        Phase::StepExecution,
+        None,
+        Outcome::Failure,
+        None,
+        diagnostic,
+    );
+    assert!(old_id.upgrade().is_none());
+    assert!(old_source.upgrade().is_none());
+    let page = t.recent(0, 1);
+    assert!(page.events[0].identity.export.capacity() < MAX_IDENTITY_BYTES);
+    assert!(
+        page.events[0]
+            .diagnostic
+            .as_ref()
+            .unwrap()
+            .primary
+            .as_ref()
+            .unwrap()
+            .source
+            .document
+            .capacity()
+            < MAX_IDENTITY_BYTES
+    );
+    let mut export = String::with_capacity(1024 * 1024);
+    export.push('x');
+    let id = Identity {
+        module: None,
+        source_sha256: None,
+        export,
+        interface_sha256: None,
+        context: None,
+    }
+    .bounded()
+    .unwrap();
+    assert!(id.export.capacity() < MAX_IDENTITY_BYTES);
+    let r = Runtime::new();
+    r.install(
+        "task",
+        None,
+        include_str!("../examples/tasks/bounded_counter.fluxr"),
+    )
+    .unwrap();
+    let (_, mut context) = task_fixture(&r, "one");
+    context.world.code_revision.modules.reserve(10000);
+    let id = Identity {
+        module: None,
+        source_sha256: None,
+        export: "step".into(),
+        interface_sha256: None,
+        context: Some(context),
+    }
+    .bounded()
+    .unwrap();
+    assert!(
+        id.context
+            .as_ref()
+            .unwrap()
+            .world
+            .code_revision
+            .modules
+            .capacity()
+            < 1024
+    );
+}
