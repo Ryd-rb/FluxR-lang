@@ -177,8 +177,35 @@ fn boundary_capture_preserves_newer_game_task_rng_and_event_progress() {
     step(&mut c, &id, 4);
     let t = plan(&mut c, &id, GM, Default::default());
     // Both game and task advance AFTER off-thread preparation.
-    tick(&mut c);
+    c.simulate(Default::default(), |s| {
+        let input = fluxr_game_host::input::InputSnapshot {
+            events: vec![
+                fluxr_game_host::input::BoundaryEvent {
+                    sequence: 1,
+                    kind: "first".into(),
+                    value: 7,
+                },
+                fluxr_game_host::input::BoundaryEvent {
+                    sequence: 2,
+                    kind: "second".into(),
+                    value: 8,
+                },
+            ],
+            ..Default::default()
+        };
+        let r = s.step(
+            &[input],
+            &mut fluxr_game_host::simulation::Effects::headless(),
+        );
+        assert!(r.fault.is_none(), "{:?}", r.fault);
+    })
+    .unwrap();
     step(&mut c, &id, 6);
+    let obsolete = c
+        .begin_task(&id, tasks::Input::Ready(vec![99]), Default::default())
+        .unwrap()
+        .execute();
+    let charged = c.task(&id).unwrap().charged_instructions();
     let before = Data::decode(c.checkpoint().unwrap().value.bytes()).unwrap();
     let progress = Progress::default();
     c.migrate(t, &Cancellation::default(), &progress).unwrap();
@@ -197,7 +224,20 @@ fn boundary_capture_preserves_newer_game_task_rng_and_event_progress() {
     assert_eq!(after.world.input, before.world.input);
     assert_eq!(after.events, before.events);
     assert_eq!(after.world.event_cursor, before.world.event_cursor);
+    assert_eq!(after.world.event_cursor, 2);
+    assert_eq!(
+        after
+            .world
+            .input
+            .events
+            .iter()
+            .map(|e| e.sequence)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
     assert_eq!(c.task(&id).unwrap().state().cells, vec![10, 7]);
+    assert!(c.task(&id).unwrap().charged_instructions() >= charged);
+    assert!(c.prepare_task(&id, obsolete).is_err());
     step(&mut c, &id, 5);
     assert_eq!(c.task(&id).unwrap().state().cells, vec![15, 7]);
     assert_eq!(
