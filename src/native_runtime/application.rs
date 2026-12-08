@@ -1,5 +1,6 @@
 use super::{
     Mix, Mixer, WindowRequest,
+    application_error::Context,
     application_peer::{Peer, PeerRequest},
     application_service::Service,
     canvas,
@@ -12,10 +13,12 @@ use macroquad::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    cell::RefCell,
     error::Error,
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -230,7 +233,9 @@ impl Application {
         captures: Option<&Path>,
         peer: Option<PeerRequest>,
     ) -> Result<()> {
+        let context = Rc::new(RefCell::new(Context::default()));
         let mut program = Program {
+            context: context.clone(),
             module: self.module,
             workspace: Workspace::default(),
             keyboard: self.keyboard,
@@ -266,15 +271,22 @@ impl Application {
         } else {
             None
         };
-        let inspector = captures.map(inspection::Inspection::open).transpose()?;
+        let inspector = captures
+            .map(inspection::Inspection::open)
+            .transpose()?
+            .map(Rc::new);
         let audio = self.audio.filter(|_| self.window.audio_enabled());
-        self.window.open(32768, async move {
-            let result = async {
+        let closing_inspector = inspector.clone();
+        let closing_context = context.clone();
+        let result = self.window.open_result(32768, async move {
+            let result: Result<()> = async {
+                context.borrow_mut().stage("font_prepare");
                 let font = self
                     .font
                     .as_deref()
                     .map(load_ttf_font_from_bytes)
                     .transpose()?;
+                context.borrow_mut().stage("audio_prepare");
                 let mut mixer = match audio {
                     Some(path) => Some(
                         Mixer::load(&path, &self.assets)
@@ -283,6 +295,7 @@ impl Application {
                     ),
                     None => None,
                 };
+                context.borrow_mut().stage("texture_prepare");
                 let textures = self
                     .field_textures
                     .unwrap_or_default()
@@ -295,6 +308,7 @@ impl Application {
                         Ok(texture)
                     })
                     .collect::<Result<Vec<_>>>()?;
+                context.borrow_mut().stage("geometry_prepare");
                 let mut geometry = Geometry::default();
                 if let Some(fields) = fields {
                     for field in fields.iter() {
@@ -310,7 +324,7 @@ impl Application {
                     mixer.as_mut(),
                     &mut meshes,
                     Connections {
-                        inspector,
+                        inspector: inspector.clone(),
                         service: if peer.is_none() { self.service } else { None },
                         peer,
                     },
@@ -318,16 +332,151 @@ impl Application {
                 .await
             }
             .await;
-            if let Err(error) = result {
-                eprintln!("application failed: {error}");
-            }
+            let result = result.map_err(|cause| {
+                let mut fault = context.borrow().fault(cause);
+                // Snapshot the primary message before adding delivery failures.
+                let terminal = inspection::Terminal::fault(&fault);
+                let queued = inspector
+                    .as_ref()
+                    .map(|inspector| inspector.finish(terminal.clone()))
+                    .unwrap_or_default();
+                fault.deliver(|_| context.borrow_mut().reply(|id| Ok(terminal.reply(id)?)));
+                for request in queued {
+                    match request {
+                        inspection::Request::TransportFailed(error) => {
+                            fault.deliver(|_| Err(error.into()))
+                        }
+                        request => {
+                            if let Some(id) = request.id() {
+                                fault.deliver(|_| Ok(terminal.reply(id)?));
+                            }
+                        }
+                    }
+                }
+                Box::new(fault) as Box<dyn Error>
+            });
             macroquad::miniquad::window::order_quit();
+            result
         });
-        Ok(())
+        if result.is_ok() {
+            // A native user close can interrupt a suspended frame. Cancel its
+            // request without converting successful user closure into a fault.
+            let terminal = inspection::Terminal::closed();
+            let queued = closing_inspector
+                .as_ref()
+                .map(|inspector| inspector.finish(terminal.clone()))
+                .unwrap_or_default();
+            closing_context.borrow_mut().stage("inspection_reply");
+            let delivery = closing_context
+                .borrow_mut()
+                .reply(|id| Ok(terminal.reply(id)?));
+            let mut fault = delivery
+                .err()
+                .map(|cause| closing_context.borrow().fault(cause));
+            for request in queued {
+                let delivery: Result<()> = match request {
+                    inspection::Request::TransportFailed(error) => Err(error.into()),
+                    request => {
+                        if let Some(id) = request.id() {
+                            closing_context.borrow_mut().request_id = Some(id.clone());
+                            terminal.reply(id).map_err(Into::into)
+                        } else {
+                            Ok(())
+                        }
+                    }
+                };
+                if let Err(cause) = delivery {
+                    if let Some(fault) = &mut fault {
+                        fault.deliver(|_| Err(cause));
+                    } else {
+                        fault = Some(closing_context.borrow().fault(cause));
+                    }
+                }
+            }
+            if let Some(fault) = fault {
+                return Err(Box::new(fault));
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context as TaskContext, Waker},
+    };
+
+    #[test]
+    fn checked_trap_preserves_export_and_original_error() {
+        let context = Rc::new(RefCell::new(Context::default()));
+        context.borrow_mut().tick = Some(2);
+        let mut program = Program {
+            context: context.clone(),
+            module: Module::compile_compact("v2 (pub app_frame (n:i64) i64 = (/ 1 n))").unwrap(),
+            workspace: Workspace::default(),
+            keyboard: false,
+            clock: false,
+            scene_geometry: false,
+            samples: 1,
+            frame_limits: Limits::default(),
+        };
+        let cause = program.invoke("app_frame", &[Value::I64(0)]).unwrap_err();
+        let expected = cause.to_string();
+        let fault = context.borrow().fault(cause);
+        assert_eq!(fault.stage, "vm");
+        assert_eq!(fault.tick, Some(2));
+        assert_eq!(fault.export.as_deref(), Some("app_frame"));
+        assert_eq!(fault.source().unwrap().to_string(), expected);
+    }
+
+    #[test]
+    fn absent_mesh_and_invalid_draw_fail_before_gpu_work() {
+        let point =
+            |x, y, z| Value::Record(vec![Value::I64(x), Value::I64(y), Value::I64(z)].into());
+        let mesh = Value::Variant(
+            8,
+            Some(Arc::new(Value::Record(
+                vec![
+                    Value::I64(0),
+                    point(0, 0, 0),
+                    Value::I64(0),
+                    Value::I64(1_000_000),
+                    Value::Bool(false),
+                    point(0, 1, 0),
+                ]
+                .into(),
+            ))),
+        );
+        for (draw, expected) in [
+            (mesh, "unknown mesh index"),
+            (Value::I64(9), "invalid draw effect"),
+        ] {
+            let mut meshes = mesh::Catalog::new(vec![], Geometry::default(), vec![]);
+            let error = canvas::render(&[draw], &[], None, 1.0, &mut meshes, None)
+                .err()
+                .expect("render must reject before GPU work");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn missing_audio_catalog_is_a_preparation_failure() {
+        // Empty path deterministically names no file; no sound/device API is reached.
+        let future = Mixer::load(Path::new(""), Path::new(""));
+        let mut future = pin!(future);
+        let result = future
+            .as_mut()
+            .poll(&mut TaskContext::from_waker(Waker::noop()));
+        assert!(matches!(result, std::task::Poll::Ready(Ok(None))));
     }
 }
 
 struct Program {
+    context: Rc<RefCell<Context>>,
     module: Module,
     workspace: Workspace,
     keyboard: bool,
@@ -343,7 +492,14 @@ impl Program {
     }
 
     fn invoke_with(&mut self, export: &str, arguments: &[Value], limits: Limits) -> Result<Value> {
-        Ok(self.module.run_with(
+        let previous_stage = {
+            let mut context = self.context.borrow_mut();
+            let previous_stage = context.stage;
+            context.stage("vm");
+            context.export = Some(export.to_owned());
+            previous_stage
+        };
+        let result = self.module.run_with(
             Invocation {
                 export,
                 arguments,
@@ -351,12 +507,14 @@ impl Program {
                 limits,
             },
             &mut self.workspace,
-        )?)
+        )?;
+        self.context.borrow_mut().stage(previous_stage);
+        Ok(result)
     }
 }
 
 struct Connections {
-    inspector: Option<inspection::Inspection>,
+    inspector: Option<Rc<inspection::Inspection>>,
     service: Option<Service>,
     peer: Option<Peer>,
 }
@@ -375,20 +533,34 @@ async fn run_frames(
         mut service,
         peer,
     } = connections;
+    let context = program.context.clone();
     let mut previous_mouse = mouse_position();
     let mut index = 0_u64;
     let mut geometry_key = None;
     let mut timing = inspection::FrameTiming::default();
     loop {
+        context.borrow_mut().stage("inspection_read");
+        context.borrow_mut().tick = None;
         let request = inspector.as_ref().and_then(|i| i.requests.try_recv().ok());
+        {
+            let mut context = context.borrow_mut();
+            context.pending = request.as_ref().and_then(|request| request.id());
+            context.request_id = context.pending.clone();
+        }
         let (id, frame) = match request {
             Some(inspection::Request::Frame(id, frame)) => (Some(id), frame),
-            Some(inspection::Request::Close(id)) => {
-                inspection::result(id, json!({"closed":true}))?;
+            Some(inspection::Request::Close(_)) => {
+                context.borrow_mut().stage("inspection_reply");
+                context
+                    .borrow_mut()
+                    .reply(|id| Ok(inspection::result(id, json!({"closed":true}))?))?;
                 return Ok(());
             }
+            Some(inspection::Request::TransportFailed(error)) => return Err(error.into()),
             None => (None, inspection::Frame::default()),
         };
+        context.borrow_mut().tick = Some(index + 1);
+        context.borrow_mut().stage("frame_input");
         if let Some([w, h]) = frame.resize {
             request_new_screen_size(w as f32, h as f32);
             // Allow the platform to deliver its resize before sampling the input dimensions.
@@ -467,6 +639,7 @@ async fn run_frames(
         if program.clock {
             fields.push(I64(now));
         }
+        context.borrow_mut().stage("service");
         if let Some(service) = &mut service {
             let limits = program.frame_limits;
             service.pump(&mut state, now, &mut |export, arguments| {
@@ -489,9 +662,8 @@ async fn run_frames(
         } else {
             (None, None)
         };
-        let next = program
-            .invoke_with("app_frame", &[state, input], program.frame_limits)
-            .map_err(|error| format!("app_frame: {error}"))?;
+        let next = program.invoke_with("app_frame", &[state, input], program.frame_limits)?;
+        context.borrow_mut().stage("frame_validation");
         let Record(fields) = next else {
             return Err("expected an application frame".into());
         };
@@ -521,6 +693,7 @@ async fn run_frames(
                         ..GEOMETRY_LIMITS
                     },
                 )?;
+                context.borrow_mut().stage("geometry_prepare");
                 meshes.geometry = Geometry::load(&scene, &meshes.textures)?;
                 geometry_key = Some(key.clone());
             }
@@ -543,6 +716,7 @@ async fn run_frames(
                 return Err("application queued more than one peer order".into());
             }
         }
+        context.borrow_mut().stage("audio_apply");
         let mix = Mix::from_value(audio)?;
         let levels = id.as_ref().map(|_| mix.levels().to_vec());
         let cues = id.as_ref().map(|_| mix.cues().to_vec());
@@ -550,22 +724,28 @@ async fn run_frames(
             mixer.apply(mix)?;
             mixer.advance(dt);
         }
+        context.borrow_mut().stage("render");
         let mut contacts = id.as_ref().map(|_| Vec::new());
         let (mesh_draws, camera) =
             canvas::render(draws, labels, font, dpi, meshes, contacts.as_mut())?;
         index += 1;
-        if let (Some(inspector), Some(id)) = (&inspector, id) {
+        if let (Some(inspector), Some(_id)) = (&inspector, id) {
             let path = frame
                 .capture
                 .map(|name| inspector.root.join(format!("{name}.png")));
             if path.as_ref().is_some_and(|path| path.exists()) {
-                inspection::fail(id, "capture already exists")?;
+                context.borrow_mut().stage("inspection_reply");
+                context
+                    .borrow_mut()
+                    .reply(|id| Ok(inspection::fail(id, "capture already exists")?))?;
             } else {
+                context.borrow_mut().stage("capture");
                 if let Some(path) = &path {
                     let path = path.to_str().ok_or("capture path must be UTF-8")?;
                     get_screen_data().export_png(path);
                 }
                 let (pixel_w, pixel_h) = macroquad::miniquad::window::screen_size();
+                context.borrow_mut().stage("inspection_prepare");
                 let service = service
                     .as_ref()
                     .map(|service| {
@@ -582,7 +762,8 @@ async fn run_frames(
                         )
                     })
                     .transpose()?;
-                inspection::result(
+                context.borrow_mut().stage("inspection_reply");
+                context.borrow_mut().reply(|id| Ok(inspection::result(
                     id,
                     json!({
                         "frame": index, "logical": [w, h], "framebuffer": [pixel_w as u32, pixel_h as u32],
@@ -596,7 +777,7 @@ async fn run_frames(
                             if let I64(value) = value { Some(*value) } else { None }
                         }).collect::<Vec<_>>()),
                     }),
-                )?;
+                )?))?;
             }
         }
         next_frame().await;

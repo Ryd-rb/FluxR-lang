@@ -4,7 +4,10 @@ use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, sync_channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
+    },
 };
 
 #[derive(Default, Deserialize)]
@@ -51,11 +54,80 @@ impl FrameTiming {
 pub(super) enum Request {
     Frame(Value, Frame),
     Close(Value),
+    TransportFailed(io::Error),
+}
+
+impl Request {
+    pub fn id(&self) -> Option<Value> {
+        match self {
+            Self::Frame(id, _) | Self::Close(id) => Some(id.clone()),
+            Self::TransportFailed(_) => None,
+        }
+    }
 }
 
 pub(super) struct Inspection {
     pub root: PathBuf,
     pub requests: Receiver<Request>,
+    intake: Arc<Mutex<Option<Terminal>>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Terminal {
+    message: String,
+    data: Value,
+}
+
+impl Terminal {
+    pub fn fault(error: &super::application_error::ApplicationError) -> Self {
+        Self {
+            message: error.to_string(),
+            data: error.data(),
+        }
+    }
+
+    pub fn closed() -> Self {
+        Self {
+            message: "application closed".into(),
+            data: json!({"kind":"application_closed"}),
+        }
+    }
+
+    pub fn reply(&self, id: Value) -> io::Result<()> {
+        reply(
+            id,
+            "error",
+            json!({"code":-32603,"message":self.message,"data":self.data}),
+        )
+    }
+}
+
+// The gate is held only across nonblocking admission. Terminalization freezes
+// intake before draining the bounded queue; late calls receive the same outcome.
+fn admit(
+    send: &SyncSender<Request>,
+    intake: &Mutex<Option<Terminal>>,
+    request: Request,
+) -> io::Result<()> {
+    let (terminal, admission) = {
+        let terminal = intake.lock().unwrap();
+        match terminal.as_ref() {
+            Some(terminal) => (
+                Some(terminal.clone()),
+                Err(TrySendError::Disconnected(request)),
+            ),
+            None => (None, send.try_send(request)),
+        }
+    };
+    match admission {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Full(request)) => request
+            .id()
+            .map_or(Ok(()), |id| fail(id, "application request queue is full")),
+        Err(TrySendError::Disconnected(request)) => request.id().map_or(Ok(()), |id| {
+            terminal.unwrap_or_else(Terminal::closed).reply(id)
+        }),
+    }
 }
 
 fn reply(id: Value, key: &str, value: Value) -> io::Result<()> {
@@ -114,14 +186,22 @@ impl Frame {
 }
 
 impl Inspection {
+    pub fn finish(&self, terminal: Terminal) -> Vec<Request> {
+        let mut intake = self.intake.lock().unwrap();
+        *intake = Some(terminal);
+        self.requests.try_iter().collect()
+    }
+
     pub fn open(path: &Path) -> io::Result<Self> {
         let root = path.canonicalize()?;
         if !root.is_dir() {
             return Err(io::Error::other("capture path must be a directory"));
         }
         let (send, requests) = sync_channel(4);
+        let intake = Arc::new(Mutex::new(None));
+        let reader_intake = intake.clone();
         std::thread::Builder::new().name("application-mcp".into()).spawn(move || {
-            let _ = (|| -> io::Result<()> {
+            let result = (|| -> io::Result<()> {
                 let mut input = io::stdin().lock();
                 loop {
                     let mut line = String::new();
@@ -161,12 +241,12 @@ impl Inspection {
                                     .map_err(|error| error.to_string())
                                     .and_then(|frame| frame.check().map_err(str::to_owned))
                                 {
-                                    Ok(frame) => if send.send(Request::Frame(id, frame)).is_err() { break; },
+                                    Ok(frame) => admit(&send, &reader_intake, Request::Frame(id, frame))?,
                                     Err(error) => fail(id, error)?,
                                 }
                             }
                             Some("app_close") => {
-                                let _ = send.send(Request::Close(id));
+                                admit(&send, &reader_intake, Request::Close(id))?;
                                 break;
                             }
                             _ => fail(id, "unknown tool")?,
@@ -176,14 +256,48 @@ impl Inspection {
                 }
                 Ok(())
             })();
+            if let Err(error) = result {
+                // A failed reader must not disappear behind queued work. The
+                // blocking send is safe here: no admission gate is held.
+                let _ = send.send(Request::TransportFailed(error));
+            }
         })?;
-        Ok(Self { root, requests })
+        Ok(Self {
+            root,
+            requests,
+            intake,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::FrameTiming;
+    use super::*;
+
+    #[test]
+    fn terminalization_freezes_and_drains_only_the_bounded_accepted_queue() {
+        let (send, requests) = sync_channel(4);
+        let intake = Arc::new(Mutex::new(None));
+        for id in 0..4 {
+            admit(&send, &intake, Request::Frame(json!(id), Frame::default())).unwrap();
+        }
+        let inspector = Inspection {
+            root: PathBuf::new(),
+            requests,
+            intake: intake.clone(),
+        };
+        let accepted = inspector.finish(Terminal::closed());
+        assert_eq!(accepted.len(), 4);
+        assert_eq!(
+            accepted
+                .iter()
+                .map(|request| request.id().unwrap())
+                .collect::<Vec<_>>(),
+            vec![json!(0), json!(1), json!(2), json!(3)]
+        );
+        assert!(intake.lock().unwrap().is_some());
+        assert!(inspector.finish(Terminal::closed()).is_empty());
+    }
 
     #[test]
     fn frame_profile_is_opt_in_and_reports_the_upper_percentile() {
