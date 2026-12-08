@@ -3,6 +3,7 @@
 pub mod admission;
 pub mod control;
 pub mod step;
+pub mod telemetry;
 pub mod tickets;
 pub mod transport;
 
@@ -546,7 +547,30 @@ pub struct StepWork {
     interface_sha256: String,
 }
 impl StepWork {
-    pub fn execute(mut self) -> StepProposal {
+    pub fn execute(self) -> StepProposal {
+        self.execute_in(None)
+    }
+    /// Same bounded work item, with owner-local observations. Disabled tracing
+    /// does not read a clock or retain context/event payloads.
+    pub fn execute_observed(self, recorder: &mut telemetry::Recorder) -> StepProposal {
+        if !recorder.enabled() {
+            return self.execute();
+        }
+        self.execute_in(Some(recorder))
+    }
+    fn execute_in(mut self, mut recorder: Option<&mut telemetry::Recorder>) -> StepProposal {
+        use telemetry::{DiagnosticRef, Identity, Outcome, Phase};
+        let identity = recorder.as_ref().and_then(|_| {
+            Identity {
+                module: Some(self.snapshot.pin()),
+                source_sha256: None,
+                export: self.attempt.export.clone(),
+                interface_sha256: Some(self.interface_sha256.clone()),
+                context: Some(self.context.clone()),
+            }
+            .bounded()
+            .ok()
+        });
         // Fixed integer state/input serialization belongs to the worker lane,
         // never the status/cancel coordinator's lock. Hash before user code.
         match serde_json::to_vec(&(&self.state, &self.input)) {
@@ -567,19 +591,68 @@ impl StepWork {
         // mutable AOT binding or registry name lookup. Host opcodes were rejected.
         let executed = self.snapshot.pin();
         let mut route = None;
-        let result = module
-            .prepare_call(&self.attempt.export)
-            .and_then(|prepared| {
-                let (value, actual) = prepared.run_with_route(
+        if identity.is_none() {
+            if let Some(r) = recorder.as_deref_mut() {
+                r.reject_payload();
+                r.reject_payload();
+            }
+        }
+        let start = recorder.as_ref().and_then(|r| r.stamp());
+        let prepared = module.prepare_call(&self.attempt.export);
+        if let (Some(r), Some(id)) = (recorder.as_deref_mut(), identity.as_ref()) {
+            r.finish(
+                Arc::clone(id),
+                Phase::Preparation,
+                start,
+                if prepared.is_ok() {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+                None,
+                prepared.as_ref().err().and_then(DiagnosticRef::checked),
+            );
+        }
+        let start = recorder.as_ref().and_then(|r| r.stamp());
+        let mut attribution = None;
+        let result = prepared.and_then(|prepared| {
+            let arguments = [self.state, self.input];
+            let (value, actual) = if recorder.is_some() {
+                prepared.run_with_observation(
                     &[],
-                    &[self.state, self.input],
+                    &arguments,
                     self.attempt.limits,
                     &mut Workspace::default(),
-                );
-                route = Some(actual);
-                value
-            })
-            .map_err(|e| Failure::Checked(Arc::new(e)));
+                )
+            } else {
+                prepared.run_with_attribution(
+                    &[],
+                    &arguments,
+                    self.attempt.limits,
+                    &mut Workspace::default(),
+                )
+            };
+            // Preserve the released receipt's Portable attribution on pre-entry
+            // shape rejection; the richer event distinguishes a null witness.
+            route = Some(actual.route.unwrap_or(ExecutionRoute::Portable));
+            attribution = Some(actual);
+            value
+        });
+        if let (Some(r), Some(id)) = (recorder, identity) {
+            r.finish(
+                id,
+                Phase::StepExecution,
+                start,
+                if result.is_ok() {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+                attribution,
+                result.as_ref().err().and_then(DiagnosticRef::checked),
+            );
+        }
+        let result = result.map_err(|e| Failure::Checked(Arc::new(e)));
         StepProposal {
             attempt: self.attempt,
             context: self.context,

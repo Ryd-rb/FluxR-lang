@@ -39,7 +39,7 @@ pub(crate) use compile::BodyChecker;
 pub use compile::Module;
 pub use native_aot::{NativeKernel, OwnedPreparedAot, PreparedAot};
 pub use unified_source::{NativeItemSpan, SourceDocument};
-pub use vm::{ExecutionRoute, PreparedCall, Workspace};
+pub use vm::{AttemptTiming, Attribution, ExecutionRoute, FallbackReason, PreparedCall, Workspace};
 
 const VERSION: u16 = 2;
 const MAGIC: &[u8; 4] = b"FSM\0";

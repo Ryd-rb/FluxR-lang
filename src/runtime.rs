@@ -248,6 +248,7 @@ pub struct CallResult {
 /// explicitly pinned call. Preparation performs all export and service lookups.
 pub struct PreparedExport<'snapshot> {
     revision: u64,
+    identity: &'snapshot Revision,
     export: &'snapshot str,
     config: &'snapshot RuntimeConfig,
     tier: PreparedTier<'snapshot>,
@@ -308,6 +309,107 @@ impl PreparedExport<'_> {
             revision: self.revision,
             value: value.map_err(|error| RuntimeError::new("execution", error.to_string()))?,
             route,
+        })
+    }
+    /// Observe this retained export, including checked traps before conversion
+    /// to the released RuntimeError. The caller owns recorder and workspace.
+    pub fn call_observed(
+        &self,
+        inputs: &[Value],
+        arguments: &[Value],
+        limits: Limits,
+        workspace: &mut Workspace,
+        recorder: &mut crate::tasks::telemetry::Recorder,
+    ) -> Result<PreparedResult> {
+        use crate::tasks::telemetry::{DiagnosticRef, Identity, Outcome, Phase};
+        use structured::{Attribution, FallbackReason};
+        if !recorder.enabled() {
+            return self.call_with(inputs, arguments, limits, workspace);
+        }
+        let identity = Identity {
+            module: Some(ModulePin {
+                name: self.identity.name.clone(),
+                revision: self.revision,
+                source_sha256: self.identity.source_sha256.clone(),
+                native_digest: self.identity.native_digest.clone(),
+            }),
+            source_sha256: None,
+            export: self.export.into(),
+            interface_sha256: None,
+            context: None,
+        }
+        .bounded();
+        let identity = match identity {
+            Ok(identity) => identity,
+            Err(_) => {
+                recorder.reject_payload();
+                return self.call_with(inputs, arguments, limits, workspace);
+            }
+        };
+        let started = recorder.stamp();
+        if let Err(error) = self.config.admit_limits(limits) {
+            recorder.finish(
+                identity,
+                Phase::StepExecution,
+                started,
+                Outcome::Rejected,
+                Some(Attribution {
+                    route: None,
+                    fallback: Some(FallbackReason::InvocationRejected),
+                    native_attempts: 0,
+                    native_attempt_ns: None,
+                    native_attempt_timing: structured::AttemptTiming::Absent,
+                }),
+                None,
+            );
+            return Err(error);
+        }
+        let (value, attribution) = match &self.tier {
+            PreparedTier::AheadOfTime(aot) => {
+                let (value, route) = aot.run_with_route(
+                    Invocation {
+                        export: self.export,
+                        inputs,
+                        arguments,
+                        limits,
+                    },
+                    workspace,
+                );
+                (
+                    value,
+                    Attribution {
+                        route: Some(route),
+                        fallback: (route == ExecutionRoute::Portable)
+                            .then_some(FallbackReason::InvocationDeclinedUnclassified),
+                        native_attempts: 1,
+                        native_attempt_ns: None,
+                        native_attempt_timing: structured::AttemptTiming::Unsupported,
+                    },
+                )
+            }
+            PreparedTier::Checked(call) => {
+                call.run_with_observation(inputs, arguments, limits, workspace)
+            }
+            PreparedTier::Host { call, services } => {
+                call.run_with_host_attribution(inputs, arguments, limits, workspace, services)
+            }
+        };
+        recorder.finish(
+            identity,
+            Phase::StepExecution,
+            started,
+            if value.is_ok() {
+                Outcome::Success
+            } else {
+                Outcome::Failure
+            },
+            Some(attribution),
+            value.as_ref().err().and_then(DiagnosticRef::checked),
+        );
+        Ok(PreparedResult {
+            revision: self.revision,
+            value: value.map_err(|e| RuntimeError::new("execution", e.to_string()))?,
+            route: attribution.route.unwrap_or(ExecutionRoute::Portable),
         })
     }
 }
@@ -374,10 +476,24 @@ impl ModuleSnapshot {
         };
         Ok(PreparedExport {
             revision: self.revision.number,
+            identity: &self.revision,
             export,
             config: &self.config,
             tier,
         })
+    }
+    /// Includes cold preparation separately from invocation while preserving
+    /// the exact admission order and dynamic service path of ordinary calls.
+    pub fn call_observed(
+        &self,
+        export: &str,
+        inputs: &[Value],
+        arguments: &[Value],
+        limits: Limits,
+        workspace: &mut Workspace,
+        recorder: &mut crate::tasks::telemetry::Recorder,
+    ) -> Result<PreparedResult> {
+        self.call_in(export, inputs, arguments, limits, workspace, Some(recorder))
     }
     pub fn call(
         &self,
@@ -396,39 +512,11 @@ impl ModuleSnapshot {
         limits: Limits,
         workspace: &mut Workspace,
     ) -> Result<CallResult> {
-        self.config.admit_limits(limits)?;
-        let invocation = Invocation {
-            export,
-            inputs,
-            arguments,
-            limits,
-        };
-        let aot = self
-            .revision
-            .aot
-            .read()
-            .map_err(|_| poisoned())?
-            .get(export)
-            .cloned();
-        let (value, route) = if let Some(aot) = aot {
-            aot.run_with_route(invocation, workspace)
-        } else if self.revision.host_exports.contains(export) {
-            (
-                self.revision
-                    .module
-                    .run_with_host(invocation, workspace, &*self.services),
-                ExecutionRoute::Portable,
-            )
-        } else {
-            self.revision
-                .module
-                .prepare_call(export)?
-                .run_with_route(inputs, arguments, limits, workspace)
-        };
+        let result = self.call_in(export, inputs, arguments, limits, workspace, None)?;
         Ok(CallResult {
-            revision: self.revision.number,
-            value: value.map_err(|error| RuntimeError::new("execution", error.to_string()))?,
-            route: match route {
+            revision: result.revision,
+            value: result.value,
+            route: match result.route {
                 ExecutionRoute::Portable => "vm",
                 ExecutionRoute::AheadOfTime => "aot",
                 ExecutionRoute::NativeScalar => "native_scalar",
@@ -436,6 +524,166 @@ impl ModuleSnapshot {
                 ExecutionRoute::PrecompiledScan => "precompiled_scan",
             }
             .into(),
+        })
+    }
+    fn call_in(
+        &self,
+        export: &str,
+        inputs: &[Value],
+        arguments: &[Value],
+        limits: Limits,
+        workspace: &mut Workspace,
+        recorder: Option<&mut crate::tasks::telemetry::Recorder>,
+    ) -> Result<PreparedResult> {
+        use crate::tasks::telemetry::{DiagnosticRef, Identity, Outcome, Phase};
+        use structured::{AttemptTiming, Attribution, FallbackReason};
+        let mut recorder = recorder.filter(|r| r.enabled());
+        let identity = recorder.as_ref().and_then(|_| {
+            Identity {
+                module: Some(self.pin()),
+                source_sha256: None,
+                export: export.into(),
+                interface_sha256: None,
+                context: None,
+            }
+            .bounded()
+            .ok()
+        });
+        if identity.is_none() {
+            if let Some(r) = recorder.as_deref_mut() {
+                r.reject_payload();
+            }
+        }
+        let start = recorder.as_ref().and_then(|r| r.stamp());
+        if let Err(error) = self.config.admit_limits(limits) {
+            if let (Some(r), Some(id)) = (recorder, identity) {
+                r.finish(
+                    id,
+                    Phase::StepExecution,
+                    start,
+                    Outcome::Rejected,
+                    Some(Attribution {
+                        route: None,
+                        fallback: Some(FallbackReason::InvocationRejected),
+                        native_attempts: 0,
+                        native_attempt_ns: None,
+                        native_attempt_timing: AttemptTiming::Absent,
+                    }),
+                    None,
+                );
+            }
+            return Err(error);
+        }
+        enum Tier<'a> {
+            Aot(Arc<OwnedPreparedAot>),
+            Host,
+            Checked(structured::PreparedCall<'a>),
+        }
+        let mut diagnostic = None;
+        let prepared = (|| {
+            let aot = self
+                .revision
+                .aot
+                .read()
+                .map_err(|_| poisoned())?
+                .get(export)
+                .cloned();
+            if let Some(aot) = aot {
+                Ok(Tier::Aot(aot))
+            } else if self.revision.host_exports.contains(export) {
+                Ok(Tier::Host)
+            } else {
+                self.revision
+                    .module
+                    .prepare_call(export)
+                    .map(Tier::Checked)
+                    .map_err(|e| {
+                        if recorder.is_some() {
+                            diagnostic = DiagnosticRef::checked(&e);
+                        }
+                        RuntimeError::from(e)
+                    })
+            }
+        })();
+        if let (Some(r), Some(id)) = (recorder.as_deref_mut(), identity.as_ref()) {
+            r.finish(
+                Arc::clone(id),
+                Phase::Preparation,
+                start,
+                if prepared.is_ok() {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+                None,
+                diagnostic,
+            );
+        }
+        let prepared = prepared?;
+        let invocation = Invocation {
+            export,
+            inputs,
+            arguments,
+            limits,
+        };
+        let start = recorder.as_ref().and_then(|r| r.stamp());
+        let (value, attribution) = match prepared {
+            Tier::Aot(aot) => {
+                let (value, route) = aot.run_with_route(invocation, workspace);
+                (
+                    value,
+                    Attribution {
+                        route: Some(route),
+                        fallback: (route == ExecutionRoute::Portable)
+                            .then_some(FallbackReason::InvocationDeclinedUnclassified),
+                        native_attempts: 1,
+                        native_attempt_ns: None,
+                        native_attempt_timing: AttemptTiming::Unsupported,
+                    },
+                )
+            }
+            Tier::Host => {
+                let entered = inputs.len() == self.revision.module.input_bindings().len()
+                    && self
+                        .revision
+                        .module
+                        .export_signatures()
+                        .get(export)
+                        .is_some_and(|(params, _)| params.len() == arguments.len());
+                let value =
+                    self.revision
+                        .module
+                        .run_with_host(invocation, workspace, &*self.services);
+                let mut a = Attribution::portable(FallbackReason::HostEffectsForcedPortable);
+                if !entered {
+                    a.route = None;
+                    a.fallback = Some(FallbackReason::InvocationRejected);
+                }
+                (value, a)
+            }
+            Tier::Checked(call) if recorder.is_some() => {
+                call.run_with_observation(inputs, arguments, limits, workspace)
+            }
+            Tier::Checked(call) => call.run_with_attribution(inputs, arguments, limits, workspace),
+        };
+        if let (Some(r), Some(id)) = (recorder, identity) {
+            r.finish(
+                id,
+                Phase::StepExecution,
+                start,
+                if value.is_ok() {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+                Some(attribution),
+                value.as_ref().err().and_then(DiagnosticRef::checked),
+            );
+        }
+        Ok(PreparedResult {
+            revision: self.revision.number,
+            value: value.map_err(|error| RuntimeError::new("execution", error.to_string()))?,
+            route: attribution.route.unwrap_or(ExecutionRoute::Portable),
         })
     }
 }
@@ -582,6 +830,86 @@ impl Runtime {
         self.install_inner(name, expected_revision, source, None)
     }
 
+    /// Observe checked admission before the legacy error conversion, and the
+    /// existing registry publication separately. This creates no new authority.
+    pub fn install_observed(
+        &self,
+        name: &str,
+        expected_revision: Option<u64>,
+        source: &str,
+        recorder: &mut crate::tasks::telemetry::Recorder,
+    ) -> Result<ModuleInfo> {
+        use crate::tasks::telemetry::{Identity, Outcome, Phase};
+        if !recorder.enabled() {
+            return self.install(name, expected_revision, source);
+        }
+        let identity = Identity {
+            module: None,
+            source_sha256: Some(format!("{:x}", Sha256::digest(source.as_bytes()))),
+            export: String::new(),
+            interface_sha256: None,
+            context: None,
+        }
+        .bounded();
+        let mut diagnostic = None;
+        let start = recorder.stamp();
+        let candidate = self.prepare_in(name, source, None, Some(&mut diagnostic));
+        if let Ok(identity) = &identity {
+            recorder.finish(
+                Arc::clone(identity),
+                Phase::ParseCheck,
+                start,
+                if candidate.is_ok() {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+                None,
+                diagnostic,
+            );
+        } else {
+            recorder.reject_payload();
+        }
+        let candidate = candidate?;
+        let start = recorder.stamp();
+        // Exact same lock and publication function as install_inner.
+        let result = self
+            .state
+            .write()
+            .map_err(|_| poisoned())
+            .and_then(|mut state| {
+                self.publish(&mut state, name, expected_revision, candidate, false)
+            });
+        let identity = match &result {
+            Ok(info) => Identity {
+                module: Some(ModulePin::from(info)),
+                source_sha256: None,
+                export: String::new(),
+                interface_sha256: None,
+                context: None,
+            }
+            .bounded(),
+            Err(_) => identity,
+        };
+        if let Ok(identity) = identity {
+            recorder.finish(
+                identity,
+                Phase::Publication,
+                start,
+                if result.is_ok() {
+                    Outcome::Success
+                } else {
+                    Outcome::Failure
+                },
+                None,
+                None,
+            );
+        } else {
+            recorder.reject_payload();
+        }
+        result
+    }
+
     /// A build-provided native catalog is a trusted admission operation. It is
     /// intentionally absent from the remote protocol. Its digest binds exact
     /// native source bytes, while checked bodies still use the ordinary loader.
@@ -655,6 +983,21 @@ impl Runtime {
         source: &str,
         build_digest: Option<&str>,
     ) -> Result<PreparedModule> {
+        self.prepare_in(name, source, build_digest, None)
+    }
+    fn prepare_in(
+        &self,
+        name: &str,
+        source: &str,
+        build_digest: Option<&str>,
+        mut diagnostic: Option<&mut Option<crate::tasks::telemetry::DiagnosticRef>>,
+    ) -> Result<PreparedModule> {
+        let mut checked_error = |error: crate::Error| {
+            if let Some(reference) = diagnostic.as_deref_mut() {
+                *reference = crate::tasks::telemetry::DiagnosticRef::checked(&error);
+            }
+            RuntimeError::from(error)
+        };
         if !valid_name(name) {
             return Err(RuntimeError::new("name", "invalid module name"));
         }
@@ -664,7 +1007,7 @@ impl Runtime {
                 "source exceeds runtime limit",
             ));
         }
-        let document = Document::parse(source)?;
+        let document = Document::parse(source).map_err(&mut checked_error)?;
         if let Some(digest) = build_digest
             && digest != document.native_digest
         {
@@ -673,8 +1016,8 @@ impl Runtime {
                 "build catalog native digest differs from source",
             ));
         }
-        let module = Arc::new(document.compile()?);
-        let requirements = module.host_requirements()?;
+        let module = Arc::new(document.compile().map_err(&mut checked_error)?);
+        let requirements = module.host_requirements().map_err(&mut checked_error)?;
         for signature in requirements.values() {
             admit_signature(signature)?;
         }
