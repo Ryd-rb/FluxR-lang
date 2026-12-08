@@ -1,9 +1,14 @@
 //! Bounded, revision-pinned explicit task steps. No stacks or continuations are
 //! retained. A coordinator owns Task and publishes staged effects with it.
+pub mod admission;
+pub mod control;
 pub mod step;
+pub mod tickets;
+pub mod transport;
 
 use crate::runtime::{ModulePin, PinnedSnapshot};
 use crate::structured::{ExecutionRoute, Limits, Value, Workspace};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use step::{Command, State, StateSchema, StepResult, WakeCondition};
@@ -28,33 +33,43 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 
-// Native representations of FLX-001 Context/WorldPin/TaskPin. A future wire
-// adapter must encode counters as canonical decimal strings, not JSON numbers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+// Native representations of FLX-001 Context/WorldPin/TaskPin. Task-control
+// adapters encode counters as canonical decimal strings, not JSON numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CodeRevision {
     pub program_snapshot: String,
     pub modules: Vec<ModulePin>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorldPin {
     pub session_id: String,
     pub world_id: String,
     pub code_revision: CodeRevision,
+    #[serde(with = "control::counter")]
     pub publication_epoch: u64,
+    #[serde(with = "control::counter")]
     pub state_revision: u64,
+    #[serde(with = "control::counter")]
     pub tick: u64,
     pub state_schema_id: String,
     pub asset_revision: String,
+    #[serde(with = "control::counter")]
     pub resource_generation: u64,
     pub abi_version: String,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskPin {
     pub task_id: String,
+    #[serde(with = "control::counter")]
     pub task_generation: u64,
+    #[serde(with = "control::counter")]
     pub step_sequence: u64,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Context {
     pub world: WorldPin,
     pub task: TaskPin,
@@ -96,7 +111,8 @@ pub enum Lifecycle {
 /// One pending wake per task; no unbounded event history or event queue.
 /// selector may name an event or a cooperative service ticket. Only admitted
 /// host events may carry this value; possession is not authorization.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WakeTicket {
     pub session_id: String,
     pub world_id: String,
@@ -357,13 +373,6 @@ impl Task {
         };
         let state = self.schema.value(&self.state)?;
         let input = Value::List(Arc::new(payload.into_iter().map(Value::I64).collect()));
-        let arguments_sha256 = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&(&state, &input))
-                    .map_err(|_| Failure::Invalid("argument encoding"))?
-            )
-        );
         self.charged_instructions = charged;
         self.lifecycle = Lifecycle::Running;
         self.running = Some(context.clone());
@@ -371,7 +380,8 @@ impl Task {
             snapshot: self.snapshot.clone(),
             attempt: StepAttempt {
                 export: self.export.clone(),
-                arguments_sha256,
+                // The worker computes provenance outside coordinator locks.
+                arguments_sha256: String::new(),
                 limits: quantum,
             },
             context,
@@ -536,7 +546,22 @@ pub struct StepWork {
     interface_sha256: String,
 }
 impl StepWork {
-    pub fn execute(self) -> StepProposal {
+    pub fn execute(mut self) -> StepProposal {
+        // Fixed integer state/input serialization belongs to the worker lane,
+        // never the status/cancel coordinator's lock. Hash before user code.
+        match serde_json::to_vec(&(&self.state, &self.input)) {
+            Ok(bytes) => self.attempt.arguments_sha256 = format!("{:x}", Sha256::digest(bytes)),
+            Err(_) => {
+                return StepProposal {
+                    attempt: self.attempt,
+                    context: self.context,
+                    executed: self.snapshot.pin(),
+                    route: None,
+                    interface_sha256: self.interface_sha256,
+                    result: Err(Failure::Invalid("argument encoding")),
+                };
+            }
+        }
         let module = self.snapshot.snapshot().module();
         // Resolve locally, borrow for this invocation only. No self references,
         // mutable AOT binding or registry name lookup. Host opcodes were rejected.
