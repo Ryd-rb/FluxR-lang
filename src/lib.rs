@@ -7,6 +7,7 @@ pub mod authenticated_tcp;
 pub mod collaboration;
 pub mod compute;
 pub mod cpu_compute;
+pub mod game_api;
 mod gate;
 pub mod offline_audio;
 #[cfg(all(feature = "vulkan", not(target_arch = "wasm32")))]

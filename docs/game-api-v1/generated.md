@@ -1,0 +1,136 @@
+# Generated game API v1
+
+Generated from `schemas/game-api-v1.json`. Conformance bodies are bounded in-memory test semantics; production owners are FLX-021 (gameplay/physics) and FLX-022 (assets/audio/render bindings).
+
+| Service | Checked signature | Effect | Permission |
+| --- | --- | --- | --- |
+| `game_entity_create` | `(counter int x float y float z float) -> uint` | Transaction | gameplay |
+| `game_entity_snapshot` | `(entity uint) -> list float` | Snapshot | gameplay |
+| `game_entity_move` | `(entities list uint xs list float ys list float zs list float) -> unit` | Transaction | gameplay |
+| `game_entity_destroy` | `(entity uint) -> unit` | Transaction | gameplay |
+| `game_counter_add` | `(entity uint delta int) -> int` | Transaction | gameplay |
+| `game_camera_set` | `(x float y float z float) -> unit` | Transaction | camera |
+| `game_input_snapshot` | `() -> list float` | Snapshot | input |
+| `game_render_bind` | `(entity uint asset uint) -> unit` | Transaction | render |
+| `game_audio_play` | `(asset uint gain float) -> uint` | Transaction | audio |
+| `game_random_next` | `() -> uint` | Transaction | gameplay |
+| `game_physics_impulse` | `(entity uint x float y float z float) -> unit` | Transaction | physics |
+| `game_physics_query` | `(x float y float z float radius float) -> list uint` | Snapshot | physics |
+| `game_asset_request` | `(asset_id uint) -> uint` | Job | assets |
+| `game_job_poll` | `(ticket uint) -> uint` | Snapshot | jobs |
+| `game_asset_resolve` | `(ticket uint) -> uint` | Transaction | assets |
+| `game_job_cancel` | `(ticket uint) -> unit` | Transaction | jobs |
+| `game_events_take` | `(count uint) -> list uint` | Transaction | gameplay |
+| `game_diagnostic` | `(code uint) -> unit` | Transaction | diagnostics |
+
+## Per-service behavior and examples
+
+Examples use valid fixture handles `entity`, `asset`, and `ticket` issued by this world. Arguments are positional in the declared order.
+
+### `game_entity_create`
+
+Create entity and logical counter; bound resources before allocation.
+
+Example arguments: `[1, 0.5, 0.5, 0.5]`.
+
+### `game_entity_snapshot`
+
+Read translation; metres; dense storage stays native.
+
+Example arguments: `["entity"]`.
+
+### `game_entity_move`
+
+Equal lengths; duplicates forbidden; validate whole batch then replace translations atomically.
+
+Example arguments: `[["entity"], [0.5], [0.5], [0.5]]`.
+
+### `game_entity_destroy`
+
+Delete and advance slot incarnation; no old token revival.
+
+Example arguments: `["entity"]`.
+
+### `game_counter_add`
+
+Checked i32 addition; overflow changes nothing.
+
+Example arguments: `["entity", 1]`.
+
+### `game_camera_set`
+
+Set camera translation in metres; orientation fixed for v1.
+
+Example arguments: `[0.5, 0.5, 0.5]`.
+
+### `game_input_snapshot`
+
+Four authoritative input axes/buttons; immutable within staged step.
+
+Example arguments: `[]`.
+
+### `game_render_bind`
+
+Bind CPU asset identity; no GPU pointer exposed.
+
+Example arguments: `["entity", "asset"]`.
+
+### `game_audio_play`
+
+Gain in [0,1]; enqueue logical playback ticket; native dispatch after commit.
+
+Example arguments: `["asset", 0.5]`.
+
+### `game_random_next`
+
+Advance pinned xorshift64 state; transaction must commit to consume randomness.
+
+Example arguments: `[]`.
+
+### `game_physics_impulse`
+
+Newton seconds; conformance records bounded velocity delta only; production FLX-021.
+
+Example arguments: `["entity", 0.5, 0.5, 0.5]`.
+
+### `game_physics_query`
+
+Radius >=0 metres; bounded sphere query sorted by logical entity ID.
+
+Example arguments: `[0.5, 0.5, 0.5, 0.5]`.
+
+### `game_asset_request`
+
+Logical asset ID request; cooperative ticket; reserve before launch.
+
+Example arguments: `[1]`.
+
+### `game_job_poll`
+
+0 pending, 1 complete, 2 cancelled; no event consumption.
+
+Example arguments: `["ticket"]`.
+
+### `game_asset_resolve`
+
+Completed request yields asset handle; pending is Busy; invalid/cancelled is StaleHandle.
+
+Example arguments: `["ticket"]`.
+
+### `game_job_cancel`
+
+Cooperative cancellation; conformance completes immediately; production retains reservation until worker stopped.
+
+Example arguments: `["ticket"]`.
+
+### `game_events_take`
+
+Consume FIFO cursor transactionally; count <=256.
+
+Example arguments: `[1]`.
+
+### `game_diagnostic`
+
+Append bounded event; no native logging before commit.
+
+Example arguments: `[1]`.

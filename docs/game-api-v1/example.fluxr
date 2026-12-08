@@ -1,0 +1,9 @@
+fluxr 1
+pub exercise 0 list float do 2 entity uint ignored unit 3
+set entity host game_entity_create uint 4 int 4 float 1f float 2f float 3f
+set ignored host game_entity_move unit 4 list uint list uint 1 local entity list float list float 1 8f list float list float 1 9f list float list float 1 10f
+ret host game_entity_snapshot list float 1 uint local entity
+pub trap 0 uint do 1 ignored unit 3
+set ignored host game_diagnostic unit 1 uint 77u
+set ignored host game_diagnostic unit 1 uint 88u
+ret div 1u 0u
