@@ -7,8 +7,7 @@ fn all_eight_key_masks_and_transitions_make_bounded_four_axis_snapshots() {
             assert!(s.validate(previous, 0).is_ok());
             assert!(s.held <= 255 && s.pressed <= 255 && s.released <= 255);
             for (channel, bits) in [(0, (0, 1)), (1, (2, 3)), (2, (4, 5)), (3, (6, 7))] {
-                let expected =
-                    (((held >> bits.0) & 1) as i32 - ((held >> bits.1) & 1) as i32) as f32;
+                let expected = [0f32, 1., -1., 0.][((held >> bits.0) & 3) as usize];
                 assert_eq!(f32::from_bits(s.axes[channel]), expected);
             }
         }
