@@ -456,6 +456,8 @@ fn syntax_type_unsupported_and_unknown_symbol_failures_use_flx009() {
         )
         .unwrap();
     for (tail, kind, code) in [
+        ("", FailureKind::Syntax, DiagnosticCode::Syntax),
+        ("garbage", FailureKind::Syntax, DiagnosticCode::Syntax),
         ("ret add 1", FailureKind::Syntax, DiagnosticCode::Syntax),
         ("ret true", FailureKind::Type, DiagnosticCode::TypeMismatch),
         (

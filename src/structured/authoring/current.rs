@@ -678,7 +678,11 @@ impl CurrentDraft {
         // A whole declaration is an unsupported broader operation, not a way
         // to smuggle a new signature or native item through the body seam.
         let tag = tail.split_ascii_whitespace().next();
-        if !matches!(tag, Some("ret" | "do")) {
+        if matches!(
+            tag,
+            Some("pub" | "fn" | "method" | "inputs" | "rec" | "enum")
+        ) || tag.is_some_and(super::super::unified_source::is_native_tag)
+        {
             return Err(EditFailure::unsupported());
         }
         let replacements = BTreeMap::from([(index, tail.to_owned())]);
