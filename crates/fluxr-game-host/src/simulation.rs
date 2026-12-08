@@ -57,8 +57,21 @@ pub struct Effects {
     camera: Option<bool>,
     device: crate::presentation::Device,
     cues: crate::presentation::CueReceipt,
+    projection_owner: Option<Arc<crate::publication::Generation>>,
+    pending_projection_owner: Option<Arc<crate::publication::Generation>>,
 }
 impl Effects {
+    pub(crate) fn prepare_provider_generation(
+        &mut self,
+        generation: Arc<crate::publication::Generation>,
+    ) -> Result<bool> {
+        self.pending_projection_owner = Some(generation.clone());
+        let ready = self.prepare_assets(generation.world.pin(), generation.assets())?;
+        if ready {
+            self.projection_owner = self.pending_projection_owner.take();
+        }
+        Ok(ready)
+    }
     /// Call at the frame boundary before any new tick or recorded scene. Native
     /// projection performs at most one complete pre-admitted upload per call.
     pub fn prepare_assets(
@@ -174,6 +187,8 @@ impl Effects {
             camera: None,
             device: Default::default(),
             cues: Default::default(),
+            projection_owner: None,
+            pending_projection_owner: None,
         }
     }
     pub fn rendered_muted() -> Self {
@@ -189,6 +204,8 @@ impl Effects {
             camera: None,
             device: Default::default(),
             cues: Default::default(),
+            projection_owner: None,
+            pending_projection_owner: None,
         }
     }
 }
