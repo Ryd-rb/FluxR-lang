@@ -20,7 +20,8 @@ checked change, inspect the visible result, then consolidate it in source with
 tests. Publishing a report does not launch an agent.
 
 Read `preview.directory`, `preview.next_file` and `preview.format` from the report.
-In that directory, write the payload to a fresh temporary file, close it, and
+Web reports also include the served `app_root` so the agent can locate the site.
+In the preview directory, write the payload to a fresh temporary file, close it, and
 rename it to the indicated filename. Use one writer per session. For
 `preview-1.fluxr`, read `receipt-1.json` for `accepted`, the error if rejected,
 and the next filename. Even a rejected preview advances the attempt number.

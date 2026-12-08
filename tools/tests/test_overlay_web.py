@@ -36,6 +36,7 @@ class OverlayBridgeTest(unittest.TestCase):
                     other = json.loads(request("POST", "report", data)[1])["session"]
                     target = folder / session
                     report = json.loads((target / "report-1.json").read_text())
+                    self.assertEqual(report["app_root"], str(folder.resolve()))
                     self.assertEqual(report["preview"]["directory"], str(target))
                     (target / "preview-1.fluxr").write_bytes(b"\xff")
                     self.assertEqual(request("GET", session + "/preview")[0], 204)

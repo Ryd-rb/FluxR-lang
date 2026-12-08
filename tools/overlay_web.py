@@ -150,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         session = self.server.sessions[name]
         directory = self.server.root / name
         n = session["reports"] + 1
-        report.update(host="web", app=body["app"], preview={
+        report.update(host="web", app=body["app"], app_root=str(self.server.web), preview={
             "directory": str(directory), "next_file": f"preview-{session['attempt']}.fluxr",
             "format": body["instructions"],
             "delivery": "Write a temporary file here and rename it to next_file. Read receipt-N.json for the outcome and the next filename."})

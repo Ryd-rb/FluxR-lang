@@ -120,6 +120,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     modal.onpointerdown = (e) => {
         if (form.contains(e.target) || !e.isPrimary || e.button !== 0 || sending) return;
         activePointer = e.pointerId;
+        note.hidden = send.hidden = true;
         modal.setPointerCapture(activePointer);
         vm.begin(e.clientX, e.clientY);
         target = 'app';
@@ -138,6 +139,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     modal.onpointercancel = () => {
         vm.end();
         activePointer = null;
+        region.hidden = true;
     };
     note.onkeydown = (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
