@@ -1,17 +1,14 @@
 # Deterministic game agent tools v1 â€” FLX-024
 
-**Candidate status: blocked on rendered capture qualification.** Headless/control
-validation passes, but repeated manual Windows OpenGL captures sometimes omit an
-isolated perspective box. Bounded CDB probes observed actual geometry, attribute
-layouts, uniforms, sampler/blend/raster state and the color attachment at draw
-and readback; sampled state matched a visible and a blank run. The same failure
-reproduced through an explicit color/depth target, retained texture, color copy,
-textured copy and multisample resolve paths. A debugger experiment also confirmed
-a blank draw with depth testing disabled. No root cause or driver defect is
-established. This candidate is not accepted for FLX-027. All unsuccessful attempts,
-actual artifacts and manual observations remain under external
-`flx-work/evidence/FLX-024`. The interfaces below are implemented candidate
-contracts, not claims of successful visual qualification.
+The deterministic/control layer and explicit offscreen capture path are
+implemented. Capture routes the existing Renderer into a bounded retained
+color/depth target; it does not read the default window framebuffer. Manual
+native qualification covers the isolated perspective box across fresh processes
+and the scripted agent workflow. Automated validation uses bounded non-image
+contracts only. Visual correctness is reviewed manually from original product
+artifacts, without image/metadata assertions or cross-GPU parity claims. If a
+preview appears ambiguous, reopen the original independently or use a labeled,
+unscaled contact sheet before attributing missing geometry to the renderer.
 
 `fluxr-game-host --agent-tools GAME.json [STATE_SCHEMA.json]` exposes bounded
 JSON lines from the existing executable. It allowlists that manifest as `game`.
@@ -170,7 +167,9 @@ capture failure, read grants and cleanup, using an injected clock and no sleeps.
 `tests/game_inspection.rs` adds two-world rotation, cancellation, stale-generation
 execution races, quotas, disconnected sessions, trace admission, telemetry loss
 and entity component fixtures. `examples/agent_capture.rs` is a manual product
-demonstration that emits a real rendered artifact for visual inspection; it has
+demonstration that first runs the shared headless agent scenario, then pauses,
+injects input, steps, inspects/asserts state, captures a real committed scene and
+cleans up through the native adapter. Its artifact is reviewed manually; it has
 no automated image or screenshot metadata assertions. Existing real-render trace
 checks exercise actual render calls and gameplay/RNG preservation only.
 
