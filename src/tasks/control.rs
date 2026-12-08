@@ -510,6 +510,7 @@ impl Control {
             self.task_limits,
         )
         .map_err(|_| "invalid_task")?;
+        let initial_state = Blob::from_state(task.state());
         // Reserve worst-case state, terminal result, status, events and one work
         // payload up front. Immutable code is bounded by the Runtime, not copied.
         let world_bytes = serde_json::to_vec(world)
@@ -570,7 +571,7 @@ impl Control {
             lifecycle: "queued".into(),
             execution_pending: false,
             native_pending: 0,
-            state: Blob::from_state(task.state()),
+            state: initial_state,
             result: None,
             failure: None,
             wake: None,
