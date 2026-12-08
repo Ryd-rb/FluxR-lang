@@ -252,6 +252,9 @@ fn supports(name: &str) -> bool {
             | "game_physics_event_count"
     )
 }
+pub(crate) fn checkpoint_supported(name: &str) -> bool {
+    supports(name) || matches!(name, "game_random_next" | "game_input_snapshot")
+}
 
 #[cfg(test)]
 mod tests {

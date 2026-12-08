@@ -182,8 +182,17 @@ pub fn semantic_hash(world: &WorldGeneration, provenance: &Provenance) -> String
     hash.update(world.rng.to_le_bytes());
     hash.update(world.event_cursor.to_le_bytes());
     hash.update([world.closed as u8]);
+    let assets = world
+        .resource_schema
+        .as_ref()
+        .map(|schema| {
+            schema
+                .project_assets(&world.state, &world.asset_logicals)
+                .expect("committed asset references validated")
+        })
+        .unwrap_or_else(|| world.state.clone());
     let logical = project_state(
-        &world.state,
+        &assets,
         &world.state_entities,
         &world.physics.logical_resources,
     )
