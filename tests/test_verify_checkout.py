@@ -170,7 +170,7 @@ class VerificationTests(unittest.TestCase):
     def test_missing_optional_suites_are_explicit_and_no_checks_is_not_success(self):
         checks, skipped = driver.profile_checks(self.repository, "python")
         self.assertEqual(checks, [])
-        self.assertEqual({s["name"] for s in skipped}, {"verification-driver", "release-pack", "resource-guard", "context-token-accounting", "jit-performance-contract", "fragment-performance", "source-performance", "wordcode-token-accounting", "canonical-frontend", "standalone-exporter", "multicore-qualification", "wordcode-tiering", "agent-pipeline", "agent-dispatch",
+        self.assertEqual({s["name"] for s in skipped}, {"verification-driver", "ci-coverage", "release-pack", "resource-guard", "context-token-accounting", "jit-performance-contract", "fragment-performance", "source-performance", "wordcode-token-accounting", "canonical-frontend", "standalone-exporter", "multicore-qualification", "wordcode-tiering", "agent-pipeline", "agent-dispatch",
                          "agent-planning", "agent-store-faults", "test-impact", "evidence-policy", "evaluation-control",
                          "agent-ready", "agent-fair", "agent-snapshot", "agent-contracts", "agent-contracts-v2", "agent-shadow", "vulkan-registry", "compute-verification", "native-qualification", "native-stream-qualification", "semantic-model", "semantic-campaign", "semantic-native"})
         report = driver.verify(self.repository, self.output, "python")
@@ -249,6 +249,16 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(report["status"], "incomplete_profile")
         self.assertEqual(report["checks_not_run"], ["present"])
         self.assertEqual(report["checks"], [])
+
+    def test_native_profiles_refuse_missing_or_internal_cargo_target_before_build(self):
+        for target in ("", "target"):
+            with self.subTest(target=target), mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": target}), \
+                 mock.patch.object(driver, "run_check", side_effect=AssertionError("must not build")):
+                output = self.root / ("no-target" if not target else "internal-target")
+                report = driver.verify(self.repository, output, "native-runtime")
+                self.assertEqual(report["status"], "incomplete_configuration")
+                self.assertEqual(report["checks"], [])
+                self.assertIn("native-runtime-tests", report["checks_not_run"])
 
     def test_independent_checks_really_overlap_and_keep_declared_result_order(self):
         # Both commands must rendezvous; a serial implementation cannot pass.

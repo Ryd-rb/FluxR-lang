@@ -142,3 +142,71 @@ jobs:
           path: ${{ runner.temp }}/fluxr-all-features-evidence
           if-no-files-found: warn
           retention-days: 14
+
+  native-runtime:
+    name: Current native runtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TARGET_DIR: ${{ runner.temp }}/fluxr-native-runtime-target
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Retain plan and bounded prerequisite logs
+        shell: python
+        run: |
+          import os, pathlib, sys
+          sys.path.insert(0, 'tools')
+          import verify_checkout as driver
+          output = pathlib.Path(os.environ['RUNNER_TEMP']) / 'fluxr-native-setup'
+          output.mkdir()
+          checks, skipped = driver.profile_checks(pathlib.Path.cwd(), 'native-runtime-render')
+          driver.write_json(output / 'planned-checks.json', {
+              'checks': [check.__dict__ for check in checks], 'skipped': skipped,
+              'execution_status': 'not_yet_executed', 'runner': os.environ.get('RUNNER_OS')})
+          setup = [driver.Check('rust-toolchain', ('rustup', 'toolchain', 'install', '1.99.1', '--profile', 'minimal'), 'setup_only')]
+          if sys.platform == 'linux':
+              setup += [driver.Check('apt-update', ('sudo', 'apt-get', 'update'), 'setup_only'),
+                        driver.Check('apt-install', ('sudo', 'apt-get', 'install', '-y', 'xvfb', 'xauth', 'libgl1-mesa-dri', 'libglx-mesa0', 'libasound2-dev', 'libxi-dev', 'libxcursor-dev'), 'setup_only')]
+          for check in setup:
+              result = driver.run_check(check, pathlib.Path.cwd(), output / (check.name + '.log'), 1200, driver.MAX_LOG_BYTES)
+              driver.write_json(output / (check.name + '.json'), result)
+              if result['terminal'] != 'passed':
+                  raise SystemExit(1)
+          if sys.platform == 'linux':
+              # Macroquad initializes audio even for this silent render fixture.
+              # A job-local null sink avoids depending on a physical sound card.
+              alsa = output / 'alsa-null.conf'
+              alsa.write_text('pcm.!default { type null }\n')
+              with open(os.environ['GITHUB_ENV'], 'a') as environment:
+                  environment.write('ALSA_CONFIG_PATH=' + str(alsa) + '\n')
+      - name: Execute display-free native runtime tests
+        run: python tools/verify_checkout.py --profile native-runtime --output "${{ runner.temp }}/fluxr-native-evidence"
+      - name: Execute bounded current renderer on Linux software OpenGL
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/verify_checkout.py --profile native-runtime-render --timeout-seconds 180 --output "${{ runner.temp }}/fluxr-render-evidence"
+      - name: Execute bounded current renderer on Windows
+        if: runner.os == 'Windows'
+        run: python tools/verify_checkout.py --profile native-runtime-render --timeout-seconds 180 --output "${{ runner.temp }}/fluxr-render-evidence"
+      - name: Retain native evidence including failed setup and execution
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-runtime-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ${{ runner.temp }}/fluxr-native-setup
+            ${{ runner.temp }}/fluxr-native-evidence
+            ${{ runner.temp }}/fluxr-render-evidence
+          if-no-files-found: warn
+          retention-days: 14
