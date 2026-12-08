@@ -232,6 +232,18 @@ impl MemoryService {
     pub fn owner(&self) -> &Owner {
         self.arena.owner()
     }
+    /// Identity translation for validating schema-marked checkpoint references
+    /// without copying service state or issuing a new arena incarnation.
+    pub fn checkpoint_handles(&self) -> Result<BTreeMap<u64, u64>, ApiError> {
+        if self.cleaned {
+            return Err(ApiError::ExpiredSession);
+        }
+        Ok(self
+            .arena
+            .iter()
+            .map(|(h, _, _, _)| (h.to_wire(), h.to_wire()))
+            .collect())
+    }
     pub fn set_permissions(
         &mut self,
         permissions: impl IntoIterator<Item = String>,

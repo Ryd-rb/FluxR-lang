@@ -20,9 +20,18 @@ pub(super) struct Control {
     preparation: Weak<()>,
     ledger: Vec<u64>,
     next_effect: u64,
+    task_floors: BTreeMap<String, TaskFloor>,
+    pub(super) code_preparations: Arc<crate::retention::Permits>,
+}
+#[derive(Clone, Copy, Default)]
+struct TaskFloor {
+    generation: u64,
+    sequence: u64,
+    charged: u64,
+    output: u64,
 }
 impl Control {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(queued: usize) -> Self {
         Self {
             schema: None,
             task_shapes: BTreeMap::new(),
@@ -31,6 +40,8 @@ impl Control {
             preparation: Weak::new(),
             ledger: vec![],
             next_effect: 0,
+            task_floors: BTreeMap::new(),
+            code_preparations: Arc::new(crate::retention::Permits::new(queued + 1)),
         }
     }
 }
@@ -161,12 +172,38 @@ impl TransitionCapture {
     }
 }
 impl Coordinator {
+    pub(super) fn sync_task_floors(&mut self) {
+        for (id, t) in &self.tasks {
+            let f = self.checkpoints.task_floors.entry(id.clone()).or_default();
+            f.generation = f.generation.max(t.pin().task_generation);
+            f.sequence = f.sequence.max(t.pin().step_sequence);
+            f.charged = f.charged.max(t.charged_instructions());
+            f.output = f.output.max(t.output_bytes());
+        }
+    }
+    pub(super) fn admit_task_identity(&self) -> Result<()> {
+        if self.checkpoints.task_floors.len() >= self.bounds.tasks {
+            Err(fault("busy", "session task identity/tombstone bound"))
+        } else {
+            Ok(())
+        }
+    }
     /// One owner-reserved preparation at a time; the capability is retained by
     /// capture/plan until publication or drop. No uncounted prepared-code queue.
     pub fn transition_capture(&mut self) -> Result<TransitionCapture> {
         self.reserve()?;
         if self.checkpoints.preparation.strong_count() > 0 {
             return Err(fault("busy", "one reserved state-transition preparation"));
+        }
+        if self
+            .retained_state_charge()
+            .saturating_add(MAX_TRANSITION_BYTES * 4 + MAX_TRANSITION_FUEL as usize * 8)
+            > self.bounds.retained_state_bytes
+        {
+            return Err(fault(
+                "retention_pressure",
+                "state-transition reservation exceeds reachable-state budget",
+            ));
         }
         let reservation = Arc::new(());
         self.checkpoints.preparation = Arc::downgrade(&reservation);
@@ -310,6 +347,7 @@ impl Coordinator {
     /// A returned ID is conservatively considered irreversible even if dispatch
     /// later fails. The bounded ledger is never replaced by checkpoint contents.
     pub fn note_irreversible_effect(&mut self) -> Result<u64> {
+        self.reserve()?;
         if self.checkpoints.ledger.len() >= 1024 {
             return Err(fault("effect_pressure", "irreversible ledger full"));
         }
@@ -386,6 +424,23 @@ impl Coordinator {
             effect_watermark: self.checkpoints.next_effect,
         };
         data.validate()?;
+        let mut references = self
+            .checkpoints
+            .provider
+            .as_ref()
+            .map(MemoryService::checkpoint_handles)
+            .transpose()
+            .map_err(Fault::api)?
+            .unwrap_or_default();
+        let primitive = self.game.resource_handle().to_wire();
+        references.insert(primitive, primitive);
+        data.schema.remap(&data.world.state, &references)?;
+        for (id, t) in &data.tasks {
+            data.task_shapes[id].remap(&checkpoint::task_value(&t.cells), &references)?;
+            if let Some(cells) = &t.terminal {
+                data.task_shapes[id].remap(&checkpoint::task_value(cells), &references)?;
+            }
+        }
         Ok(data)
     }
     pub fn checkpoint(&mut self) -> Result<Checkpoint> {
@@ -556,6 +611,18 @@ impl Coordinator {
     ) -> Result<RestoreReceipt> {
         data.validate()?;
         self.checkpoint_capabilities()?;
+        if !self
+            .codes
+            .iter()
+            .any(|w| w.upgrade().is_some_and(|c| Arc::ptr_eq(&c, &code)))
+            && self
+                .inspect()
+                .retained_code_bytes
+                .saturating_add(code_bytes(&code))
+                > self.bounds.retained_code_bytes
+        {
+            return Err(fault("resource_limit", "transition retained-code budget"));
+        }
         let current = &self.game.world.pin;
         if data.world.pin.session_id != current.session_id
             || data.world.pin.world_id != current.world_id
@@ -618,10 +685,13 @@ impl Coordinator {
         if self.checkpoints.provider.is_some() != staged_provider.is_some() {
             return Err(checkpoint::unsupported("changed-provider-set"));
         }
-        let map = staged_provider
+        let mut map = staged_provider
             .as_ref()
             .map(|s| s.translation.clone())
             .unwrap_or_default();
+        let reissued = map.len();
+        let primitive = self.game.resource_handle().to_wire();
+        map.insert(primitive, primitive);
         data.world.state = data.schema.remap(&data.world.state, &map)?;
         let native = crate::physics::Physics::stage_restore(
             &data.world.empty_native,
@@ -674,7 +744,12 @@ impl Coordinator {
                 .and_then(|r| r.tasks.get(&id))
                 .map(|t| t.code_generation.clone())
                 .unwrap_or_else(|| code.clone());
-            let old = self.tasks.get(&id);
+            let floor = self
+                .checkpoints
+                .task_floors
+                .get(&id)
+                .copied()
+                .unwrap_or_default();
             let mut context_world = task_world(world.pin());
             context_world.code_revision = task_world(&WorldPin {
                 code_revision: task_code.revision.clone(),
@@ -685,10 +760,10 @@ impl Coordinator {
                 task_code.pinned.clone(),
                 context_world,
                 image,
-                old.map_or(0, |t| t.pin().task_generation),
-                old.map_or(0, |t| t.charged_instructions()),
-                old.map_or(0, |t| t.output_bytes()),
-                old.map_or(0, |t| t.pin().step_sequence),
+                floor.generation,
+                floor.charged,
+                floor.output,
+                floor.sequence,
             )
             .map_err(task_fault)?;
             tasks.insert(id.clone(), task);
@@ -705,6 +780,16 @@ impl Coordinator {
             events: data.events,
             tasks: observations,
         });
+        if self
+            .retained_state_charge()
+            .saturating_add(generation_charge(&root))
+            > self.bounds.retained_state_bytes
+        {
+            return Err(fault(
+                "retention_pressure",
+                "restored root exceeds reachable-state budget",
+            ));
+        }
         self.history.reserve(1);
         self.codes.reserve(1);
         // Retained readers share the callback registry. Acquire their evaluation
@@ -750,7 +835,7 @@ impl Coordinator {
         Ok(RestoreReceipt {
             publication_epoch: self.game.world.pin.publication_epoch.clone(),
             restored_tick: self.game.world.tick,
-            handles_reissued: map.len(),
+            handles_reissued: reissued,
             irreversible_effects_since_checkpoint: effects,
         })
     }
@@ -759,13 +844,45 @@ fn generation_charge(g: &Generation) -> usize {
     // Both canonical native snapshots and a fixed per-root backend allowance
     // cover frozen native structures. VM cells/continuations and command roots
     // are serialized for a deterministic logical charge, not allocator telemetry.
-    let bytes = serde_json::to_vec(&(&g.world.state, &g.memory, &g.events, &g.tasks))
-        .map(|b| b.len())
-        .unwrap_or(usize::MAX);
-    bytes
-        .saturating_mul(4)
+    let task_bytes = g
+        .tasks
+        .values()
+        .map(|t| {
+            (t.state.len() + t.terminal_result.as_ref().map_or(0, Vec::len)).saturating_mul(32)
+                + 4096
+        })
+        .fold(0, usize::saturating_add);
+    let control = g
+        .memory
+        .keys()
+        .map(|k| k.len() + 128)
+        .chain(g.events.iter().map(|(k, _)| k.len() + 64))
+        .fold(0, usize::saturating_add);
+    value_charge(&g.world.state, 0, &mut 0)
+        .saturating_add(task_bytes)
+        .saturating_add(control)
         .saturating_add(g.world.physics.snapshot.len().saturating_mul(4))
         .saturating_add(crate::physics::MAX_BYTES * 4)
+}
+fn value_charge(v: &fluxr::structured::Value, depth: usize, cells: &mut usize) -> usize {
+    use fluxr::structured::Value;
+    *cells += 1;
+    if depth > 64 || *cells > 1_000_000 {
+        return usize::MAX;
+    }
+    let nested = match v {
+        Value::Record(v) => v
+            .iter()
+            .map(|v| value_charge(v, depth + 1, cells))
+            .fold(0, usize::saturating_add),
+        Value::List(v) => v
+            .iter()
+            .map(|v| value_charge(v, depth + 1, cells))
+            .fold(0, usize::saturating_add),
+        Value::Variant(_, Some(v)) => value_charge(v, depth + 1, cells),
+        _ => 0,
+    };
+    64usize.saturating_add(nested)
 }
 fn observations_for(
     tasks: &BTreeMap<String, Task>,

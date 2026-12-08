@@ -63,6 +63,9 @@ terminal. Faulted continuations explicitly reject checkpoint capture until a
 canonical source-bound diagnostic image is provided. Lifetime instruction,
 output and committed-step charges never decrease on restore. Task IDs and host
 serials are not read from checkpoint allocator counters.
+Host-owned task floors also survive a task disappearing from the live root and
+being reintroduced by another rollback. The session task/tombstone quota bounds
+these floors; reaching it rejects new task admission rather than growing history.
 
 ## Retention and effects
 
@@ -78,6 +81,8 @@ serialized state, code closure and a bounded VM workspace/tier allowance.
 The coordinator also bounds reachable state roots and exposes their reservation,
 including native snapshots, task states, assets/jobs and preparation reservation.
 These are conservative logical charges, not exact allocator or RSS measurements.
+The default reachable-state root reservation is 256 MiB; the checkpoint cache
+and single prepared-transition reservation have their own bounded budgets.
 Production providers retain their own existing resource and worker quotas.
 
 `rollback(checkpoint, RollbackMode::LogicalState)` restores the documented

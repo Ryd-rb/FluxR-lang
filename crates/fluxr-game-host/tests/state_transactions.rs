@@ -675,3 +675,179 @@ fn invalid_migrated_handle_and_unavailable_providers_are_explicit() {
         );
     }
 }
+
+#[test]
+fn task_incarnations_and_budget_floors_survive_disappearance_and_reintroduction() {
+    let mut host = Host::new();
+    let game = host.load(&fixture(OLD, "counter@v1")).unwrap();
+    let mut c = Coordinator::new(
+        game,
+        Bounds {
+            tasks: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    c.configure_checkpoints(old_schema(), BTreeMap::new())
+        .unwrap();
+    let empty = c.checkpoint().unwrap();
+    let id = c
+        .admit_task(
+            "step".into(),
+            StateSchema {
+                id: "counter@v1".into(),
+                tag: 17,
+                cells: 1,
+            },
+            State {
+                schema_id: "counter@v1".into(),
+                cells: vec![0],
+            },
+            Default::default(),
+        )
+        .unwrap();
+    c.configure_checkpoints(old_schema(), BTreeMap::from([(id.clone(), task_old())]))
+        .unwrap();
+    let saved = c.checkpoint().unwrap();
+    step(&mut c, &id, 3);
+    let charged = c.task(&id).unwrap().charged_instructions();
+    let sequence = c.task(&id).unwrap().pin().step_sequence;
+    c.rollback(&saved, RollbackMode::LogicalState).unwrap();
+    let generation = c.task(&id).unwrap().pin().task_generation;
+    c.rollback(&empty, RollbackMode::LogicalState).unwrap();
+    assert!(c.task(&id).is_none());
+    assert_eq!(
+        c.admit_task(
+            "step".into(),
+            StateSchema {
+                id: "counter@v1".into(),
+                tag: 17,
+                cells: 1
+            },
+            State {
+                schema_id: "counter@v1".into(),
+                cells: vec![0]
+            },
+            Default::default()
+        )
+        .unwrap_err()
+        .code,
+        "busy"
+    );
+    c.rollback(&saved, RollbackMode::LogicalState).unwrap();
+    let task = c.task(&id).unwrap();
+    assert!(task.pin().task_generation > generation);
+    assert!(task.charged_instructions() >= charged);
+    assert!(task.pin().step_sequence >= sequence);
+    assert_eq!(task.state().cells, vec![0]);
+}
+
+#[test]
+fn waiting_wake_and_terminal_outcomes_restore_without_reactivating_old_tickets() {
+    let task_source = include_str!("../../../examples/tasks/bounded_counter.fluxr")
+        .strip_prefix("fluxr 1")
+        .unwrap();
+    let source = format!(
+        "{}{}",
+        OLD.split("rec TaskState").next().unwrap(),
+        task_source
+    );
+    let mut host = Host::new();
+    let game = host.load(&fixture(&source, "counter@v1")).unwrap();
+    let mut c = Coordinator::new(game, Default::default()).unwrap();
+    let mut admit = |export: &str, value| {
+        c.admit_task(
+            export.into(),
+            StateSchema {
+                id: "counter@v1".into(),
+                tag: 17,
+                cells: 1,
+            },
+            State {
+                schema_id: "counter@v1".into(),
+                cells: vec![value],
+            },
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let waiting = admit("wait", 0);
+    let done = admit("done", 7);
+    for id in [&waiting, &done] {
+        let p = c
+            .begin_task(id, tasks::Input::Ready(vec![]), Default::default())
+            .unwrap()
+            .execute();
+        let commit = c.prepare_task(id, p).unwrap();
+        c.publish_task(id, commit).unwrap();
+    }
+    assert_eq!(
+        c.task(&waiting).unwrap().lifecycle(),
+        tasks::Lifecycle::Waiting
+    );
+    assert_eq!(c.task(&done).unwrap().lifecycle(), tasks::Lifecycle::Done);
+    let old_ticket = c.task(&waiting).unwrap().wake().unwrap().clone();
+    c.configure_checkpoints(
+        old_schema(),
+        BTreeMap::from([(waiting.clone(), task_old()), (done.clone(), task_old())]),
+    )
+    .unwrap();
+    let cp = c.checkpoint().unwrap();
+    tick(&mut c);
+    c.rollback(&cp, RollbackMode::RequireReversible).unwrap();
+    assert_eq!(
+        c.task(&done).unwrap().terminal_result().unwrap().cells,
+        vec![7]
+    );
+    assert!(
+        c.begin_task(
+            &waiting,
+            tasks::Input::Event {
+                ticket: old_ticket,
+                payload: vec![]
+            },
+            Default::default()
+        )
+        .is_err()
+    );
+    let ticket = c.task(&waiting).unwrap().wake().unwrap().clone();
+    let p = c
+        .begin_task(
+            &waiting,
+            tasks::Input::Event {
+                ticket,
+                payload: vec![],
+            },
+            Default::default(),
+        )
+        .unwrap()
+        .execute();
+    let commit = c.prepare_task(&waiting, p).unwrap();
+    c.publish_task(&waiting, commit).unwrap();
+    assert_eq!(c.task(&waiting).unwrap().state().cells, vec![2]);
+}
+
+#[test]
+fn capture_rejects_pending_native_jobs_and_classified_missing_resources() {
+    use fluxr::game_api::Kind;
+    let (_host, mut c, id) = setup();
+    c.enable_conformance_checkpoints().unwrap();
+    let pending = uint(native(&mut c, REQUEST, &[]).unwrap());
+    assert!(c.checkpoint().is_err());
+    let pin = c.generation().world.pin().clone();
+    c.conformance_complete_job(fluxr::game_api::Handle::from_wire(pending), &pin)
+        .unwrap();
+    assert!(c.checkpoint().is_ok());
+    let (_host, mut other, task) = setup();
+    let before = other.generation();
+    // Schema marks this ordinary zero cell as a native entity reference; zero
+    // is not an admitted handle and cannot silently become an unclassified uint.
+    let shape = record("counter@v1", vec![("entity", Shape::Handle(Kind::Entity))]);
+    assert!(
+        other
+            .configure_checkpoints(old_schema(), BTreeMap::from([(task, shape)]))
+            .is_err()
+    );
+    assert_eq!(other.generation().world.pin(), before.world.pin());
+    assert_eq!(c.task(&id).unwrap().state().cells, vec![0]);
+}

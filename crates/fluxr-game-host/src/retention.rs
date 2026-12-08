@@ -6,6 +6,44 @@ use std::{
     sync::{Arc, Weak},
 };
 
+/// Reservations survive unqueued preparations and queue ownership transfers.
+/// Each slot has a separately enforced per-candidate code/tier byte ceiling.
+pub(crate) struct Permits {
+    issued: std::sync::Mutex<Vec<Weak<()>>>,
+    max: usize,
+}
+impl Permits {
+    pub(crate) fn new(max: usize) -> Self {
+        Self {
+            issued: std::sync::Mutex::new(vec![]),
+            max,
+        }
+    }
+    pub(crate) fn reserve(&self) -> Result<Arc<()>> {
+        let mut issued = self
+            .issued
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "retention", "preparation reservations"))?;
+        issued.retain(|w| w.strong_count() > 0);
+        if issued.len() >= self.max {
+            return Err(Fault::new(
+                "retention_pressure",
+                "retention",
+                "prepared code/tier reservation slots full",
+            ));
+        }
+        let lease = Arc::new(());
+        issued.push(Arc::downgrade(&lease));
+        Ok(lease)
+    }
+    pub(crate) fn live(&self) -> usize {
+        self.issued
+            .lock()
+            .map(|p| p.iter().filter(|w| w.strong_count() > 0).count())
+            .unwrap_or(self.max)
+    }
+}
+
 pub struct Entry<T> {
     pub value: T,
     pub bytes: usize,

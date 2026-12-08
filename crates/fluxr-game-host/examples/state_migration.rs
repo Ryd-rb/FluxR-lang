@@ -137,7 +137,7 @@ fn run() -> Result<()> {
     assert_eq!(executable_before, executable_after);
     println!(
         "{}",
-        serde_json::json!({"pid":std::process::id(),"executable_sha256":executable_after,"migration":receipt,"rollback":rollback,"restored_task":c.task(&id).unwrap().state().cells,"toolchain_subprocesses":0})
+        serde_json::json!({"pid":std::process::id(),"executable_sha256":executable_after,"migration":receipt,"rollback":rollback,"restored_task":c.task(&id).unwrap().state().cells,"execution_policy":"in-process checked preparation"})
     );
     Ok(())
 }
