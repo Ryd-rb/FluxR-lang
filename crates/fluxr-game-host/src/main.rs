@@ -212,6 +212,26 @@ fn main() {
         .collect::<Vec<_>>();
     if paths
         .first()
+        .is_some_and(|p| p == std::path::Path::new("--authoring"))
+    {
+        let rendered = paths.len() == 3 && paths[2] == std::path::Path::new("--render");
+        let result = if paths.len() == 2 || rendered {
+            fluxr_game_host::author_transport::serve(paths[1].clone(), rendered)
+        } else {
+            Err(Fault::new(
+                "usage",
+                "author_transport",
+                "usage: --authoring CONFIG.json [--render]",
+            ))
+        };
+        if let Err(fault) = result {
+            emit("fault", json!(fault));
+            std::process::exit(1);
+        }
+        return;
+    }
+    if paths
+        .first()
         .is_some_and(|p| p == std::path::Path::new("--agent-tools"))
     {
         let outcome = if (2..=3).contains(&paths.len()) {

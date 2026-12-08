@@ -10,6 +10,8 @@ use std::{collections::VecDeque, io::Write, path::PathBuf};
 #[path = "inspection_capture.rs"]
 mod capture;
 pub use capture::CaptureStore;
+#[path = "inspection_authoring.rs"]
+pub mod authoring;
 
 pub const PROTOCOL: &str = "fluxr-game-agent-tools-v1";
 pub const MAX_BYTES: usize = 262_144;
@@ -256,6 +258,7 @@ struct Job {
 /// The trusted transport retains Client capabilities and calls handle on the
 /// native owner lane. IDs in JSON select only this adapter's authorized roots.
 pub struct Tools<'a> {
+    authoring: authoring::Retained,
     manager: &'a Manager,
     projects: BTreeMap<String, Project>,
     clients: BTreeMap<String, Client>,
@@ -287,6 +290,7 @@ impl<'a> Tools<'a> {
         quotas.tickets = quotas.tickets.min(MAX_JOBS);
         quotas.tickets_per_world = 1; // conflicting controls serialize at admission
         Ok(Self {
+            authoring: authoring::Retained::default(),
             manager,
             projects,
             clients: BTreeMap::new(),

@@ -3,6 +3,7 @@
 //! uses the same generation boundary through the publication coordinator.
 mod asset_workers;
 pub mod assets;
+pub mod author_transport;
 pub mod checkpoint;
 pub mod experiments;
 pub use experiments::inspection;
@@ -83,6 +84,8 @@ pub fn native_identity() -> String {
         include_bytes!("inspection.rs").as_slice(),
         include_bytes!("inspection_capture.rs").as_slice(),
         include_bytes!("inspection_transport.rs").as_slice(),
+        include_bytes!("inspection_authoring.rs").as_slice(),
+        include_bytes!("author_transport.rs").as_slice(),
         include_bytes!("publication_fork.rs").as_slice(),
         include_bytes!("migration.rs").as_slice(),
         include_bytes!("state_schema.rs").as_slice(),
