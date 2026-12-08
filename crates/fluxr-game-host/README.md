@@ -1,7 +1,8 @@
 # Persistent checked-source game host v1
 
 `fluxr-game-host` runs current `fluxr 1` gameplay in one native executable and
-one window/device context. A game close flag retires that session and loads the
+an optional window/device context. The fixed 60 Hz simulation also runs headless;
+see [simulation and replay v1](SIMULATION.md). A game close flag retires that session and loads the
 next manifest in the same process. Escape or window closure stops the host.
 Source loading never starts a compiler, emits Rust or creates a Cargo project.
 
@@ -20,7 +21,7 @@ C:\external\fluxr-game-host-target\debug\fluxr-game-host.exe --capabilities
 C:\external\fluxr-game-host-target\debug\fluxr-game-host.exe crates/fluxr-game-host/examples/minimal/game.json C:\games\another\game.json
 ```
 
-The included scene moves a unit box for three frames and closes automatically.
+The included scene moves a unit box for three simulation ticks and closes automatically.
 To keep a game running, change its `Frame.close` expression to `false`. A stopped
 game can be loaded again, including after editing its source, using another
 manifest argument. Active replacement and an interactive control endpoint belong
@@ -73,7 +74,9 @@ conformance memory provider is not advertised as a production service.
 The generated `game_input_snapshot` ABI is registered immutably against one
 host-owned world, with four finite binary32 axes `[D-A, W-S, 0, 0]`, sampled before
 evaluation, and at most 256 native calls per step. A game using it must declare
-that capability. `render.primitives` is mandatory. Missing services fail
+that capability. `game_random_next` adds the pinned, transactional seeded RNG
+service; callers must declare it too. Both services share the 256-call tick
+budget. `render.primitives` is mandatory. Missing services fail
 explicitly. Checked native items always reject with a rebuild diagnostic.
 Optional `native_identity` pins `--capabilities`' SHA-256 of length-framed compiled
 adapter sources and the generated API schema; a mismatch requires a separate
@@ -100,23 +103,22 @@ decimal counter strings, ABI and exact catalog-byte asset revision. Source and
 device observations are separate identities.
 
 The executable's main thread exclusively owns the window, renderer and world.
-For each frame it samples input, evaluates a candidate, obtains the renderer's
-exclusive one-use admission token, commits state/tick, then consumes the token
-to dispatch and present. Failed evaluation/admission retains prior state/tick;
-postcommit dispatch faults remain committed and are never replayed. Input is a
-pre-frame host observation, not an emitted transactional effect. The only service
-is a snapshot, so no mutable native command can escape a rejected frame. This
-reuses FLX-004 canvas admission and FLX-003's failure/commit distinctions without
-changing the existing application loop or adding an independent effect system.
+For each fixed tick it projects authoritative input, evaluates a candidate,
+obtains the renderer's exclusive one-use admission token (or validates intents
+headlessly), commits gameplay/input/RNG/tick, then consumes the token to dispatch.
+Failed evaluation/admission retains prior semantic state. Postcommit dispatch
+faults remain committed and are never replayed. Presentation can repeat the last
+scene without creating ticks or consuming gameplay randomness. This reuses the
+FLX-004 canvas admission and FLX-003 failure distinctions without changing the
+legacy native application loop.
 
-FLX-014 should extend this root and input boundary for fixed ticks/headless use.
-FLX-018 should add root publication between complete steps, preserving the
-retained code/service ownership and complete-pin compare; there is no active
-publication API yet. FLX-022 should prepare resource generations outside drawing
-and transfer them at this same boundary. Production effects must stage all
-services and reserve their bounded resources before publication. Shared service
-roots, input mutation by concurrent clients, multiple worlds, migration, live
-reload and checkpoint recovery are outside this first host.
+[Simulation and replay v1](SIMULATION.md) defines clock, complete input snapshots,
+projection into the unchanged generated ABI, RNG, pause/step/reset/replay,
+provenance, state hashing, partial-progress receipts, catch-up overload and the
+explicit downstream boundary for FLX-018/019/020/021/024. Production effects must
+stage every service and reserve bounded resources before publication. Shared
+service roots, multiple worlds, migration, live reload, checkpoint recovery,
+production physics/audio/assets and an agent transport remain downstream work.
 
 ## Outcomes and validation
 

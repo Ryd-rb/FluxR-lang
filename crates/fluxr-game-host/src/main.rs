@@ -1,4 +1,3 @@
-use fluxr::native_runtime::game_renderer::Renderer;
 use fluxr_game_host::{Fault, Game, Host, capabilities};
 use macroquad::prelude::*;
 use serde_json::json;
@@ -11,52 +10,197 @@ fn emit(event: &str, data: serde_json::Value) {
     );
 }
 
-async fn run_game(game: &mut Game) -> Result<bool, Fault> {
-    emit(
-        "session_started",
-        json!({"world": game.world.pin(), "state": game.world.state()}),
-    );
-    let mut renderer = Renderer::default();
-    let mut prepared = game.code.prepare(game.limits())?;
-    loop {
-        // A close request exits normally, releases this session, then closes the
-        // host. A checked close flag stops just this game, permitting another.
-        if is_quit_requested() || is_key_pressed(KeyCode::Escape) {
-            return Ok(true);
-        }
-        let axis = |positive, negative| {
-            (is_key_down(positive) as i32 - is_key_down(negative) as i32) as f32
-        };
-        game.begin_step([
+fn physical_input() -> fluxr_game_host::input::InputSnapshot {
+    use fluxr_game_host::input::InputSnapshot;
+    let keys = [KeyCode::D, KeyCode::A, KeyCode::W, KeyCode::S];
+    let held = keys
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (n, key)| mask | ((is_key_down(*key) as u64) << n));
+    let axis =
+        |positive, negative| (is_key_down(positive) as i32 - is_key_down(negative) as i32) as f32;
+    let (x, y) = mouse_position();
+    InputSnapshot {
+        axes: [
             axis(KeyCode::D, KeyCode::A),
             axis(KeyCode::W, KeyCode::S),
             0.,
             0.,
-        ])?;
-        let candidate = prepared.evaluate(&game.world)?;
-        let render = renderer.prepare(&candidate.draws).map_err(|e| {
-            let mut fault = Fault::new("render_prepare", "render_prepare", e.to_string());
-            fault.committed_tick = game.world.tick();
-            fault
-        })?;
-        let close = game.world.commit(candidate)?;
-        let receipt = render.dispatch().map_err(|e| {
-            let mut fault = Fault::new("effect_dispatch", "render_dispatch", e.to_string());
-            fault.committed = true;
-            fault.committed_tick = game.world.tick();
-            fault
-        })?;
-        // Completion means the real renderer was called and presentation was
-        // reached. No image acquisition, assertions or capture path exists.
-        next_frame().await;
-        emit(
-            "frame_completed",
-            json!({"world_id": game.world.pin().world_id, "tick": game.world.tick().to_string(), "state": game.world.state(), "camera": receipt.camera, "mesh_draws": receipt.mesh_draws}),
+        ]
+        .map(f32::to_bits),
+        held,
+        pointer: [x.to_bits(), y.to_bits()],
+        ..Default::default()
+    }
+}
+
+async fn run_game(game: &mut Game) -> Result<bool, Fault> {
+    use fluxr_game_host::simulation::{Configuration, Effects, Simulation};
+    emit(
+        "session_started",
+        json!({"world": game.world.pin(), "state": game.world.state()}),
+    );
+    let mut simulation = Simulation::new(game, Configuration::default())?;
+    let mut effects = Effects::rendered();
+    let mut previous = std::time::Instant::now();
+    loop {
+        if is_quit_requested() || is_key_pressed(KeyCode::Escape) {
+            return Ok(true);
+        }
+        let now = std::time::Instant::now();
+        let outcome = simulation.advance_realtime(
+            now.duration_since(previous),
+            physical_input(),
+            &mut effects,
         );
-        if close {
+        previous = now;
+        if outcome.discarded_tick_units > 0 {
+            emit(
+                "realtime_overload",
+                json!({"discarded_tick_units":outcome.discarded_tick_units.to_string()}),
+            );
+        }
+        // Re-present without ticking when display rate exceeds 60 Hz.
+        simulation.present(&mut effects)?;
+        next_frame().await;
+        for tick in &outcome.step.ticks {
+            emit(
+                "frame_completed",
+                json!({"world_id": tick.world.world_id, "tick": tick.world.tick,
+                    "semantic_hash": tick.semantic_hash, "camera": tick.camera, "draw_intents": tick.draw_intents}),
+            );
+        }
+        if let Some(fault) = outcome.step.fault {
+            return Err(fault);
+        }
+        if outcome.step.ticks.last().is_some_and(|tick| tick.close) {
             return Ok(false);
         }
     }
+}
+
+fn replay_arguments(
+    args: &[PathBuf],
+) -> Result<(bool, PathBuf, fluxr_game_host::replay::Trace, usize), Fault> {
+    if !(args.len() == 3 || args.len() == 5)
+        || (args[0] != std::path::Path::new("--headless")
+            && args[0] != std::path::Path::new("--replay"))
+    {
+        return Err(Fault::new(
+            "usage",
+            "load",
+            "usage: --headless|--replay GAME.json TRACE.json [--render-every 1..8]",
+        ));
+    }
+    let cadence = if args.len() == 5 && args[3] == std::path::Path::new("--render-every") {
+        args[4]
+            .to_string_lossy()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=8).contains(n))
+            .ok_or_else(|| Fault::new("usage", "load", "presentation cadence must be 1..8"))?
+    } else if args.len() == 3 {
+        1
+    } else {
+        return Err(Fault::new("usage", "load", "unknown replay option"));
+    };
+    Ok((
+        args[0] == std::path::Path::new("--headless"),
+        args[1].clone(),
+        fluxr_game_host::replay::Trace::read(&args[2])?,
+        cadence,
+    ))
+}
+
+async fn replay_rendered(
+    game: &mut Game,
+    trace: &fluxr_game_host::replay::Trace,
+    cadence: usize,
+) -> Result<(), Fault> {
+    use fluxr_game_host::{
+        input,
+        simulation::{Effects, Simulation},
+    };
+    let mut simulation = Simulation::new(game, trace.provenance.configuration.clone())?;
+    simulation.validate_replay(trace)?;
+    let mut effects = Effects::rendered();
+    for (n, recorded) in trace.inputs.iter().enumerate() {
+        let input = input::authoritative(recorded, physical_input);
+        let result = simulation.step(&[input], &mut effects);
+        emit("tick_completed", json!(&result));
+        if let Some(fault) = result.fault {
+            return Err(fault);
+        }
+        if (n + 1) % cadence == 0 {
+            simulation.present(&mut effects)?;
+            next_frame().await;
+            emit(
+                "presentation_completed",
+                json!({"tick":simulation.world().tick()}),
+            );
+        }
+    }
+    simulation.present(&mut effects)?;
+    next_frame().await;
+    emit(
+        "replay_completed",
+        json!({"semantic_hash":simulation.semantic_hash(), "world":simulation.world().pin(), "state":simulation.world().state()}),
+    );
+    Ok(())
+}
+
+fn replay_main(args: &[PathBuf]) -> Result<(), Fault> {
+    use fluxr_game_host::simulation::{Effects, Simulation};
+    let (headless, path, trace, cadence) = replay_arguments(args)?;
+    let mut host = Host::new();
+    let mut game = host.load_seeded(&path, trace.provenance.seed)?;
+    // Validate before window creation and before any replay tick executes.
+    trace.validate(&fluxr_game_host::replay::Provenance::for_game(
+        &game,
+        trace.provenance.configuration.clone(),
+    ))?;
+    emit(
+        "replay_started",
+        json!({"headless":headless, "provenance":trace.provenance, "logical_resources":fluxr_game_host::replay::logical_resources(&game)}),
+    );
+    if headless {
+        let mut simulation = Simulation::new(&mut game, trace.provenance.configuration.clone())?;
+        let mut effects = Effects::headless();
+        for input in &trace.inputs {
+            let result = simulation.step(std::slice::from_ref(input), &mut effects);
+            emit("tick_completed", json!(&result));
+            if let Some(fault) = result.fault {
+                return Err(fault);
+            }
+        }
+        emit(
+            "replay_completed",
+            json!({"semantic_hash":simulation.semantic_hash(), "world":simulation.world().pin(), "state":simulation.world().state()}),
+        );
+        return Ok(());
+    }
+    let completion = Rc::new(RefCell::new(None));
+    let result = completion.clone();
+    macroquad::Window::from_config(
+        Conf {
+            window_title: "FluxR deterministic replay".into(),
+            window_width: 640,
+            window_height: 480,
+            sample_count: 1,
+            ..Default::default()
+        },
+        async move {
+            let outcome = replay_rendered(&mut game, &trace, cadence).await;
+            *completion.borrow_mut() = Some(outcome);
+        },
+    );
+    result.borrow_mut().take().unwrap_or_else(|| {
+        Err(Fault::new(
+            "backend_closed",
+            "shutdown",
+            "replay backend closed before completion",
+        ))
+    })
 }
 
 fn main() {
@@ -64,6 +208,15 @@ fn main() {
         .skip(1)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
+    if paths.first().is_some_and(|p| {
+        p == std::path::Path::new("--headless") || p == std::path::Path::new("--replay")
+    }) {
+        if let Err(fault) = replay_main(&paths) {
+            emit("fault", json!(fault));
+            std::process::exit(1);
+        }
+        return;
+    }
     if paths.len() == 1 && paths[0] == std::path::Path::new("--capabilities") {
         println!("{}", capabilities());
         return;

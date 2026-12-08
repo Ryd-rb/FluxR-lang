@@ -1,0 +1,429 @@
+//! Fixed 60 Hz transactions. Presentation never supplies authoritative time.
+use crate::{
+    Fault, Game, PreparedGame, Result, WorldGeneration,
+    input::{self, Channel, InputSnapshot},
+    replay,
+};
+use fluxr::{native_runtime::game_renderer::Renderer, structured::Value};
+use serde::{Deserialize, Serialize};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+pub const RATE: u64 = 60;
+pub const MAX_STEP_TICKS: usize = 256;
+pub const MAX_REQUEST_WORK: u64 = 16_000_000;
+pub const MAX_CATCH_UP: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Configuration {
+    pub rate: u64,
+    pub bindings: [Channel; 4],
+}
+impl Default for Configuration {
+    fn default() -> Self {
+        Self {
+            rate: RATE,
+            bindings: [
+                Channel::Axis(0),
+                Channel::Axis(1),
+                Channel::Axis(2),
+                Channel::Axis(3),
+            ],
+        }
+    }
+}
+impl Configuration {
+    pub fn validate(&self) -> Result<()> {
+        if self.rate != RATE {
+            return Err(Fault::new(
+                "configuration",
+                "admission",
+                "only fixed 60 Hz is supported",
+            ));
+        }
+        input::validate_bindings(&self.bindings)
+    }
+}
+
+/// Device-free validation and real rendering use the identical candidate path.
+/// Rendered mode requires an existing main-thread graphics context.
+pub struct Effects {
+    renderer: Renderer,
+    rendered: bool,
+    camera: Option<bool>,
+}
+impl Effects {
+    pub fn headless() -> Self {
+        Self {
+            renderer: Renderer::default(),
+            rendered: false,
+            camera: None,
+        }
+    }
+    pub fn rendered() -> Self {
+        Self {
+            renderer: Renderer::default(),
+            rendered: true,
+            camera: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TickReceipt {
+    pub world: crate::WorldPin,
+    pub semantic_hash: String,
+    pub draw_intents: usize,
+    pub close: bool,
+    pub camera: Option<bool>,
+}
+#[derive(Debug, Serialize)]
+pub struct StepReceipt {
+    pub requested_ticks: usize,
+    pub completed_ticks: usize,
+    pub last_committed_tick: u64,
+    pub ticks: Vec<TickReceipt>,
+    pub fault: Option<Fault>,
+}
+#[derive(Debug, Serialize)]
+pub struct RealtimeReceipt {
+    pub step: StepReceipt,
+    /// Explicitly discarded presentation debt; exact replay never uses this.
+    pub discarded_tick_units: u128,
+}
+
+pub struct Simulation<'a> {
+    prepared: PreparedGame<'a>,
+    world: &'a mut WorldGeneration,
+    services: Arc<Mutex<crate::services::Services>>,
+    configuration: Configuration,
+    provenance: replay::Provenance,
+    paused: bool,
+    debt: u128,
+    last_draws: Arc<Vec<Value>>,
+}
+impl<'a> Simulation<'a> {
+    pub fn new(game: &'a mut Game, configuration: Configuration) -> Result<Self> {
+        configuration.validate()?;
+        if game.stopped || !game.world.alive.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Fault::new(
+                "simulation",
+                "admission",
+                "simulation must own a live world",
+            ));
+        }
+        if game
+            .world
+            .configuration
+            .as_ref()
+            .is_some_and(|known| known != &configuration)
+        {
+            return Err(Fault::new(
+                "configuration",
+                "admission",
+                "live world input/clock configuration cannot change",
+            ));
+        }
+        let provenance = replay::Provenance::for_game(game, configuration.clone());
+        let prepared = game.code.prepare(game.limits)?;
+        if game.world.configuration.is_none() {
+            let revision = game
+                .world
+                .pin
+                .state_revision
+                .parse::<u64>()
+                .ok()
+                .and_then(|v| v.checked_add(1))
+                .ok_or_else(|| Fault::new("exhausted", "admission", "state revision exhausted"))?;
+            game.world.configuration = Some(configuration.clone());
+            game.world.pin.state_revision = revision.to_string();
+        }
+        Ok(Self {
+            prepared,
+            world: &mut game.world,
+            services: game.services.clone(),
+            configuration,
+            provenance,
+            paused: false,
+            debt: 0,
+            last_draws: Arc::new(vec![]),
+        })
+    }
+    pub fn provenance(&self) -> &replay::Provenance {
+        &self.provenance
+    }
+    pub fn world(&self) -> &WorldGeneration {
+        self.world
+    }
+    /// Exact time is the rational pair (committed tick, 60), never an accumulated float.
+    pub fn clock(&self) -> (u64, u64) {
+        (self.world.tick, RATE)
+    }
+    pub fn input(&self) -> &InputSnapshot {
+        &self.world.input
+    }
+    pub fn rng(&self) -> u64 {
+        self.world.rng
+    }
+    pub fn event_cursor(&self) -> u64 {
+        self.world.event_cursor
+    }
+    pub fn is_closed(&self) -> bool {
+        self.world.closed
+    }
+    pub fn pause(&mut self, paused: bool) {
+        self.paused = paused;
+        self.debt = 0;
+    }
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+    pub fn semantic_hash(&self) -> String {
+        replay::semantic_hash(self.world, &self.provenance)
+    }
+
+    /// A reset reexecutes the retained initializer at a boundary. Freshness
+    /// revision advances; resource/session incarnations are never rewound.
+    pub fn reset(&mut self) -> Result<()> {
+        if !self.world.alive.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Fault::new("stopped", "reset", "session has stopped"));
+        }
+        let revision = self
+            .world
+            .pin
+            .state_revision
+            .parse::<u64>()
+            .ok()
+            .and_then(|v| v.checked_add(1))
+            .ok_or_else(|| Fault::new("exhausted", "reset", "state revision exhausted"))?;
+        self.services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "reset", "service lock poisoned"))?
+            .begin([0.; 4], self.world.seed)?;
+        let state = self
+            .prepared
+            .init
+            .call(&[], &[], self.prepared.limits)
+            .map_err(Fault::runtime)?
+            .value;
+        let rng = self
+            .services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "reset", "service lock poisoned"))?
+            .rng;
+        self.world.state = state;
+        self.world.rng = rng;
+        self.world.tick = 0;
+        self.world.input = Default::default();
+        self.world.event_cursor = 0;
+        self.world.pin.tick = "0".into();
+        self.world.pin.state_revision = revision.to_string();
+        self.world.closed = false;
+        self.debt = 0;
+        self.last_draws = Arc::new(vec![]);
+        Ok(())
+    }
+
+    fn admission(&self, inputs: &[InputSnapshot]) -> Result<()> {
+        let n = inputs.len();
+        if n > MAX_STEP_TICKS
+            || (n as u64)
+                .checked_mul(self.prepared.limits.instructions)
+                .is_none_or(|v| v > MAX_REQUEST_WORK)
+            || (n as u64)
+                .checked_mul(self.prepared.limits.cells as u64)
+                .is_none_or(|v| v > MAX_REQUEST_WORK)
+        {
+            return Err(Fault::new(
+                "busy",
+                "admission",
+                "request tick or aggregate VM reservation exceeded",
+            ));
+        }
+        let mut held = self.world.input.held;
+        let mut cursor = self.world.event_cursor;
+        for input in inputs {
+            cursor = input.validate(held, cursor)?;
+            held = input.held;
+        }
+        Ok(())
+    }
+
+    /// Validate the complete replay before the first tick. Streaming presenters
+    /// may then submit its individual ticks; ordinary tools can call `replay`.
+    pub fn validate_replay(&self, trace: &replay::Trace) -> Result<()> {
+        trace.validate(&self.provenance)?;
+        if self.world.tick != 0 || self.world.closed {
+            return Err(Fault::new(
+                "replay_start",
+                "admission",
+                "replay requires the initial or explicitly reset state",
+            ));
+        }
+        self.admission(&trace.inputs)
+    }
+    pub fn replay(&mut self, trace: &replay::Trace, effects: &mut Effects) -> StepReceipt {
+        if let Err(mut fault) = self.validate_replay(trace) {
+            fault.committed_tick = self.world.tick;
+            return StepReceipt {
+                requested_ticks: trace.inputs.len(),
+                completed_ticks: 0,
+                last_committed_tick: self.world.tick,
+                ticks: vec![],
+                fault: Some(fault),
+            };
+        }
+        self.step(&trace.inputs, effects)
+    }
+
+    /// Explicit bounded stepping works while paused. Admission is all-or-none;
+    /// execution commits one tick at a time and reports exact partial progress.
+    pub fn step(&mut self, inputs: &[InputSnapshot], effects: &mut Effects) -> StepReceipt {
+        let mut receipt = StepReceipt {
+            requested_ticks: inputs.len(),
+            completed_ticks: 0,
+            last_committed_tick: self.world.tick,
+            ticks: vec![],
+            fault: None,
+        };
+        if let Err(mut fault) = self.admission(inputs) {
+            fault.committed_tick = self.world.tick;
+            receipt.fault = Some(fault);
+            return receipt;
+        }
+        for input in inputs {
+            let before = self.world.tick;
+            let outcome = self.tick(input, effects);
+            // A postcommit device dispatch failure still counts this tick.
+            if self.world.tick != before {
+                receipt.completed_ticks += 1;
+                receipt.last_committed_tick = self.world.tick;
+                receipt.ticks.push(TickReceipt {
+                    world: self.world.pin.clone(),
+                    semantic_hash: self.semantic_hash(),
+                    draw_intents: self.last_draws.len(),
+                    close: self.world.closed,
+                    camera: effects.camera,
+                });
+            }
+            if let Err(mut fault) = outcome {
+                fault.committed_tick = self.world.tick;
+                receipt.fault = Some(fault);
+                break;
+            }
+        }
+        receipt
+    }
+
+    fn tick(&mut self, input: &InputSnapshot, effects: &mut Effects) -> Result<()> {
+        effects.camera = None;
+        if self.world.closed {
+            return Err(Fault::new(
+                "closed",
+                "execution",
+                "game closed before requested tick; remaining replay ticks not executed",
+            ));
+        }
+        let next = self
+            .world
+            .tick
+            .checked_add(1)
+            .ok_or_else(|| Fault::new("exhausted", "execution", "tick exhausted"))?;
+        {
+            let mut services = self
+                .services
+                .lock()
+                .map_err(|_| Fault::new("poisoned", "input", "service lock poisoned"))?;
+            services.begin(
+                input::project(input, &self.configuration.bindings, next),
+                self.world.rng,
+            )?;
+            services.input_snapshot = input.clone();
+        }
+        let candidate = self.prepared.evaluate(self.world)?;
+        let draws = candidate.draws.clone();
+        let render_fault = |e: Box<dyn std::error::Error>| {
+            Fault::new("render_prepare", "render_prepare", e.to_string())
+        };
+        if effects.rendered {
+            let render = effects.renderer.prepare(&draws).map_err(render_fault)?;
+            self.world.closed = self.world.commit(candidate)?;
+            self.last_draws = draws;
+            let receipt = render.dispatch().map_err(|e| {
+                let mut fault = Fault::new("effect_dispatch", "render_dispatch", e.to_string());
+                fault.committed = true;
+                fault
+            })?;
+            effects.camera = Some(receipt.camera);
+        } else {
+            effects.renderer.validate(&draws).map_err(render_fault)?;
+            self.world.closed = self.world.commit(candidate)?;
+            self.last_draws = draws;
+        }
+        Ok(())
+    }
+
+    /// Re-presenting the committed scene does no gameplay work and consumes no
+    /// RNG. Useful above/below simulation rate; no interpolation mutates state.
+    pub fn present(&self, effects: &mut Effects) -> Result<()> {
+        if !effects.rendered || self.last_draws.is_empty() {
+            return Ok(());
+        }
+        effects
+            .renderer
+            .prepare(&self.last_draws)
+            .and_then(|r| r.dispatch())
+            .map(|_| ())
+            .map_err(|e| {
+                let mut fault = Fault::new("effect_dispatch", "presentation", e.to_string());
+                fault.committed = true;
+                fault.committed_tick = self.world.tick;
+                fault
+            })
+    }
+
+    /// Live input is sampled at tick boundaries. Physical edge flags are
+    /// recomputed against the last committed held state, never merged into replay.
+    pub fn advance_realtime(
+        &mut self,
+        elapsed: Duration,
+        mut physical: InputSnapshot,
+        effects: &mut Effects,
+    ) -> RealtimeReceipt {
+        if self.paused {
+            return RealtimeReceipt {
+                step: self.step(&[], effects),
+                discarded_tick_units: 0,
+            };
+        }
+        let units = elapsed.as_nanos().saturating_mul(RATE as u128);
+        let limit = 250_000_000 * RATE as u128;
+        self.debt = self.debt.saturating_add(units.min(limit));
+        let available = self.debt / 1_000_000_000;
+        let n = available.min(MAX_CATCH_UP as u128) as usize;
+        let discarded =
+            units.saturating_sub(limit) + available.saturating_sub(n as u128) * 1_000_000_000;
+        self.debt %= 1_000_000_000;
+        physical.pressed = physical.held & !self.world.input.held;
+        physical.released = self.world.input.held & !physical.held;
+        let mut inputs = vec![physical.held_only(); n];
+        if n > 0 {
+            inputs[0] = physical;
+        }
+        let mut step = self.step(&inputs, effects);
+        // Live catch-up ends normally at a game close. Exact step/replay keeps
+        // its explicit `closed` failure for every unexecuted requested tick.
+        if step.ticks.last().is_some_and(|t| t.close)
+            && step.fault.as_ref().is_some_and(|f| f.code == "closed")
+        {
+            step.fault = None;
+        }
+        RealtimeReceipt {
+            step,
+            discarded_tick_units: discarded,
+        }
+    }
+}

@@ -1,0 +1,199 @@
+//! Strict, bounded traces and a domain-separated semantic hash. This codec is
+//! separate from released FluxR artifact readers and the game transport schema.
+use crate::{
+    CodeRevision, Fault, Game, Result, WorldGeneration, digest, input::InputSnapshot,
+    simulation::Configuration,
+};
+use fluxr::structured::Value;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, path::Path};
+
+pub const TRACE_SCHEMA: &str = "fluxr-tick-trace-v1";
+pub const STATE_SCHEMA: &str = "fluxr-semantic-state-v1";
+pub const RNG: &str = "fluxr-game-xorshift64-13-7-17-v1";
+pub const MAX_TRACE_TICKS: usize = crate::simulation::MAX_STEP_TICKS;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provenance {
+    pub runtime_identity: String,
+    pub target: String,
+    pub numeric: String,
+    pub physics: String,
+    pub host_profile: String,
+    pub abi_version: String,
+    pub native_identity: String,
+    pub code_revision: CodeRevision,
+    pub asset_revision: String,
+    pub state_schema_id: String,
+    pub state_descriptor: String,
+    pub semantic_state_schema: String,
+    pub configuration: Configuration,
+    pub frame_instructions: u64,
+    pub frame_cells: usize,
+    pub frame_frames: usize,
+    pub native_calls_per_tick: usize,
+    pub seed: u64,
+    pub rng: String,
+}
+impl Provenance {
+    pub fn for_game(game: &Game, configuration: Configuration) -> Self {
+        Self {
+            runtime_identity: env!("FLUXR_RUNTIME_ID").into(),
+            target: env!("FLUXR_BUILD_TARGET").into(),
+            numeric: "checked-binary32-bits-v1".into(),
+            physics: "none".into(),
+            host_profile: crate::HOST_PROFILE.into(),
+            abi_version: fluxr::game_api::ABI_VERSION.into(),
+            native_identity: crate::native_identity(),
+            code_revision: game.world.pin.code_revision.clone(),
+            asset_revision: game.world.pin.asset_revision.clone(),
+            state_schema_id: game.world.pin.state_schema_id.clone(),
+            state_descriptor: digest(&game.code.state_descriptor),
+            semantic_state_schema: STATE_SCHEMA.into(),
+            configuration,
+            frame_instructions: game.limits.instructions,
+            frame_cells: game.limits.cells,
+            frame_frames: game.limits.frames,
+            native_calls_per_tick: 256,
+            seed: game.world.seed,
+            rng: RNG.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trace {
+    pub schema: String,
+    pub provenance: Provenance,
+    pub inputs: Vec<InputSnapshot>,
+}
+impl Trace {
+    pub fn read(path: &Path) -> Result<Self> {
+        let bytes = crate::manifest::read(path, 2 * 1024 * 1024)?;
+        let trace: Self = serde_json::from_slice(&bytes)
+            .map_err(|e| Fault::new("replay", "decode", e.to_string()))?;
+        trace.provenance.configuration.validate()?;
+        trace.validate_shape()?;
+        Ok(trace)
+    }
+    pub fn validate_shape(&self) -> Result<()> {
+        self.provenance.configuration.validate()?;
+        if self.schema != TRACE_SCHEMA || self.inputs.len() > MAX_TRACE_TICKS {
+            return Err(Fault::new(
+                "replay",
+                "admission",
+                "unsupported trace schema or tick bound",
+            ));
+        }
+        let n = self.inputs.len() as u64;
+        if n.checked_mul(self.provenance.frame_instructions)
+            .is_none_or(|v| v > crate::simulation::MAX_REQUEST_WORK)
+            || n.checked_mul(self.provenance.frame_cells as u64)
+                .is_none_or(|v| v > crate::simulation::MAX_REQUEST_WORK)
+        {
+            return Err(Fault::new(
+                "busy",
+                "admission",
+                "replay aggregate request budget exceeded",
+            ));
+        }
+        let (mut held, mut cursor) = (0, 0);
+        for input in &self.inputs {
+            cursor = input.validate(held, cursor)?;
+            held = input.held;
+        }
+        Ok(())
+    }
+    pub fn validate(&self, expected: &Provenance) -> Result<()> {
+        self.validate_shape()?;
+        if self.provenance != *expected {
+            return Err(Fault::new(
+                "replay_provenance",
+                "admission",
+                "runtime/platform/numeric/physics/source/assets/configuration/seed provenance mismatch",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn framed(hash: &mut Sha256, bytes: &[u8]) {
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+}
+fn value(hash: &mut Sha256, v: &Value) {
+    match v {
+        Value::Unit => hash.update([0]),
+        Value::Bool(v) => hash.update([1, *v as u8]),
+        Value::I64(v) => {
+            hash.update([2]);
+            hash.update(v.to_le_bytes());
+        }
+        Value::U64(v) => {
+            hash.update([3]);
+            hash.update(v.to_le_bytes());
+        }
+        Value::F32(bits) => {
+            hash.update([4]);
+            hash.update(bits.to_le_bytes());
+        }
+        Value::Record(fields) => {
+            hash.update([5]);
+            hash.update((fields.len() as u64).to_le_bytes());
+            for v in fields.iter() {
+                value(hash, v);
+            }
+        }
+        Value::Variant(tag, payload) => {
+            hash.update([6]);
+            hash.update((*tag as u64).to_le_bytes());
+            hash.update([payload.is_some() as u8]);
+            if let Some(v) = payload {
+                value(hash, v);
+            }
+        }
+        Value::List(items) => {
+            hash.update([7]);
+            hash.update((items.len() as u64).to_le_bytes());
+            for v in items.iter() {
+                value(hash, v);
+            }
+        }
+    }
+}
+
+/// Hash authored state, logical tick/input/event cursor/RNG/close, pinned
+/// configuration and the primitive logical asset binding. Receipt freshness and
+/// device presentation state are deliberately absent. Floats retain all bits,
+/// including signed zero and checked NaN payloads, rather than JSON numbers.
+pub fn semantic_hash(world: &WorldGeneration, provenance: &Provenance) -> String {
+    let mut hash = Sha256::new();
+    framed(&mut hash, STATE_SCHEMA.as_bytes());
+    framed(
+        &mut hash,
+        &serde_json::to_vec(provenance).expect("fixed provenance"),
+    );
+    hash.update(world.tick.to_le_bytes());
+    hash.update(world.rng.to_le_bytes());
+    hash.update(world.event_cursor.to_le_bytes());
+    hash.update([world.closed as u8]);
+    value(&mut hash, &world.state);
+    framed(
+        &mut hash,
+        &serde_json::to_vec(&world.input).expect("ordered bounded input"),
+    );
+    framed(&mut hash, b"unit-box");
+    framed(&mut hash, provenance.asset_revision.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+/// Explicit logical-ID translation for this host profile. Tokens remain receipt
+/// provenance only; there are no handle-bearing checked services in this profile.
+/// Future entity/physics owners must extend their schema-aware logical projection,
+/// never guess which arbitrary uints in authored state are handles.
+pub fn logical_resources(game: &Game) -> BTreeMap<String, u64> {
+    BTreeMap::from([("unit-box".into(), game.resource_handle().to_wire())])
+}

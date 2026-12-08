@@ -1,7 +1,10 @@
 //! One process, one native window, consecutive checked-source sessions.
 //! No compiler subprocesses, generated projects or live code replacement.
+pub mod input;
 pub mod manifest;
+pub mod replay;
 mod services;
+pub mod simulation;
 
 use fluxr::{
     collaboration::Snapshot,
@@ -22,7 +25,11 @@ use std::{
 };
 
 pub const HOST_PROFILE: &str = "fluxr-game-host-v1";
-pub const CAPABILITIES: &[&str] = &["render.primitives", "game_input_snapshot"];
+pub const CAPABILITIES: &[&str] = &[
+    "render.primitives",
+    "game_input_snapshot",
+    "game_random_next",
+];
 pub type Result<T> = std::result::Result<T, Fault>;
 
 pub fn digest(bytes: &[u8]) -> String {
@@ -34,7 +41,12 @@ pub fn digest(bytes: &[u8]) -> String {
 pub fn native_identity() -> String {
     let mut hash = Sha256::new();
     for bytes in [
+        include_bytes!("lib.rs").as_slice(),
+        include_bytes!("main.rs").as_slice(),
         include_bytes!("services.rs").as_slice(),
+        include_bytes!("input.rs").as_slice(),
+        include_bytes!("simulation.rs").as_slice(),
+        include_bytes!("replay.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/game_renderer.rs").as_slice(),
         include_bytes!("../../../schemas/game-api-v1.json").as_slice(),
     ] {
@@ -83,14 +95,16 @@ impl std::fmt::Display for Fault {
 }
 impl std::error::Error for Fault {}
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModulePin {
     pub name: String,
     pub revision: String,
     pub source_sha256: String,
     pub native_digest: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CodeRevision {
     pub program_snapshot: String,
     pub modules: Vec<ModulePin>,
@@ -116,6 +130,7 @@ pub struct CodeGeneration {
     owner: Owner,
     pub source: String,
     pub state_descriptor: Vec<u8>,
+    services: Arc<Mutex<services::Services>>,
 }
 
 /// Single-owner root; there is no concurrent publication interface in v1.
@@ -125,6 +140,12 @@ pub struct WorldGeneration {
     state: Value,
     tick: u64,
     alive: Arc<AtomicBool>,
+    seed: u64,
+    rng: u64,
+    input: input::InputSnapshot,
+    event_cursor: u64,
+    closed: bool,
+    configuration: Option<simulation::Configuration>,
 }
 
 pub struct Game {
@@ -184,6 +205,16 @@ impl Host {
         }
     }
     pub fn load(&mut self, path: &Path) -> Result<Game> {
+        self.load_seeded(path, 1)
+    }
+    pub fn load_seeded(&mut self, path: &Path, seed: u64) -> Result<Game> {
+        if seed == 0 {
+            return Err(Fault::new(
+                "seed",
+                "load",
+                "xorshift64 seed must be nonzero",
+            ));
+        }
         if self.shutdown {
             return Err(Fault::new("shutdown", "load", "host has shut down"));
         }
@@ -219,7 +250,7 @@ impl Host {
             world_id: format!("w_{world}"),
             resource_generation: 1,
         };
-        let services = Arc::new(Mutex::new(services::Services::new(owner.clone())?));
+        let services = Arc::new(Mutex::new(services::Services::new(owner.clone(), seed)?));
         let runtime = Runtime::new();
         services::register(&runtime, &services)?;
         let info = runtime
@@ -311,18 +342,26 @@ impl Host {
         self.active = Some((Arc::downgrade(&alive), Arc::downgrade(&services)));
         self.schemas
             .insert(pin.state_schema_id.clone(), descriptor_digest);
+        let rng = services.lock().expect("host-owned services").rng;
         Ok(Game {
             code: CodeGeneration {
                 snapshot,
                 owner,
                 source,
                 state_descriptor,
+                services: services.clone(),
             },
             world: WorldGeneration {
                 pin,
                 state,
                 tick: 0,
                 alive,
+                seed,
+                rng,
+                input: input::InputSnapshot::default(),
+                event_cursor: 0,
+                closed: false,
+                configuration: None,
             },
             assets,
             services,
@@ -414,20 +453,29 @@ fn state_descriptor(doc: &SourceDocument, state: &Type) -> Vec<u8> {
 
 pub struct PreparedGame<'a> {
     frame: PreparedExport<'a>,
+    init: PreparedExport<'a>,
     limits: Limits,
     workspace: Workspace,
     source_sha256: String,
     owner: Owner,
+    services: Arc<Mutex<services::Services>>,
 }
 pub struct CandidateFrame {
     state: Value,
     pub draws: Arc<Vec<Value>>,
     pub close: bool,
     base: WorldPin,
+    rng: u64,
+    input: input::InputSnapshot,
+    event_cursor: u64,
 }
 impl CodeGeneration {
     pub fn prepare(&self, limits: Limits) -> Result<PreparedGame<'_>> {
         Ok(PreparedGame {
+            init: self
+                .snapshot
+                .prepare_export("game_init")
+                .map_err(Fault::runtime)?,
             frame: self
                 .snapshot
                 .prepare_export("game_frame")
@@ -436,6 +484,7 @@ impl CodeGeneration {
             workspace: Workspace::default(),
             source_sha256: self.snapshot.info().map_err(Fault::runtime)?.source_sha256,
             owner: self.owner.clone(),
+            services: self.services.clone(),
         })
     }
 }
@@ -474,11 +523,22 @@ impl PreparedGame<'_> {
         let [state, Value::List(draws), Value::Bool(close)] = fields.as_ref() else {
             return Err(Fault::new("frame", "decode", "invalid Frame fields"));
         };
+        let services = self
+            .services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "vm", "service lock poisoned"))?;
         Ok(CandidateFrame {
             state: state.clone(),
             draws: draws.clone(),
             close: *close,
             base: world.pin.clone(),
+            rng: services.rng,
+            input: services.input_snapshot.clone(),
+            event_cursor: services
+                .input_snapshot
+                .events
+                .last()
+                .map_or(world.event_cursor, |e| e.sequence),
         })
     }
 }
@@ -509,10 +569,21 @@ impl WorldGeneration {
             .tick
             .checked_add(1)
             .ok_or_else(|| Fault::new("exhausted", "commit", "tick exhausted"))?;
+        let revision = self
+            .pin
+            .state_revision
+            .parse::<u64>()
+            .ok()
+            .and_then(|v| v.checked_add(1))
+            .ok_or_else(|| Fault::new("exhausted", "commit", "state revision exhausted"))?;
         self.state = candidate.state;
+        self.rng = candidate.rng;
+        self.input = candidate.input;
+        self.event_cursor = candidate.event_cursor;
+        self.closed = candidate.close;
         self.tick = next;
         self.pin.tick = next.to_string();
-        self.pin.state_revision = next.to_string();
+        self.pin.state_revision = revision.to_string();
         Ok(candidate.close)
     }
 }
@@ -527,7 +598,7 @@ impl Game {
         self.services
             .lock()
             .map_err(|_| Fault::new("poisoned", "input", "service lock poisoned"))?
-            .begin(input)
+            .begin(input, self.world.rng)
     }
     pub fn resource_handle(&self) -> Handle {
         self.services.lock().expect("host-owned services").primitive
