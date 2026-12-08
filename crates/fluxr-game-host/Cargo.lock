@@ -191,6 +191,7 @@ dependencies = [
 name = "fluxr"
 version = "0.1.0"
 dependencies = [
+ "audrey",
  "fluxr-entry",
  "gltf",
  "image",

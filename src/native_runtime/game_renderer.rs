@@ -2,18 +2,20 @@
 //! complete render admission boundary; it owns no window or simulation state.
 use super::{canvas, geometry::Geometry, mesh::Catalog};
 use crate::structured::Value;
-use std::error::Error;
+use std::{any::Any, collections::BTreeMap, error::Error, rc::Rc};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub struct Renderer {
     catalog: Catalog,
+    pins: BTreeMap<usize, Rc<dyn Any>>,
 }
 
 impl Default for Renderer {
     fn default() -> Self {
         Self {
             catalog: Catalog::new(vec![], Geometry::default(), vec![]),
+            pins: BTreeMap::new(),
         }
     }
 }
@@ -29,13 +31,49 @@ pub struct SceneReceipt {
 }
 
 impl Renderer {
+    /// Call at a boundary before preparation. The retained owner carries the
+    /// generation reservation, including references captured by queued draws.
+    pub fn install_model(
+        &mut self,
+        index: usize,
+        model: Rc<super::DeviceModel>,
+        owner: Rc<dyn Any>,
+    ) -> Result<()> {
+        // Flush previously queued device submissions before releasing their owners.
+        unsafe {
+            macroquad::window::get_internal_gl().flush();
+        }
+        self.catalog.install_model(index, model)?;
+        self.pins.insert(index, owner);
+        Ok(())
+    }
+    /// Device-free admission uses the same geometry/node/animation validation.
+    pub fn install_cpu_model(
+        &mut self,
+        index: usize,
+        model: &super::CpuModel,
+        owner: Rc<dyn Any>,
+    ) -> Result<()> {
+        self.catalog
+            .install_model(index, Rc::new(model.headless_model()))?;
+        self.pins.insert(index, owner);
+        Ok(())
+    }
+    pub fn clear_assets(&mut self) {
+        unsafe {
+            macroquad::window::get_internal_gl().flush();
+        }
+        self.catalog.clear_models();
+        self.pins.clear();
+    }
+
     fn primitives(draws: &[Value]) -> Result<()> {
         if draws
             .iter()
-            .any(|draw| !matches!(draw, Value::Variant(0 | 4..=7, _)))
+            .any(|draw| !matches!(draw, Value::Variant(0 | 4..=8, _)))
         {
             return Err(
-                "unsupported render command; this host supports clear/camera/box/line/overlay"
+                "unsupported render command; this host supports clear/camera/box/line/overlay/ready mesh"
                     .into(),
             );
         }

@@ -8,7 +8,7 @@ use super::{
 };
 use gltf::{Gltf, buffer, image, mesh::Mode};
 use macroquad::prelude::*;
-use std::{collections::HashMap, error::Error, path::PathBuf};
+use std::{collections::HashMap, error::Error, path::PathBuf, rc::Rc};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const BATCH: usize = 30_000;
@@ -59,7 +59,7 @@ pub(super) struct Placed {
 
 pub(super) struct Catalog {
     sources: Vec<Source>,
-    models: Vec<Option<Model>>,
+    models: Vec<Option<Rc<Model>>>,
     material: Option<(Material, Material)>,
     pub geometry: Geometry,
     pub textures: Vec<Texture2D>,
@@ -67,7 +67,7 @@ pub(super) struct Catalog {
     swarm: Option<Swarm>,
 }
 
-struct Model {
+pub struct Model {
     parts: Vec<Part>,
     nodes: Vec<Node>,
     clips: Vec<Clip>,
@@ -100,7 +100,7 @@ impl Catalog {
         );
         // No textures or device objects: the real reference and transform checks
         // still run, including catalog bounds, clip lookup, floor and root math.
-        catalog.models[0] = Some(Model {
+        catalog.models[0] = Some(Rc::new(Model {
             parts: vec![],
             nodes: vec![],
             clips: vec![],
@@ -108,7 +108,7 @@ impl Catalog {
             minimum_y: 0.0,
             low: Vec3::ZERO,
             high: Vec3::ONE,
-        });
+        }));
         catalog
     }
 
@@ -124,21 +124,65 @@ impl Catalog {
         }
     }
 
+    /// Draw admission never performs import. Missing first-use resources wait explicitly.
     pub fn load(&mut self, asset: usize) -> Result<()> {
-        let model = self.models.get_mut(asset).ok_or("unknown mesh index")?;
-        if model.is_none() {
-            let Source {
-                path,
-                clips,
-                anchors,
-            } = &self.sources[asset];
-            let bytes = super::application::read(path, 32 * 1024 * 1024)?;
-            *model = Some(
-                Model::load(&bytes, clips, anchors)
-                    .map_err(|err| format!("{}: {err}", path.display()))?,
-            );
+        self.models
+            .get(asset)
+            .ok_or("unknown mesh index")?
+            .as_ref()
+            .ok_or("asset pending: import before draw admission")?;
+        Ok(())
+    }
+
+    pub fn preload(&mut self) -> Result<()> {
+        let mut aggregate = super::asset_data::Charge::default();
+        for asset in 0..self.sources.len() {
+            let source = &self.sources[asset];
+            let path = source.path.clone();
+            let clips = source.clips.clone();
+            let anchors = source.anchors.clone();
+            let cpu = std::thread::spawn(
+                move || -> std::result::Result<(CpuModel, super::asset_data::Charge), String> {
+                    let bytes = super::application::read(&path, 32 * 1024 * 1024)
+                        .map_err(|e| e.to_string())?;
+                    let charge =
+                        super::asset_data::inspect(&bytes, super::asset_data::Format::Glb)?;
+                    if charge.cpu > 128 << 20 || charge.device > 32 << 20 {
+                        return Err("asset budget".into());
+                    }
+                    Ok((
+                        CpuModel::decode(&bytes, &clips, &anchors).map_err(|e| e.to_string())?,
+                        charge,
+                    ))
+                },
+            )
+            .join()
+            .map_err(|_| "asset worker failed")??;
+            let (cpu, charge) = cpu;
+            aggregate = aggregate
+                .checked_add(charge)
+                .ok_or("mesh budget overflow")?;
+            if aggregate.cpu > 512 << 20 || aggregate.device > 128 << 20 {
+                return Err("aggregate mesh budget".into());
+            }
+            self.models[asset] = Some(Rc::new(cpu.upload()));
         }
         Ok(())
+    }
+
+    pub fn install_model(&mut self, index: usize, model: Rc<Model>) -> Result<()> {
+        if index >= 512 {
+            return Err("model slot limit".into());
+        }
+        while self.models.len() <= index {
+            self.models.push(None);
+        }
+        self.models[index] = Some(model);
+        Ok(())
+    }
+
+    pub fn clear_models(&mut self) {
+        self.models.clear();
     }
 
     pub fn prepare_material(&mut self) -> Result<()> {
@@ -890,8 +934,72 @@ fn set_material(
     gl_use_material(material);
 }
 
-impl Model {
-    fn load(bytes: &[u8], clips: &[String], anchors: &[String]) -> Result<Self> {
+/// Immutable CPU resource; contains no graphics objects and is worker-safe.
+pub struct CpuModel {
+    textures: Vec<super::asset_data::CpuImage>,
+    parts: Vec<CpuPart>,
+    nodes: Vec<Node>,
+    clips: Vec<Clip>,
+    anchors: Vec<(usize, Vec3)>,
+    minimum_y: f32,
+    low: Vec3,
+    high: Vec3,
+}
+struct CpuMesh {
+    vertices: Vec<Vertex>,
+    indices: Vec<u16>,
+    texture: Option<usize>,
+}
+struct CpuPart {
+    node: usize,
+    mesh: CpuMesh,
+    surface: Vec4,
+    emission: Vec3,
+    blend: bool,
+    center: Vec3,
+}
+impl CpuModel {
+    pub fn upload(&self) -> Model {
+        let textures: Vec<_> = self.textures.iter().map(|image| image.upload()).collect();
+        self.model(Some(&textures))
+    }
+    pub fn headless_model(&self) -> Model {
+        self.model(None)
+    }
+    fn model(&self, textures: Option<&[Texture2D]>) -> Model {
+        Model {
+            parts: self
+                .parts
+                .iter()
+                .map(|part| Part {
+                    node: part.node,
+                    mesh: Mesh {
+                        vertices: part.mesh.vertices.clone(),
+                        indices: part.mesh.indices.clone(),
+                        texture: part
+                            .mesh
+                            .texture
+                            .and_then(|index| textures.map(|textures| textures[index].clone())),
+                    },
+                    surface: part.surface,
+                    emission: part.emission,
+                    blend: part.blend,
+                    center: part.center,
+                })
+                .collect(),
+            nodes: self.nodes.clone(),
+            clips: self.clips.clone(),
+            anchors: self.anchors.clone(),
+            minimum_y: self.minimum_y,
+            low: self.low,
+            high: self.high,
+        }
+    }
+}
+
+impl CpuModel {
+    pub fn decode(bytes: &[u8], clips: &[String], anchors: &[String]) -> Result<Self> {
+        super::asset_data::record_decode();
         let file = Gltf::from_slice(bytes)?;
         let data = file.blob.as_deref().ok_or("expected binary GLB")?;
         if file.buffers().count() != 1
@@ -915,13 +1023,13 @@ impl Model {
             let bytes = data
                 .get(view.offset()..end)
                 .ok_or("GLB image out of bounds")?;
-            let image = Image::from_file_with_format(bytes, None)?;
-            textures.push(Texture2D::from_image(&image));
+            textures.push(super::asset_data::decode_image(bytes)?);
         }
         let scene = file.default_scene().ok_or("GLB needs a default scene")?;
         let mut queue: Vec<_> = scene.nodes().map(|node| (None, node)).collect();
         let mut indices = [None; 256];
         let mut model = Self {
+            textures,
             parts: Vec::new(),
             nodes: Vec::new(),
             clips: Vec::new(),
@@ -968,9 +1076,7 @@ impl Model {
                 let blend = material.alpha_mode() == gltf::material::AlphaMode::Blend;
                 let base = Vec4::from_array(pbr.base_color_factor());
                 let info = pbr.base_color_texture();
-                let texture = info
-                    .as_ref()
-                    .map(|info| textures[info.texture().source().index()].clone());
+                let texture = info.as_ref().map(|info| info.texture().source().index());
                 let reader = part.reader(buffer);
                 let positions = reader.read_positions().ok_or("GLB position data missing")?;
                 let n = positions.len();
@@ -1020,7 +1126,7 @@ impl Model {
                     return Err("invalid GLB triangle index budget".into());
                 }
                 for batch in indices.chunks(BATCH) {
-                    let mut mesh = Mesh {
+                    let mut mesh = CpuMesh {
                         vertices: Vec::new(),
                         indices: Vec::with_capacity(batch.len()),
                         texture: texture.clone(),
@@ -1037,7 +1143,7 @@ impl Model {
                         });
                         mesh.indices.push(index);
                     }
-                    model.parts.push(Part {
+                    model.parts.push(CpuPart {
                         node: node_index,
                         mesh,
                         surface,

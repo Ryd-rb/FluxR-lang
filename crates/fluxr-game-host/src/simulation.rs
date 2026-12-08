@@ -56,6 +56,16 @@ pub struct Effects {
     camera: Option<bool>,
 }
 impl Effects {
+    /// Call between ticks/presentations with a complete generation. The renderer
+    /// owns a pin until replacement, preserving prepared queue lifetimes.
+    pub fn bind_asset(&mut self, pin: &crate::assets::Pin, slot: usize) -> Result<()> {
+        if self.rendered {
+            pin.bind_model(&mut self.renderer, slot)
+        } else {
+            pin.bind_headless(&mut self.renderer, slot)
+        }
+    }
+
     pub fn headless() -> Self {
         Self {
             renderer: Renderer::default(),

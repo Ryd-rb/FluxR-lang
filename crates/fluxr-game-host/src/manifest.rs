@@ -53,7 +53,7 @@ pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
 /// Canonical containment also rejects junction/symlink escapes. These are
 /// trusted local game files; concurrent hostile filesystem mutation is not a
 /// sandbox guarantee. No host operation writes into a game bundle.
-fn child(root: &Path, relative: &Path) -> Result<PathBuf> {
+pub(crate) fn child(root: &Path, relative: &Path) -> Result<PathBuf> {
     if relative.as_os_str().is_empty()
         || !relative
             .components()

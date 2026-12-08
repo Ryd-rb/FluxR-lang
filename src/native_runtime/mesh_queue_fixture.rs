@@ -58,7 +58,7 @@ impl Catalog {
                     center: vec3(2.0, 0.0, 0.0),
                 });
             }
-            catalog.models[i] = Some(Model {
+            catalog.models[i] = Some(Rc::new(Model {
                 parts,
                 nodes: vec![Node::new(
                     None,
@@ -72,7 +72,7 @@ impl Catalog {
                 minimum_y: -0.9,
                 low: Vec3::splat(-0.9),
                 high: Vec3::splat(0.9),
-            });
+            }));
         }
         catalog.geometry.grids.push(geometry::Grid {
             meshes: vec![pane(Color::new(0.2, 1.0, 0.2, 0.3), 0.0, -1.0)],

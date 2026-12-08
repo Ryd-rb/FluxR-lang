@@ -1,5 +1,7 @@
 //! One process, one native window, consecutive checked-source sessions.
 //! No compiler subprocesses, generated projects or live code replacement.
+mod asset_workers;
+pub mod assets;
 pub mod input;
 pub mod manifest;
 pub mod replay;
@@ -45,9 +47,14 @@ pub fn native_identity() -> String {
         include_bytes!("main.rs").as_slice(),
         include_bytes!("services.rs").as_slice(),
         include_bytes!("input.rs").as_slice(),
+        include_bytes!("assets.rs").as_slice(),
+        include_bytes!("asset_workers.rs").as_slice(),
         include_bytes!("simulation.rs").as_slice(),
         include_bytes!("replay.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/game_renderer.rs").as_slice(),
+        include_bytes!("../../../src/native_runtime/asset_data.rs").as_slice(),
+        include_bytes!("../../../src/native_runtime/asset_audio.rs").as_slice(),
+        include_bytes!("../../../src/native_runtime/mesh.rs").as_slice(),
         include_bytes!("../../../schemas/game-api-v1.json").as_slice(),
     ] {
         hash.update((bytes.len() as u64).to_le_bytes());
@@ -152,6 +159,7 @@ pub struct Game {
     pub code: CodeGeneration,
     pub world: WorldGeneration,
     pub assets: manifest::Assets,
+    semantic_assets: Option<assets::RetainedBindings>,
     services: Arc<Mutex<services::Services>>,
     limits: Limits,
     stopped: bool,
@@ -364,6 +372,7 @@ impl Host {
                 configuration: None,
             },
             assets,
+            semantic_assets: None,
             services,
             limits,
             stopped: false,
@@ -588,6 +597,54 @@ impl WorldGeneration {
     }
 }
 impl Game {
+    /// Bind an already-ready immutable semantic asset set before fixed-step admission.
+    /// Live semantic replacement requires a new world/patch through FLX-018.
+    pub fn admit_assets(&mut self, assets: &mut assets::Assets) -> Result<()> {
+        if assets.owner() != &self.code.owner {
+            return Err(Fault::new(
+                "game_foreign_world",
+                "assets",
+                "asset owner differs from game",
+            ));
+        }
+        if self.world.configuration.is_some() || self.world.tick != 0 || self.stopped {
+            return Err(Fault::new(
+                "asset_precondition",
+                "assets",
+                "asset provenance must be fixed before simulation",
+            ));
+        }
+        let retained = assets.retain_bindings(assets::PinReason::World)?;
+        let state_revision = self
+            .world
+            .pin
+            .state_revision
+            .parse::<u64>()
+            .ok()
+            .and_then(|v| v.checked_add(1))
+            .ok_or_else(|| Fault::new("exhausted", "assets", "state revision exhausted"))?;
+        let resource_generation = self
+            .world
+            .pin
+            .resource_generation
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| Fault::new("exhausted", "assets", "resource generation exhausted"))?;
+        let imported_revision = assets.freeze_semantic()?;
+        let revision = digest(
+            &serde_json::to_vec(&(digest(&self.assets.catalog), imported_revision)).unwrap(),
+        );
+        self.semantic_assets = Some(retained);
+        self.world.pin.asset_revision = revision;
+        self.world.pin.state_revision = state_revision.to_string();
+        self.world.pin.resource_generation = resource_generation.to_string();
+        Ok(())
+    }
+    pub fn asset_owner(&self) -> &Owner {
+        &self.code.owner
+    }
+
     pub fn limits(&self) -> Limits {
         self.limits
     }
@@ -625,6 +682,7 @@ impl Game {
             if let Ok(mut services) = self.services.lock() {
                 services.resources.expire();
             }
+            self.semantic_assets = None;
             self.stopped = true;
         }
     }

@@ -63,7 +63,7 @@ Each invocation has manifest instruction/cell limits (1..=1,000,000) and at most
 
 `Draw` uses the existing native canvas's ordered tags and payloads: 0 clear RGBA
 integer, 4 camera, 5 box, 6 line, 7 overlay. See the example for camera/box record
-layouts. Reserved tags 1–3 are unsupported; every command is decoded and validated
+layouts. Reserved tags 1â€“3 are unsupported; every command is decoded and validated
 before state publication. The existing limit is 32,768 draws. Preloaded assets
 are explicitly limited to catalog
 `{"schema":"fluxr-game-primitives-v1","resources":["unit-box"]}`. No asset I/O
@@ -145,3 +145,8 @@ inputs/process logs. Platform evidence is reported by the task owner; compilatio
 alone qualifies no platform. The FLX-012 execution receipt covers Windows x64 only;
 Linux/macOS, visual appearance, audio and performance equivalence are unqualified.
 FLX-032 owns shared README/requirements/status reconciliation.
+
+Staged asset imports, generation lifetimes, headless admission and the no-build
+replacement fixture are documented in [ASSETS.md](ASSETS.md). The base executable
+manifest remains the primitive profile; native coordinators use the additive
+asset/Effects API without changing checked draw encodings.

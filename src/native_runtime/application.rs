@@ -77,6 +77,7 @@ pub(super) fn child(root: &Path, path: &Path) -> Result<PathBuf> {
 }
 
 pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    super::asset_data::record_source_access();
     let mut bytes = Vec::new();
     fs::File::open(path)?
         .take(limit + 1)
@@ -297,16 +298,26 @@ impl Application {
                     None => None,
                 };
                 context.borrow_mut().stage("texture_prepare");
+                let mut texture_charge = super::asset_data::Charge::default();
                 let textures = self
                     .field_textures
                     .unwrap_or_default()
-                    .iter()
+                    .into_iter()
                     .map(|path| -> Result<_> {
-                        let bytes = read(path, 8 * 1024 * 1024)?;
-                        let image = Image::from_file_with_format(&bytes, None)?;
-                        let texture = Texture2D::from_image(&image);
-                        // The terrain shader samples this texture periodically.
-                        Ok(texture)
+                        let (cpu, charge) = super::asset_data::import_file(
+                            path,
+                            super::asset_data::Format::Texture,
+                        )?;
+                        texture_charge = texture_charge
+                            .checked_add(charge)
+                            .ok_or("texture budget overflow")?;
+                        if texture_charge.cpu > 512 << 20 || texture_charge.device > 128 << 20 {
+                            return Err("aggregate texture budget".into());
+                        }
+                        let super::asset_data::CpuAsset::Texture(image) = cpu else {
+                            unreachable!()
+                        };
+                        Ok(image.upload())
                     })
                     .collect::<Result<Vec<_>>>()?;
                 context.borrow_mut().stage("geometry_prepare");
@@ -317,6 +328,7 @@ impl Application {
                     }
                 }
                 let mut meshes = mesh::Catalog::new(self.meshes, geometry, textures);
+                meshes.preload()?;
                 run_frames(
                     program,
                     state,

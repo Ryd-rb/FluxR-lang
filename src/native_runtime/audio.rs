@@ -3,7 +3,7 @@ use crate::structured::{Module, Value};
 use macroquad::audio::{
     PlaySoundParams, Sound, load_sound_from_bytes, play_sound, set_sound_volume,
 };
-use std::{error::Error, fs, io, path::Path};
+use std::{error::Error, io, path::Path};
 
 pub(super) const MAX_FRAME_CUES: usize = 1024;
 
@@ -80,11 +80,20 @@ pub struct Mixer {
 
 impl Mixer {
     pub async fn load(catalog: &Path, assets: &Path) -> Result<Option<Self>, Box<dyn Error>> {
-        let catalog = match fs::read_to_string(catalog) {
+        let catalog = match super::application::read(catalog, 16384)
+            .and_then(|b| Ok(String::from_utf8(b)?))
+        {
             Ok(catalog) => catalog,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            {
+                return Ok(None);
+            }
             Err(error) => return Err(error.into()),
         };
+        let mut charge = super::asset_data::Charge::default();
         let mut loops = Vec::new();
         let mut cues = Vec::new();
         for row in catalog.lines().filter(|row| !row.trim().is_empty()) {
@@ -101,8 +110,18 @@ impl Mixer {
                 "cue" => &mut cues,
                 _ => return Err("unknown audio catalog row type".into()),
             };
-            let bytes = fs::read(assets.join(filename))?;
-            sounds.push(load_sound_from_bytes(&bytes).await?);
+            let (cpu, next) = super::asset_data::import_file(
+                assets.join(filename),
+                super::asset_data::Format::Audio,
+            )?;
+            charge = charge.checked_add(next).ok_or("audio budget overflow")?;
+            if charge.cpu > 512 << 20 || charge.device > 128 << 20 {
+                return Err("aggregate audio budget".into());
+            }
+            let super::asset_data::CpuAsset::Audio(pcm) = cpu else {
+                unreachable!()
+            };
+            sounds.push(load_sound_from_bytes(&pcm).await?);
         }
         let levels = vec![0.0; loops.len()];
         for sound in &loops {

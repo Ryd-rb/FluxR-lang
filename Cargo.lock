@@ -336,6 +336,7 @@ name = "fluxr"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "audrey",
  "cranelift-codegen",
  "cranelift-frontend",
  "fluxr-entry",

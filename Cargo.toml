@@ -11,7 +11,7 @@ publish = false
 host-transport = ["dep:ring"]
 native-jit = []
 vulkan = ["dep:ash"]
-native-runtime = ["dep:gltf", "dep:macroquad", "dep:image", "host-transport"]
+native-runtime = ["dep:gltf", "dep:macroquad", "dep:image", "dep:audrey", "host-transport"]
 typed-jit = ["native-jit", "dep:cranelift-codegen", "dep:cranelift-frontend", "dep:gimli"]
 
 [lib]
@@ -30,6 +30,7 @@ sha2 = "0.10"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ash = { version = "=0.38.0", optional = true, default-features = false, features = ["loaded", "std", "debug"] }
 ring = { version = "0.17.14", optional = true }
+audrey = { version = "0.3", default-features = false, features = ["ogg_vorbis", "wav"], optional = true }
 gltf = { version = "1.4.1", default-features = false, features = ["names", "utils"], optional = true }
 image = { version = "0.24", default-features = false, features = ["jpeg"], optional = true }
 macroquad = { version = "0.4.16", default-features = false, features = ["audio"], optional = true }

@@ -37,12 +37,14 @@ impl Node {
     }
 }
 
+#[derive(Clone)]
 enum Keys {
     Translation(Vec<Vec3>),
     Rotation(Vec<Quat>),
     Scale(Vec<Vec3>),
 }
 
+#[derive(Clone)]
 struct Channel {
     node: usize,
     times: Vec<f32>,
@@ -50,6 +52,7 @@ struct Channel {
     step: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct Clip {
     start: f32,
     end: f32,
