@@ -92,6 +92,26 @@ unsafe extern "system" {
     ) -> i32;
     fn DefSubclassProc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize;
 }
+#[link(name = "imm32")]
+unsafe extern "system" {
+    fn ImmGetContext(window: Hwnd) -> isize;
+    fn ImmReleaseContext(window: Hwnd, context: isize) -> i32;
+    fn ImmGetCompositionStringW(
+        context: isize,
+        index: u32,
+        buffer: *mut c_void,
+        length: u32,
+    ) -> i32;
+}
+unsafe fn composing(window: Hwnd) -> bool {
+    let context = ImmGetContext(window);
+    if context == 0 {
+        return false;
+    }
+    let active = ImmGetCompositionStringW(context, 8, std::ptr::null_mut(), 0) > 0;
+    ImmReleaseContext(window, context);
+    active
+}
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
@@ -312,7 +332,7 @@ unsafe extern "system" fn key_proc(
             SendMessageW(GetParent(hwnd), 0x0111, 2, 0);
             return 0;
         }
-        if wp == 0x0d && GetKeyState(0x11) < 0 {
+        if wp == 0x0d && GetKeyState(0x11) < 0 && !composing(controls[0]) {
             SendMessageW(GetParent(hwnd), 0x0111, 1, 0);
             return 0;
         }

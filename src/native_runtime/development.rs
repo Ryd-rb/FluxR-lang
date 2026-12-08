@@ -109,6 +109,30 @@ impl Panel {
         }
         #[cfg(not(windows))]
         if self.session.config.touch_keyboard {
+            #[cfg(target_os = "linux")]
+            if std::env::var("SteamDeck").as_deref() == Ok("1")
+                || std::env::var("XDG_CURRENT_DESKTOP")
+                    .unwrap_or_default()
+                    .split(':')
+                    .any(|name| name.eq_ignore_ascii_case("gamescope"))
+            {
+                // Ask the active Steam session for its keyboard once per explicit edit.
+                // The opener owns its own process lifetime and can take focus.
+                let result = std::thread::Builder::new()
+                    .name("FluxR touch keyboard".into())
+                    .spawn(|| {
+                        let result = std::process::Command::new("xdg-open")
+                            .arg("steam://open/keyboard")
+                            .status();
+                        if !result.is_ok_and(|s| s.success()) {
+                            eprintln!("Steam keyboard request failed");
+                        }
+                    });
+                if let Err(e) = result {
+                    self.status = e.to_string();
+                }
+                return;
+            }
             macroquad::miniquad::window::show_keyboard(true);
         }
     }

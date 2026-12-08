@@ -3,7 +3,10 @@
 Press **F12** in a development build, drag across the part of the app you want to
 change, describe the change, and choose **Send**. Sending the report resumes the
 app. A Windows handheld requests its system touch keyboard when the note gets
-focus. On the web the note is a native textarea. Use the same hotkey to leave
+focus. Native Linux handhelds in a Steam Deck or Gamescope session ask Steam
+for its on-screen keyboard. On the web the note is a native textarea. A
+handheld back button mapped to the configured function key can open the overlay.
+Use the same hotkey to leave
 without sending, or choose **Overlay feedback** (Win32: **Edit overlay itself**)
 to report a problem with the tool.
 
