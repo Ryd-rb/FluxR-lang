@@ -977,6 +977,37 @@ impl Runtime {
         )
     }
 
+    /// Stage a new host-managed generation with an explicitly changed checked
+    /// interface. This is absent from the remote install protocol. The host must
+    /// migrate state and publish a captured snapshot at its own safe boundary.
+    /// Ordinary `install` keeps its unchanged-interface rule. Registry failure
+    /// preserves the previous entry; issued module revisions never rewind.
+    pub fn stage_generation(
+        &self,
+        name: &str,
+        expected_revision: u64,
+        source: &str,
+    ) -> Result<ModuleInfo> {
+        let candidate = self.prepare(name, source, None)?;
+        let mut state = self.state.write().map_err(|_| poisoned())?;
+        let prior = state
+            .modules
+            .get(name)
+            .filter(|r| r.number == expected_revision)
+            .ok_or_else(|| {
+                RuntimeError::new("conflict", "expected staging generation is not active")
+            })?;
+        let source_bytes = prior.source_bytes;
+        let mut staged = state.clone();
+        staged.modules.remove(name);
+        staged.active_bytes -= source_bytes;
+        // The copied registry retains the per-name revision issuer and native
+        // bindings. Only this private staged entry is absent during admission.
+        let info = self.publish(&mut staged, name, None, candidate, false)?;
+        *state = staged;
+        Ok(info)
+    }
+
     fn prepare(
         &self,
         name: &str,

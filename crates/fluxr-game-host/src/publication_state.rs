@@ -117,7 +117,7 @@ impl TransitionCapture {
             .map_err(|_| fault("poisoned", "staging lock"))?;
         let prior = runtime.inspect("game").map_err(Fault::runtime)?;
         let info = runtime
-            .install("game", Some(prior.revision), source)
+            .stage_generation("game", prior.revision, source)
             .map_err(Fault::runtime)?;
         crate::validate_entries(&doc, &info)?;
         let old = c.code.snapshot.info().map_err(Fault::runtime)?;
@@ -843,7 +843,7 @@ impl Coordinator {
 fn generation_charge(g: &Generation) -> usize {
     // Both canonical native snapshots and a fixed per-root backend allowance
     // cover frozen native structures. VM cells/continuations and command roots
-    // are serialized for a deterministic logical charge, not allocator telemetry.
+    // have bounded logical charges, without serializing them on each admission.
     let task_bytes = g
         .tasks
         .values()

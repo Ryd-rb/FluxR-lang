@@ -139,6 +139,16 @@ FLX-031 can target the explicit continuation image and migration API; no stack
 serialization or hidden program counter is introduced.
 
 Shared README/requirements/current-status reconciliation belongs to FLX-032.
+`Runtime::stage_generation` is an explicit host staging entry point for changed
+checked interfaces. It preserves the same registry's monotonic module issuer and
+atomically retains the prior registry entry on failure. Ordinary install and the
+released remote protocol retain unchanged-interface admission. The coordinator
+still validates its captured active interface for every code-only patch; staging
+a module alone never migrates or publishes game state.
 The executable fixture and source migration examples are under
 `examples/state-migration`; ordinary migration preparation/publication invokes
 the checked frontend and the already-built host, with no Cargo/rustc subprocess.
+`examples/migration_measure.rs` is a matched release measurement of the successful
+pure record transform API and a Rust `Value` transform with the same schema and
+cancellation checks. Preparation, full coordinator publication and devices are
+excluded; its samples support no full-host or hard-real-time performance claim.
