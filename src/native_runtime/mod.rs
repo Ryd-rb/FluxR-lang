@@ -15,6 +15,7 @@ mod heightfield;
 mod inspection;
 mod mesh;
 mod swarm;
+mod transform_math;
 pub use application::Application;
 pub use application_error::ApplicationError;
 pub use application_peer::PeerRequest;

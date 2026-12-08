@@ -4,6 +4,7 @@ use super::{
     geometry::{self, Geometry, Sphere},
     heightfield::Heightfield,
     swarm::{Swarm, SwarmSample, Workpiece},
+    transform_math::DrawTransform,
 };
 use gltf::{Gltf, buffer, image, mesh::Mode};
 use macroquad::prelude::*;
@@ -11,6 +12,10 @@ use std::{collections::HashMap, error::Error, path::PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const BATCH: usize = 30_000;
+
+#[cfg(test)]
+#[path = "mesh_normal_tests.rs"]
+mod normal_tests;
 
 pub(super) struct Source {
     pub path: PathBuf,
@@ -125,14 +130,21 @@ attribute vec2 texcoord;
 attribute vec4 color0;
 attribute vec4 normal;
 uniform mat4 Model;
+uniform mat4 NormalMatrix;
 uniform mat4 Projection;
 varying lowp vec4 tint;
 varying mediump vec2 uv;
 varying highp vec3 world;
 varying mediump vec3 worldNormal;
 varying mediump float groundDetail;
+vec3 safeNormal(vec3 n) {
+    float largest = max(max(abs(n.x), abs(n.y)), abs(n.z));
+    if (largest == 0.0) return vec3(0.0, 1.0, 0.0);
+    n /= largest;
+    return n / sqrt(dot(n, n));
+}
 void main() {
-    worldNormal = normalize(mat3(Model) * normal.xyz);
+    worldNormal = safeNormal((NormalMatrix * vec4(normal.xyz, 0.0)).xyz);
     groundDetail = normal.w;
     tint = color0 / 255.0;
     uv = texcoord;
@@ -170,7 +182,9 @@ void main() {
         glow = 1.0 - smoothstep(0.0, 0.055, edge);
     }
     vec3 base = tint.rgb * pow(texel.rgb, vec3(2.2));
-    vec3 n = normalize(worldNormal);
+    float largestNormal = max(max(abs(worldNormal.x), abs(worldNormal.y)), abs(worldNormal.z));
+    vec3 n = vec3(0.0, 1.0, 0.0);
+    if (largestNormal > 0.0) n = normalize(worldNormal / largestNormal);
     vec3 sun = normalize(Light);
     if (Surface.w < 0.0) {
         vec3 shade = pow(texel.rgb * Bands.rgb, vec3(2.2));
@@ -197,6 +211,7 @@ void main() {
                     },
                     MaterialParams {
                         uniforms: vec![
+                            UniformDesc::new("NormalMatrix", UniformType::Mat4),
                             UniformDesc::new("Light", UniformType::Float3),
                             UniformDesc::new("Eye", UniformType::Float3),
                             UniformDesc::new("Surface", UniformType::Float4),
@@ -236,7 +251,7 @@ void main() {
         scale: f32,
         ground: bool,
         [light, eye]: [Vec3; 2],
-    ) {
+    ) -> Result<()> {
         let model = self.models[asset].as_ref().expect("prepared mesh");
         if ground {
             at.y -= model.minimum_y * scale;
@@ -246,7 +261,9 @@ void main() {
             Quat::from_rotation_y(yaw),
             at,
         );
-        self.draw_model(model, matrix, None, light, eye, 1.0);
+        let prepared = prepare_model(model, matrix, None, 1.0)?;
+        self.draw_model(model, &prepared, light, eye, 1.0);
+        Ok(())
     }
 
     pub fn draw_field(
@@ -275,6 +292,7 @@ void main() {
         material.set_uniform("Bands", bands);
         set_material(
             material,
+            Mat4::IDENTITY,
             light,
             eye,
             vec4(1.0, 0.0, 0.0, 1.0),
@@ -308,6 +326,7 @@ void main() {
         material.set_uniform("Bands", grid.bands);
         set_material(
             material,
+            Mat4::IDENTITY,
             light,
             eye,
             vec4(1.0, 0.0, 0.0, 1.0),
@@ -332,7 +351,7 @@ void main() {
         self.prepare_material()
     }
 
-    pub fn draw_sphere(&self, sphere: Sphere, eye: Vec3) {
+    pub fn draw_sphere(&self, sphere: Sphere, eye: Vec3) -> Result<()> {
         let material = &self.material.as_ref().expect("prepared material").0;
         let Sphere {
             center,
@@ -344,15 +363,6 @@ void main() {
             light,
             emission,
         } = sphere;
-        material.set_uniform("Bands", vec4(color.r, color.g, color.b, color.a));
-        set_material(
-            material,
-            light,
-            eye,
-            vec4(1.0, 0.0, 0.0, -1.0),
-            Vec3::splat(emission),
-            1.0,
-        );
         let east = prime.cross(north);
         let model = Mat4::from_cols(
             (prime * radius).extend(0.0),
@@ -360,10 +370,22 @@ void main() {
             (east * radius).extend(0.0),
             center.extend(1.0),
         );
+        let prepared = DrawTransform::prepare(model)?;
+        material.set_uniform("Bands", vec4(color.r, color.g, color.b, color.a));
+        set_material(
+            material,
+            prepared.normal,
+            light,
+            eye,
+            vec4(1.0, 0.0, 0.0, -1.0),
+            Vec3::splat(emission),
+            1.0,
+        );
         unsafe { get_internal_gl().quad_gl.push_model_matrix(model) };
         draw_mesh(&self.spheres[&texture]);
         unsafe { get_internal_gl().quad_gl.pop_model_matrix() };
         gl_use_default_material();
+        Ok(())
     }
 
     pub fn draw_placed(&self, placement: Placement, eye: Vec3) -> Result<Placed> {
@@ -384,6 +406,7 @@ void main() {
         let model = self.models[asset].as_ref().expect("prepared mesh");
         let mut rotation = Quat::from_rotation_y(yaw);
         let mut ground = None;
+        let mut shadow_floor = None;
         if let Some(floor) = floor {
             let floor = self
                 .geometry
@@ -398,14 +421,7 @@ void main() {
                     Quat::from_rotation_arc(Vec3::Y, floor.normal(at.x, at.z, scale)) * rotation;
             }
             if shadow > 0.0 {
-                self.draw_shadow(
-                    floor,
-                    at,
-                    (model.high - model.low) * scale,
-                    light,
-                    eye,
-                    shadow * coverage,
-                );
+                shadow_floor = Some(floor);
             }
         }
         let pose = clip
@@ -422,7 +438,18 @@ void main() {
             rotation,
             at,
         );
-        self.draw_model(model, matrix, pose.as_deref(), light, eye, coverage);
+        let prepared = prepare_model(model, matrix, pose.as_deref(), coverage)?;
+        if let Some(floor) = shadow_floor {
+            self.draw_shadow(
+                floor,
+                at,
+                (model.high - model.low) * scale,
+                light,
+                eye,
+                shadow * coverage,
+            );
+        }
+        self.draw_model(model, &prepared, light, eye, coverage);
         let mut anchors = [None; 2];
         for (out, &(node, offset)) in anchors.iter_mut().zip(&model.anchors) {
             let transform = pose
@@ -500,6 +527,7 @@ void main() {
         let material = &self.material.as_ref().expect("prepared material").1;
         set_material(
             material,
+            Mat4::IDENTITY,
             light,
             eye,
             vec4(1.0, 1.0, 0.0, 0.0),
@@ -552,28 +580,29 @@ void main() {
     fn draw_model(
         &self,
         model: &Model,
-        root: Mat4,
-        pose: Option<&[Mat4]>,
+        prepared: &PreparedModel,
         light: Vec3,
         eye: Vec3,
         coverage: f32,
     ) {
         let (opaque, blend) = self.material.as_ref().expect("prepared material");
-        if coverage < 1.0 {
-            let depth = root.transform_vector3(Vec3::Z * (model.high.z - model.low.z).max(0.001));
-            let front = root.transform_point3(Vec3::Z * model.high.z);
-            let normal = -depth / depth.length_squared();
-            let reveal = normal.extend(-front.dot(normal));
+        if let Some(reveal) = prepared.reveal {
             opaque.set_uniform("Reveal", reveal);
             blend.set_uniform("Reveal", reveal);
         }
-        let matrix =
-            |part: &Part| root * pose.map_or(model.nodes[part.node].bind, |nodes| nodes[part.node]);
-        let draw = |part: &Part, material: &Material| {
-            set_material(material, light, eye, part.surface, part.emission, coverage);
+        let draw = |part: &Part, transform: &DrawTransform, material: &Material| {
+            set_material(
+                material,
+                transform.normal,
+                light,
+                eye,
+                part.surface,
+                part.emission,
+                coverage,
+            );
             // Restore the renderer's stack before the next independent draw.
             unsafe {
-                get_internal_gl().quad_gl.push_model_matrix(matrix(part));
+                get_internal_gl().quad_gl.push_model_matrix(transform.world);
             }
             draw_mesh(&part.mesh);
             unsafe {
@@ -581,34 +610,97 @@ void main() {
             }
         };
         let mut translucent = Vec::new();
-        for part in &model.parts {
+        for (part, transform) in model.parts.iter().zip(&prepared.parts) {
             if part.blend {
                 translucent.push((
-                    matrix(part)
+                    transform
+                        .world
                         .transform_point3(part.center)
                         .distance_squared(eye),
                     part,
+                    transform,
                 ));
             } else {
-                draw(part, opaque);
+                draw(part, transform, opaque);
             }
         }
         translucent.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (_, part) in translucent {
-            draw(part, blend);
+        for (_, part, transform) in translucent {
+            draw(part, transform, blend);
         }
         gl_use_default_material();
     }
 }
 
+/// Downstream draw queues must carry each paired world/normal transform intact.
+struct PreparedModel {
+    parts: Vec<DrawTransform>,
+    reveal: Option<Vec4>,
+}
+
+#[derive(Debug)]
+struct PartTransformError {
+    node: usize,
+    cause: super::transform_math::TransformError,
+}
+
+impl std::fmt::Display for PartTransformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "model node {}: {}", self.node, self.cause)
+    }
+}
+
+impl Error for PartTransformError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+fn prepare_model(
+    model: &Model,
+    root: Mat4,
+    pose: Option<&[Mat4]>,
+    coverage: f32,
+) -> Result<PreparedModel> {
+    DrawTransform::prepare(root)?;
+    let parts = model
+        .parts
+        .iter()
+        .map(|part| {
+            let node = pose.map_or(model.nodes[part.node].bind, |nodes| nodes[part.node]);
+            DrawTransform::prepare(root * node).map_err(|cause| {
+                Box::new(PartTransformError {
+                    node: part.node,
+                    cause,
+                }) as Box<dyn Error>
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let reveal = if coverage < 1.0 {
+        let depth = root.transform_vector3(Vec3::Z * (model.high.z - model.low.z).max(0.001));
+        let front = root.transform_point3(Vec3::Z * model.high.z);
+        let normal = -depth / depth.length_squared();
+        let reveal = normal.extend(-front.dot(normal));
+        if !reveal.is_finite() {
+            return Err("non-finite model reveal transform".into());
+        }
+        Some(reveal)
+    } else {
+        None
+    };
+    Ok(PreparedModel { parts, reveal })
+}
+
 fn set_material(
     material: &Material,
+    normal: Mat4,
     light: Vec3,
     eye: Vec3,
     surface: Vec4,
     emission: Vec3,
     coverage: f32,
 ) {
+    material.set_uniform("NormalMatrix", normal);
     material.set_uniform("Light", light);
     material.set_uniform("Eye", eye);
     material.set_uniform("Surface", surface);
