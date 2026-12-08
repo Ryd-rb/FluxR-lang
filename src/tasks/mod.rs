@@ -167,8 +167,17 @@ impl Task {
             .admit_limits(limits.step)
             .map_err(|_| Failure::Invalid("step exceeds retained runtime ceilings"))?;
         let module = snapshot.snapshot().module();
+        let info = snapshot
+            .snapshot()
+            .info()
+            .map_err(|_| Failure::Invalid("snapshot interface"))?;
+        if !info.inputs.is_empty() || !info.exports.contains_key(&export) {
+            return Err(Failure::Invalid("task export or inputs"));
+        }
+        // Gameplay entries may use owner-lane services in the same immutable
+        // module. Only the task's complete reachable closure must be pure.
         if !module
-            .host_requirements()
+            .export_host_requirements(&export)
             .map_err(|e| Failure::Checked(Arc::new(e)))?
             .is_empty()
             || snapshot.pin().native_digest.is_some()
@@ -176,13 +185,6 @@ impl Task {
             return Err(Failure::Invalid(
                 "tasks require checked code with returned command intents",
             ));
-        }
-        let info = snapshot
-            .snapshot()
-            .info()
-            .map_err(|_| Failure::Invalid("snapshot interface"))?;
-        if !info.inputs.is_empty() || !info.exports.contains_key(&export) {
-            return Err(Failure::Invalid("task export or inputs"));
         }
         let w = &context.world;
         let hash = |s: &str| {

@@ -2,6 +2,8 @@
 
 `fluxr-game-host` runs current `fluxr 1` gameplay in one native executable and
 an optional window/device context. The fixed 60 Hz simulation also runs headless;
+native coordinators publish checked gameplay through
+[atomic gameplay publication](PUBLICATION.md).
 see [simulation and replay v1](SIMULATION.md). A game close flag retires that session and loads the
 next manifest in the same process. Escape or window closure stops the host.
 Source loading never starts a compiler, emits Rust or creates a Cargo project.
@@ -24,9 +26,10 @@ C:\external\fluxr-game-host-target\debug\fluxr-game-host.exe crates/fluxr-game-h
 The included scene moves a unit box for three simulation ticks and closes automatically.
 To keep a game running, change its `Frame.close` expression to `false`. A stopped
 game can be loaded again, including after editing its source, using another
-manifest argument. Active replacement and an interactive control endpoint belong
-to later tasks; editing an already loaded source file does not change that game.
-Loading and preparation occur between sessions, never inside a frame hot path.
+manifest argument. The CLI does not watch source files; native coordinators
+activate explicit prepared candidates through the publication API. An interactive
+network control endpoint remains downstream. Loading and preparation stay outside
+the frame hot path.
 
 ## Manifest and checked entry contract
 
@@ -89,7 +92,8 @@ executable's own digest can be retained separately for deployment qualification.
 active game; stop is idempotent and expires its FLX-013 arena, releasing all
 resource slots. A fresh arena scope rejects old handles in the next session.
 Host shutdown/drop also invalidates a retained game's lease and resources.
-There is no network authority or public mutation protocol in this crate.
+The publication module supplies local typed mutation handlers; network authority
+and a negotiated agent transport remain downstream.
 
 `Game` retains `CodeGeneration`, `WorldGeneration`, immutable source/catalog bytes,
 the canonical asset root, typed service bindings and a primitive resource identity.
@@ -117,7 +121,7 @@ projection into the unchanged generated ABI, RNG, pause/step/reset/replay,
 provenance, state hashing, partial-progress receipts, catch-up overload and the
 explicit downstream boundary for FLX-018/019/020/021/024. Production effects must
 stage every service and reserve bounded resources before publication. Shared
-service roots, multiple worlds, migration, live reload, checkpoint recovery,
+service roots, multiple worlds, migration, checkpoint recovery,
 production physics/audio/assets and an agent transport remain downstream work.
 
 ## Outcomes and validation
