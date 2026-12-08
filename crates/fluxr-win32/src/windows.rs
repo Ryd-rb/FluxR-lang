@@ -263,6 +263,8 @@ fn caret_offset(value: &str, requested: u32) -> u32 {
 struct State {
     #[cfg(fluxr_dev_overlay)]
     overlay: Option<Box<overlay::Overlay>>,
+    #[cfg(fluxr_dev_overlay)]
+    overlay_config: Option<Value>,
     hwnd: HWND,
     widgets: HashMap<String, Widget>,
     order: Vec<String>,
@@ -819,6 +821,8 @@ impl State {
         #[cfg(fluxr_dev_overlay)]
         if let Some(overlay) = &mut self.overlay {
             overlay.configure(&f.dev_overlay);
+        } else if let Some(config) = &mut self.overlay_config {
+            overlay::retain_config(config, &f.dev_overlay);
         }
         unsafe {
             if f.close {
@@ -2881,6 +2885,8 @@ fn window_with_palette(
         let mut s = Box::new(State {
             #[cfg(fluxr_dev_overlay)]
             overlay: None,
+            #[cfg(fluxr_dev_overlay)]
+            overlay_config: None,
             hwnd,
             widgets: HashMap::new(),
             order: Vec::new(),
@@ -2968,13 +2974,7 @@ pub(super) fn run(
         let mut s = window_with_palette(title, outgoing, pending.clone(), initial.graphite)?;
         #[cfg(fluxr_dev_overlay)]
         if !initial.dev_overlay.is_null() {
-            match overlay::Overlay::new(s.hwnd, s.outgoing.clone(), s.dpi) {
-                Ok(overlay) => s.overlay = Some(overlay),
-                Err(error) => {
-                    destroy(s);
-                    return Err(error);
-                }
-            }
+            s.overlay_config = Some(json!({}));
         }
         if let Err(error) = s.apply(initial) {
             destroy(s);
@@ -3018,6 +3018,22 @@ pub(super) fn run(
             }
             #[cfg(fluxr_dev_overlay)]
             {
+                if s.overlay.is_none()
+                    && let Some(config) = &s.overlay_config
+                    && overlay::starts(&msg, config)
+                {
+                    match overlay::Overlay::new(s.hwnd, s.outgoing.clone(), s.dpi) {
+                        Ok(mut overlay) => {
+                            overlay.configure(config);
+                            s.overlay = Some(overlay);
+                            s.overlay_config = None;
+                        }
+                        Err(error) => {
+                            eprintln!("Development overlay: {error:#}");
+                            continue;
+                        }
+                    }
+                }
                 let (consumed, panel, pause_changed) = if let Some(overlay) = &mut s.overlay {
                     let paused = overlay.paused();
                     let consumed = overlay.pump(&msg, &s.widgets);

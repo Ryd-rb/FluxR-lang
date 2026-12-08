@@ -323,7 +323,7 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
     #[cfg(fluxr_dev_overlay)]
     let initial = {
         let mut initial = initial;
-        initial["dev_overlay"] = desktop.development_data("Development overlay ready", true)?;
+        initial["dev_overlay"] = desktop.development_data("Development overlay ready", false)?;
         initial
     };
     let title = initial["title"].as_str().unwrap_or("FluxR").to_owned();
@@ -427,12 +427,20 @@ impl Development {
 
 #[cfg(fluxr_dev_overlay)]
 impl Desktop {
+    fn development_module(&self, path: &str) -> Result<()> {
+        ensure!(
+            self.app.lock().unwrap().metadata()["modules"]
+                .as_array()
+                .is_some_and(|modules| modules.iter().any(|module| module.as_str() == Some(path))),
+            "Unknown bundle module"
+        );
+        Ok(())
+    }
     fn development_data(&self, status: &str, load_source: bool) -> Result<Value> {
         let c = &self.development.session.config;
         let mut data = json!({"pause_key":c.pause_key,"history_limit":c.history_limit,"note_limit":c.note_limit,
-            "touch_keyboard":c.touch_keyboard,"status":status});
+            "touch_keyboard":c.touch_keyboard,"status":status,"source_path":self.development.source_path});
         if load_source {
-            data["source_path"] = json!(self.development.source_path);
             data["source"] = json!(
                 self.app
                     .lock()
@@ -499,15 +507,20 @@ impl Desktop {
                     }
                     .into())
                 }
+                "code" => {
+                    let path = input["source_path"]
+                        .as_str()
+                        .context("Missing source module")?;
+                    self.development_module(path)?;
+                    self.development.source_path = path.to_owned();
+                    Ok("Checked source ready for preview".into())
+                }
                 "send" => {
                     self.development.source_path = input["source_path"]
                         .as_str()
                         .context("Missing source module")?
                         .to_owned();
-                    self.app
-                        .lock()
-                        .unwrap()
-                        .dev_source(&self.development.source_path)?;
+                    self.development_module(&self.development.source_path)?;
                     let target = input["target"].as_str().unwrap_or("app");
                     let area = serde_json::from_value(input["region"].clone())?;
                     let components = serde_json::from_value::<Vec<fluxr::dev_overlay::Component>>(
@@ -558,7 +571,7 @@ impl Desktop {
             Ok(status) => status,
             Err(error) => format!("Rejected: {error:#}"),
         };
-        let mut frame = self.development_frame(&status, action == "reload")?;
+        let mut frame = self.development_frame(&status, action == "reload" || action == "code")?;
         frame["dev_overlay"]["resume"] = json!(resume);
         Ok(frame)
     }

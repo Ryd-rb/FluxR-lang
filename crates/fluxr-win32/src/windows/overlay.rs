@@ -13,6 +13,39 @@ const KEYBOARD: usize = 6;
 const CLOSE: usize = 7;
 const ADVANCED: usize = 8;
 
+fn pause_key(data: &Value) -> Option<usize> {
+    data["pause_key"]
+        .as_str()?
+        .strip_prefix('F')?
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=12).contains(n))
+        .map(|n| VK_F1 as usize + n - 1)
+}
+
+/// Keep only the small startup handshake until the first pause-key press.
+pub(super) fn retain_config(config: &mut Value, data: &Value) {
+    for key in [
+        "pause_key",
+        "history_limit",
+        "note_limit",
+        "touch_keyboard",
+        "source_path",
+        "status",
+        "resume",
+    ] {
+        if let Some(value) = data.get(key) {
+            config[key] = value.clone();
+        }
+    }
+}
+
+pub(super) fn starts(msg: &MSG, config: &Value) -> bool {
+    msg.message == WM_KEYDOWN
+        && msg.wParam == pause_key(config).unwrap_or(VK_F12 as usize)
+        && msg.lParam as usize & (1 << 30) == 0
+}
+
 pub(super) struct Overlay {
     panel: HWND,
     outline: HWND,
@@ -24,6 +57,8 @@ pub(super) struct Overlay {
     note: HWND,
     source: HWND,
     path: HWND,
+    source_path: String,
+    source_loaded: bool,
     target: HWND,
     status: HWND,
     keyboard: HWND,
@@ -133,6 +168,8 @@ impl Overlay {
                 note: 0,
                 source: 0,
                 path: 0,
+                source_path: String::new(),
+                source_loaded: false,
                 target: 0,
                 status: 0,
                 keyboard: 0,
@@ -213,37 +250,7 @@ impl Overlay {
             );
             overlay.child("BUTTON", "Code", 0, ADVANCED, 244, 254, 44, 36);
             overlay.child("BUTTON", "Send report", 0, SEND, 294, 254, 160, 36);
-            overlay.path = overlay.child(
-                "EDIT",
-                "",
-                ES_AUTOHSCROLL as u32 | WS_BORDER,
-                0,
-                10,
-                300,
-                444,
-                30,
-            );
-            overlay.source = overlay.child(
-                "EDIT",
-                "",
-                ES_MULTILINE as u32
-                    | ES_AUTOVSCROLL as u32
-                    | ES_AUTOHSCROLL as u32
-                    | ES_WANTRETURN as u32
-                    | WS_VSCROLL
-                    | WS_HSCROLL
-                    | WS_BORDER,
-                0,
-                10,
-                338,
-                444,
-                142,
-            );
-            SendMessageW(overlay.source, EM_SETLIMITTEXT, 1024 * 1024, 0);
             overlay.last_editor = overlay.note;
-            overlay.preview =
-                overlay.child("BUTTON", "Preview FluxR", 0, PREVIEW, 10, 488, 214, 36);
-            overlay.reload = overlay.child("BUTTON", "Reload bundle", 0, RELOAD, 234, 488, 220, 36);
             overlay.status = overlay.child(
                 "STATIC",
                 "Drag a region, describe the change, then Send.",
@@ -258,6 +265,42 @@ impl Overlay {
             SetFocus(root);
             Ok(overlay)
         }
+    }
+
+    unsafe fn create_code_controls(&mut self) {
+        if self.path != 0 {
+            return;
+        }
+        self.path = self.child(
+            "EDIT",
+            &self.source_path,
+            ES_AUTOHSCROLL as u32 | WS_BORDER,
+            0,
+            10,
+            300,
+            444,
+            30,
+        );
+        self.source = self.child(
+            "EDIT",
+            "",
+            ES_MULTILINE as u32
+                | ES_AUTOVSCROLL as u32
+                | ES_AUTOHSCROLL as u32
+                | ES_WANTRETURN as u32
+                | WS_VSCROLL
+                | WS_HSCROLL
+                | WS_BORDER,
+            0,
+            10,
+            338,
+            444,
+            142,
+        );
+        SendMessageW(self.source, EM_SETLIMITTEXT, 1024 * 1024, 0);
+        self.preview = self.child("BUTTON", "Preview FluxR", 0, PREVIEW, 10, 488, 214, 36);
+        EnableWindow(self.preview, 0);
+        self.reload = self.child("BUTTON", "Reload bundle", 0, RELOAD, 234, 488, 220, 36);
     }
 
     unsafe fn child(
@@ -308,13 +351,8 @@ impl Overlay {
                 EnableWindow(self.keyboard, i32::from(enabled));
             }
         }
-        if let Some(key) = data["pause_key"]
-            .as_str()
-            .and_then(|s| s.strip_prefix('F'))
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|n| (1..=12).contains(n))
-        {
-            self.pause_key = VK_F1 as usize + key - 1;
+        if let Some(key) = pause_key(data) {
+            self.pause_key = key;
         }
         if let Some(limit) = data["history_limit"].as_u64() {
             self.history_limit = limit.min(512) as usize;
@@ -325,10 +363,21 @@ impl Overlay {
             }
         }
         if let Some(path) = data["source_path"].as_str() {
-            set_text(self.path, path);
+            if self.source_path != path {
+                self.source_path = path.to_owned();
+                if self.path != 0 {
+                    set_text(self.path, path);
+                }
+            }
         }
-        if let Some(source) = data["source"].as_str() {
+        if self.source != 0
+            && let Some(source) = data["source"].as_str()
+        {
             set_text(self.source, &source.replace('\n', "\r\n"));
+            self.source_loaded = true;
+            unsafe {
+                EnableWindow(self.preview, 1);
+            }
         }
         if let Some(status) = data["status"].as_str() {
             set_text(self.status, status);
@@ -359,7 +408,8 @@ impl Overlay {
     fn emit(&self, action: &str) {
         let _ = self.outgoing.send(json!({"type":"dev_overlay","action":action,"paused":self.paused,
             "region":self.region,"components":self.components,"note":text(self.note),
-            "source":text(self.source).replace("\r\n", "\n"),"source_path":text(self.path),
+            "source":if action=="preview" {Value::String(text(self.source).replace("\r\n", "\n"))} else {Value::Null},
+            "source_path":if self.path==0 {self.source_path.clone()} else {text(self.path)},
             "target":if unsafe { SendMessageW(self.target,BM_GETCHECK,0,0) } == BST_CHECKED as isize { "overlay" } else { "app" }}));
     }
 
@@ -390,7 +440,7 @@ impl Overlay {
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
                     if self.visible {
-                        self.capturing = true;
+                        self.arm_capture();
                         self.emit("open");
                         SetFocus(self.root);
                     } else {
@@ -560,6 +610,9 @@ impl Overlay {
     }
 
     unsafe fn cancel_capture(&mut self) {
+        if GetWindowLongPtrW(self.outline, GWLP_USERDATA) != 0 {
+            ShowWindow(self.outline, SW_HIDE);
+        }
         self.selecting = None;
         self.capturing = false;
         ReleaseCapture();
@@ -578,8 +631,26 @@ impl Overlay {
         }
     }
 
+    unsafe fn arm_capture(&mut self) {
+        self.capturing = true;
+        self.selecting = None;
+        ShowWindow(self.panel, SW_HIDE);
+        SetWindowLongPtrW(self.outline, GWLP_USERDATA, 1);
+        SetWindowPos(
+            self.outline,
+            HWND_TOP,
+            8,
+            8,
+            (240.0 * self.scale) as i32,
+            (34.0 * self.scale) as i32,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        InvalidateRect(self.outline, null(), 1);
+    }
+
     unsafe fn draw_selection(&self, end: POINT) {
         if let Some(mut start) = self.selecting {
+            SetWindowLongPtrW(self.outline, GWLP_USERDATA, 0);
             let mut end = end;
             ScreenToClient(self.root, &mut start);
             ScreenToClient(self.root, &mut end);
@@ -642,6 +713,9 @@ impl Overlay {
         ];
         let mut components = Vec::new();
         for (id, kind, hwnd) in controls {
+            if hwnd == 0 {
+                continue;
+            }
             GetWindowRect(hwnd, &mut r);
             p = POINT {
                 x: r.left,
@@ -669,7 +743,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
     let o = &mut *ptr;
     match wp & 0xffff {
         CAPTURE => {
-            o.capturing = true;
+            o.arm_capture();
             o.paused = true;
             set_text(o.pause, "Resume app");
             o.emit("pause");
@@ -679,6 +753,12 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
         }
         ADVANCED => {
             o.advanced = !o.advanced;
+            if o.advanced {
+                o.create_code_controls();
+                if !o.source_loaded {
+                    o.emit("code");
+                }
+            }
             o.arrange();
         }
         PAUSE => {
@@ -736,6 +816,19 @@ unsafe extern "system" fn outline_proc(hwnd: HWND, msg: u32, wp: usize, lp: isiz
         let dc = BeginPaint(hwnd, &mut paint);
         let mut rect: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rect);
+        if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+            FillRect(dc, &rect, (COLOR_INFOBK + 1) as HBRUSH);
+            SetTextColor(dc, GetSysColor(COLOR_INFOTEXT));
+            SetBkMode(dc, TRANSPARENT as i32);
+            let hint = wide("Paused · Drag an area");
+            DrawTextW(
+                dc,
+                hint.as_ptr(),
+                -1,
+                &mut rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
         FrameRect(dc, &rect, (COLOR_HIGHLIGHT + 1) as HBRUSH);
         InflateRect(&mut rect, -1, -1);
         FrameRect(dc, &rect, (COLOR_HIGHLIGHT + 1) as HBRUSH);
