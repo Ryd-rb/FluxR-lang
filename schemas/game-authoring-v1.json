@@ -1,0 +1,801 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fluxr-game-authoring-v1",
+  "title": "Trusted local FluxR multi-author envelope",
+  "description": "Credentials are private, never log envelopes. The existing Rust Manager, checked frontend, provider and publication validators are authoritative. Limits in bytes apply to the entire UTF-8 envelope.",
+  "x-max-request-bytes": 262144,
+  "x-max-response-bytes": 262144,
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {
+      "const": "fluxr-game-authoring-v1"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,96}$"
+    },
+    "author": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,96}$"
+    },
+    "credential_hex": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{32,512}$"
+    },
+    "action": {
+      "$ref": "#/$defs/action"
+    }
+  },
+  "required": [
+    "protocol",
+    "request_id",
+    "author",
+    "credential_hex",
+    "action"
+  ],
+  "$defs": {
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        },
+        "source_sha256": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "native_digest": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "name",
+        "revision",
+        "source_sha256",
+        "native_digest"
+      ]
+    },
+    "code": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "program_snapshot": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/module"
+          },
+          "maxItems": 128
+        }
+      },
+      "required": [
+        "program_snapshot",
+        "modules"
+      ]
+    },
+    "world": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "world_id": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "code_revision": {
+          "$ref": "#/$defs/code"
+        },
+        "publication_epoch": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        },
+        "state_revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        },
+        "tick": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        },
+        "state_schema_id": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "asset_revision": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "resource_generation": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        },
+        "abi_version": {
+          "type": "string",
+          "maxLength": 96
+        }
+      },
+      "required": [
+        "session_id",
+        "world_id",
+        "code_revision",
+        "publication_epoch",
+        "state_revision",
+        "tick",
+        "state_schema_id",
+        "asset_revision",
+        "resource_generation",
+        "abi_version"
+      ]
+    },
+    "shape": {
+      "oneOf": [
+        {
+          "enum": [
+            "unit",
+            "bool",
+            "i64",
+            "u64",
+            "f32",
+            "unsupported_reference"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "handle": {
+              "enum": [
+                "Entity",
+                "Asset",
+                "Ticket"
+              ]
+            }
+          },
+          "required": [
+            "handle"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "record": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 96
+                  },
+                  "shape": {
+                    "$ref": "#/$defs/shape"
+                  }
+                },
+                "required": [
+                  "name",
+                  "shape"
+                ]
+              },
+              "maxItems": 4096
+            }
+          },
+          "required": [
+            "record"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "list": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "item": {
+                  "$ref": "#/$defs/shape"
+                },
+                "max": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65536
+                }
+              },
+              "required": [
+                "item",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "list"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "variant": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/shape"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "maxItems": 256
+            }
+          },
+          "required": [
+            "variant"
+          ]
+        }
+      ]
+    },
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "shape": {
+          "$ref": "#/$defs/shape"
+        }
+      },
+      "required": [
+        "id",
+        "shape"
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instructions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "cells": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        }
+      },
+      "required": [
+        "instructions",
+        "cells",
+        "frames"
+      ]
+    },
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "maxLength": 262144
+        },
+        "export": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "from": {
+          "$ref": "#/$defs/schema"
+        },
+        "to": {
+          "$ref": "#/$defs/schema"
+        },
+        "limits": {
+          "$ref": "#/$defs/limits"
+        }
+      },
+      "required": [
+        "source",
+        "export",
+        "from",
+        "to",
+        "limits"
+      ]
+    },
+    "task_migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "migration": {
+          "$ref": "#/$defs/migration"
+        },
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "maxLength": 96
+            },
+            "tag": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "cells": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8192
+            }
+          },
+          "required": [
+            "id",
+            "tag",
+            "cells"
+          ]
+        }
+      },
+      "required": [
+        "migration",
+        "schema"
+      ]
+    },
+    "edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "receiver": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tail": {
+          "type": "string",
+          "maxLength": 262144
+        }
+      },
+      "required": [
+        "name",
+        "tail"
+      ]
+    },
+    "asset_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "format": {
+          "enum": [
+            "Glb",
+            "Audio",
+            "Texture"
+          ]
+        },
+        "clips": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "maxItems": 32
+        },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "maxItems": 2
+        },
+        "semantic": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "format"
+      ]
+    },
+    "asset_operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "request"
+            },
+            "asset_id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "source": {
+              "$ref": "#/$defs/asset_source"
+            }
+          },
+          "required": [
+            "op",
+            "asset_id",
+            "source"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "observe"
+            },
+            "ticket": {
+              "type": "string",
+              "maxLength": 96
+            }
+          },
+          "required": [
+            "op",
+            "ticket"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "publish"
+            },
+            "ticket": {
+              "type": "string",
+              "maxLength": 96
+            }
+          },
+          "required": [
+            "op",
+            "ticket"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "cancel"
+            },
+            "ticket": {
+              "type": "string",
+              "maxLength": 96
+            }
+          },
+          "required": [
+            "op",
+            "ticket"
+          ]
+        }
+      ]
+    },
+    "operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "capabilities"
+            }
+          },
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "fork"
+            },
+            "expected": {
+              "$ref": "#/$defs/world"
+            }
+          },
+          "required": [
+            "op",
+            "expected"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "source"
+            },
+            "expected": {
+              "$ref": "#/$defs/world"
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32768
+            }
+          },
+          "required": [
+            "op",
+            "expected",
+            "offset",
+            "limit"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "prepare_patch"
+            },
+            "expected": {
+              "$ref": "#/$defs/world"
+            },
+            "edits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/edit"
+              },
+              "maxItems": 512
+            },
+            "state_revision": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^(0|[1-9][0-9]*)$"
+            }
+          },
+          "required": [
+            "op",
+            "expected",
+            "edits"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "prepare_migration"
+            },
+            "expected": {
+              "$ref": "#/$defs/world"
+            },
+            "source": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "game": {
+              "$ref": "#/$defs/migration"
+            },
+            "tasks": {
+              "type": "object",
+              "maxProperties": 64,
+              "additionalProperties": {
+                "$ref": "#/$defs/task_migration"
+              }
+            },
+            "exact_state": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "op",
+            "expected",
+            "source",
+            "game",
+            "tasks",
+            "exact_state"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "publish"
+            },
+            "expected": {
+              "$ref": "#/$defs/world"
+            },
+            "artifact": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "required": [
+            "op",
+            "expected",
+            "artifact"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "checkpoint"
+            },
+            "expected": {
+              "$ref": "#/$defs/world"
+            }
+          },
+          "required": [
+            "op",
+            "expected"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "rollback"
+            },
+            "expected": {
+              "$ref": "#/$defs/world"
+            },
+            "artifact": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "required": [
+            "op",
+            "expected",
+            "artifact"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "release"
+            },
+            "artifact": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "required": [
+            "op",
+            "artifact"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "asset"
+            },
+            "expected": {
+              "$ref": "#/$defs/world"
+            },
+            "operation": {
+              "$ref": "#/$defs/asset_operation"
+            }
+          },
+          "required": [
+            "op",
+            "expected",
+            "operation"
+          ]
+        }
+      ]
+    },
+    "action": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "connect"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "disconnect"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "tools"
+            },
+            "request": {
+              "$ref": "game-agent-tools-v1.json"
+            }
+          },
+          "required": [
+            "kind",
+            "request"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "author"
+            },
+            "operation": {
+              "$ref": "#/$defs/operation"
+            }
+          },
+          "required": [
+            "kind",
+            "operation"
+          ]
+        }
+      ]
+    }
+  }
+}
