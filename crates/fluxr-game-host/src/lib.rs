@@ -5,6 +5,7 @@ mod asset_workers;
 pub mod assets;
 pub mod input;
 pub mod manifest;
+pub mod physics;
 pub mod publication;
 pub mod replay;
 mod services;
@@ -32,6 +33,20 @@ pub const CAPABILITIES: &[&str] = &[
     "render.primitives",
     "game_input_snapshot",
     "game_random_next",
+    "game_entity_create",
+    "game_entity_snapshot",
+    "game_entity_move",
+    "game_entity_destroy",
+    "game_counter_add",
+    "game_camera_set",
+    "game_physics_query",
+    "game_physics_box",
+    "game_physics_capsule",
+    "game_character_move",
+    "game_character_grounded",
+    "game_physics_ray",
+    "game_physics_events",
+    "game_physics_event_count",
 ];
 pub type Result<T> = std::result::Result<T, Fault>;
 
@@ -47,6 +62,8 @@ pub fn native_identity() -> String {
         include_bytes!("lib.rs").as_slice(),
         include_bytes!("main.rs").as_slice(),
         include_bytes!("services.rs").as_slice(),
+        include_bytes!("physics.rs").as_slice(),
+        include_bytes!("../Cargo.lock").as_slice(),
         include_bytes!("input.rs").as_slice(),
         include_bytes!("assets.rs").as_slice(),
         include_bytes!("asset_workers.rs").as_slice(),
@@ -145,7 +162,6 @@ pub struct CodeGeneration {
 }
 
 /// Single-owner semantic root shared by fixed steps and safe-point publication.
-#[derive(Clone)]
 pub struct WorldGeneration {
     pin: WorldPin,
     state: Value,
@@ -157,6 +173,28 @@ pub struct WorldGeneration {
     event_cursor: u64,
     closed: bool,
     configuration: Option<simulation::Configuration>,
+    state_entities: Arc<Vec<Vec<usize>>>,
+    physics: Arc<physics::Observation>,
+    writable: bool,
+}
+impl Clone for WorldGeneration {
+    fn clone(&self) -> Self {
+        Self {
+            pin: self.pin.clone(),
+            state: self.state.clone(),
+            tick: self.tick,
+            alive: self.alive.clone(),
+            seed: self.seed,
+            rng: self.rng,
+            input: self.input.clone(),
+            event_cursor: self.event_cursor,
+            closed: self.closed,
+            configuration: self.configuration.clone(),
+            state_entities: self.state_entities.clone(),
+            physics: self.physics.clone(),
+            writable: false,
+        }
+    }
 }
 
 pub struct Game {
@@ -212,7 +250,7 @@ impl Host {
             }
             if let Some(services) = services.upgrade() {
                 if let Ok(mut services) = services.lock() {
-                    services.resources.expire();
+                    services.cleanup();
                 }
             }
         }
@@ -309,7 +347,10 @@ impl Host {
             .id()
             .to_string();
         let state_descriptor = state_descriptor(&doc, &info.exports["game_init"].1);
-        let descriptor_digest = digest(&state_descriptor);
+        let descriptor_digest = digest(
+            &serde_json::to_vec(&(&state_descriptor, &manifest.state_entities))
+                .expect("state resource descriptor"),
+        );
         if self
             .schemas
             .get(&manifest.state_schema_id)
@@ -334,6 +375,11 @@ impl Host {
             .prepare_export("game_init")
             .map_err(Fault::runtime)?;
         let state = init.call(&[], &[], limits).map_err(Fault::runtime)?.value;
+        let physics = services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "load", "service lock poisoned"))?
+            .finish_initialization()?;
+        replay::project_state(&state, &manifest.state_entities, &physics.logical_resources)?;
         let pin = WorldPin {
             session_id: owner.session_id.clone(),
             world_id: owner.world_id.clone(),
@@ -380,6 +426,9 @@ impl Host {
                 event_cursor: 0,
                 closed: false,
                 configuration: None,
+                state_entities: Arc::new(manifest.state_entities),
+                physics,
+                writable: true,
             },
             assets,
             semantic_assets: None,
@@ -488,6 +537,9 @@ pub struct CandidateFrame {
     rng: u64,
     input: input::InputSnapshot,
     event_cursor: u64,
+    physics: physics::PreparedPhysics,
+    observation: Arc<physics::Observation>,
+    services: Arc<Mutex<services::Services>>,
 }
 impl CodeGeneration {
     pub fn prepare(&self, limits: Limits) -> Result<PreparedGame<'_>> {
@@ -518,6 +570,13 @@ impl CodeGeneration {
 }
 impl PreparedGame<'_> {
     pub fn evaluate(&mut self, world: &WorldGeneration) -> Result<CandidateFrame> {
+        self.evaluate_input(world, None)
+    }
+    pub(crate) fn evaluate_input(
+        &mut self,
+        world: &WorldGeneration,
+        input: Option<([f32; 4], input::InputSnapshot)>,
+    ) -> Result<CandidateFrame> {
         if !world.alive.load(Ordering::Acquire) {
             return Err(Fault::new("stopped", "vm", "session has stopped"));
         }
@@ -531,6 +590,29 @@ impl PreparedGame<'_> {
                 "prepared export belongs to a different generation",
             ));
         }
+        let gate = self
+            .services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "vm", "service lock poisoned"))?
+            .evaluation
+            .clone();
+        let _evaluation = gate
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "vm", "evaluation lock poisoned"))?;
+        self.services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "vm", "service lock poisoned"))?
+            .begin_evaluation(world, input)?;
+        let result = self.evaluate_staged(world);
+        if result.is_err() {
+            self.services
+                .lock()
+                .map_err(|_| Fault::new("poisoned", "vm", "service lock poisoned"))?
+                .discard_native_transaction();
+        }
+        result
+    }
+    fn evaluate_staged(&mut self, world: &WorldGeneration) -> Result<CandidateFrame> {
         let value = self
             .frame
             .call_with(
@@ -551,10 +633,12 @@ impl PreparedGame<'_> {
         let [state, Value::List(draws), Value::Bool(close)] = fields.as_ref() else {
             return Err(Fault::new("frame", "decode", "invalid Frame fields"));
         };
-        let services = self
+        let mut services = self
             .services
             .lock()
             .map_err(|_| Fault::new("poisoned", "vm", "service lock poisoned"))?;
+        let (physics, observation) = services.finish_tick()?;
+        replay::project_state(state, &world.state_entities, &observation.logical_resources)?;
         Ok(CandidateFrame {
             state: state.clone(),
             draws: draws.clone(),
@@ -567,10 +651,21 @@ impl PreparedGame<'_> {
                 .events
                 .last()
                 .map_or(world.event_cursor, |e| e.sequence),
+            physics,
+            observation,
+            services: self.services.clone(),
         })
     }
 }
 impl WorldGeneration {
+    pub fn physics(&self) -> &physics::Observation {
+        &self.physics
+    }
+    pub(crate) fn clone_for_publication(&self) -> Self {
+        let mut world = self.clone();
+        world.writable = true;
+        world
+    }
     pub fn tick(&self) -> u64 {
         self.tick
     }
@@ -583,6 +678,13 @@ impl WorldGeneration {
     /// Admission tokens must be obtained before this single-owner root update.
     /// The caller dispatches them after commit, once, without reevaluation.
     pub fn commit(&mut self, candidate: CandidateFrame) -> Result<bool> {
+        if !self.writable {
+            return Err(Fault::new(
+                "permission",
+                "commit",
+                "retained world observations cannot publish native state",
+            ));
+        }
         if !self.alive.load(Ordering::Acquire) {
             return Err(Fault::new("stopped", "commit", "session has stopped"));
         }
@@ -604,6 +706,15 @@ impl WorldGeneration {
             .ok()
             .and_then(|v| v.checked_add(1))
             .ok_or_else(|| Fault::new("exhausted", "commit", "state revision exhausted"))?;
+        candidate
+            .services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "commit", "service lock poisoned"))?
+            .physics
+            .commit(candidate.physics)
+            .map_err(Fault::api)?;
+        self.physics = candidate.observation;
+        self.pin.resource_generation = self.physics.resource_generation.to_string();
         self.state = candidate.state;
         self.rng = candidate.rng;
         self.input = candidate.input;
@@ -674,7 +785,15 @@ impl Game {
         self.services
             .lock()
             .map_err(|_| Fault::new("poisoned", "input", "service lock poisoned"))?
-            .begin(input, self.world.rng)
+            .begin_generation(
+                input,
+                self.world.rng,
+                self.world
+                    .pin
+                    .resource_generation
+                    .parse()
+                    .expect("host counter"),
+            )
     }
     pub fn resource_handle(&self) -> Handle {
         self.services.lock().expect("host-owned services").primitive
@@ -699,7 +818,7 @@ impl Game {
         if !self.stopped {
             self.world.alive.store(false, Ordering::Release);
             if let Ok(mut services) = self.services.lock() {
-                services.resources.expire();
+                services.cleanup();
             }
             self.semantic_assets = None;
             self.stopped = true;

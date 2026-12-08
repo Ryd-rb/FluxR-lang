@@ -127,7 +127,12 @@ logical IDs, and includes the complete native semantic payload.
 `Physics::prepare()` returns a non-cloneable staging view; `commit()` checks the
 originating arena revision before transferring its roots. Dropping a view cancels
 it. `Physics::observation()` retains full checkpoint bytes, a semantic projection
-and logical-ID -> current token map. FLX-019/020 should stage the full checkpoint
+and logical-ID -> current token map, plus a private frozen staging capture for
+old-generation reads. World clones are read-only observations; their `commit`
+rejects before touching live native state. FLX-018 alone makes a writable root
+when publishing code. A separate bounded-evaluation mutex serializes callbacks
+and input admission, keeping concurrent retained readers on their own captured
+native generation. FLX-019/020 should stage the full checkpoint
 alongside checked/task/asset roots, apply the translation, and publish once through
 FLX-018. The observation's semantic bytes include full backend state but exclude
 wire tokens and owner freshness, permitting continuation comparison under

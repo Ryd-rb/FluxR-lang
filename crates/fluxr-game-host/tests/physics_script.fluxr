@@ -5,9 +5,9 @@ rec Camera 6 eye record Point target record Point up record Point fov float near
 rec Box 3 at record Point size record Point color int
 enum Draw 8 Clear int Reserved1 none Reserved2 none Reserved3 none Camera record Camera Box record Box Reserved6 none Overlay none
 rec Frame 3 state record State draws list enum Draw close bool
-fn pickup 2 old int x float int do 0 2
+fn pickup 2 old int x float int do 0 1
   if le 0.3f x 1 ret 1
-  ret old
+  1 ret old
 pub game_init 0 record State do 3 floor uint entity uint ignored unit 5
   set floor host game_entity_create uint 4 int 0 float 0f float -0.5f float 0f
   set ignored host game_physics_box unit 7 uint floor float 10f float 0.5f float 10f uint 1u uint 4294967295u uint 0u

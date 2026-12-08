@@ -73,6 +73,45 @@ fn native_and_checked_state_reject_together_on_vm_or_draw_failure() {
         assert_eq!(sim.semantic_hash(), before);
     }
 }
+
+#[test]
+fn retained_world_keeps_its_physics_and_cannot_publish_into_the_live_world() {
+    let mut host = Host::new();
+    let mut game = host.load(&fixture(SOURCE)).unwrap();
+    let mut old = game.world.clone();
+    let code = game.code.clone();
+    {
+        let mut sim = Simulation::new(&mut game, Configuration::default()).unwrap();
+        assert!(
+            sim.step(&vec![Default::default(); 16], &mut Effects::headless())
+                .fault
+                .is_none()
+        );
+    }
+    let before = game.world.physics().semantic.clone();
+    let mut prepared = code.prepare(game.limits()).unwrap();
+    let candidate = prepared.evaluate(&old).unwrap();
+    let Value::Variant(5, Some(draw)) = &candidate.draws[2] else {
+        panic!("box");
+    };
+    let Value::Record(draw) = draw.as_ref() else {
+        panic!("box fields");
+    };
+    let Value::Record(position) = &draw[0] else {
+        panic!("translation");
+    };
+    assert_eq!(position[0], Value::F32(0f32.to_bits()));
+    assert_eq!(old.commit(candidate).unwrap_err().code, "permission");
+    assert_eq!(game.world.physics().semantic, before);
+    drop(prepared);
+    let mut sim = Simulation::new(&mut game, Configuration::default()).unwrap();
+    assert!(
+        sim.step(&[Default::default()], &mut Effects::headless())
+            .fault
+            .is_none()
+    );
+    assert_eq!(sim.world().tick(), 17);
+}
 #[test]
 fn separate_host_runs_and_reset_have_equivalent_logical_state_with_fresh_tokens() {
     let path = fixture(SOURCE);
@@ -114,12 +153,12 @@ fn state_projection_and_restore_remap_only_explicit_entity_cells_atomically() {
     let mut host = Host::new();
     let game = host.load(&path).unwrap();
     let token = game.world.physics().logical_resources[&2];
-    let mut state = Value::Record(Arc::new(vec![Value::U64(token), Value::U64(token)]));
+    let mut state = Value::Record(Arc::from(vec![Value::U64(token), Value::U64(token)]));
     let before = state.clone();
     replay::remap_state(&mut state, &[vec![0]], &BTreeMap::from([(token, 7)])).unwrap();
     assert_eq!(
         state,
-        Value::Record(Arc::new(vec![Value::U64(7), Value::U64(token)]))
+        Value::Record(Arc::from(vec![Value::U64(7), Value::U64(token)]))
     );
     state = before.clone();
     assert!(

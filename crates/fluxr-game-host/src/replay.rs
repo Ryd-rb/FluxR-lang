@@ -223,8 +223,9 @@ pub fn remap_state(
 ) -> Result<()> {
     fn cell<'a>(value: &'a mut Value, path: &[usize]) -> Result<&'a mut Value> {
         if let Some((index, rest)) = path.split_first() {
-            let children = match value {
-                Value::Record(v) | Value::List(v) => v,
+            let child = match value {
+                Value::Record(v) => Arc::make_mut(v).get_mut(*index),
+                Value::List(v) => Arc::make_mut(v).get_mut(*index),
                 _ => {
                     return Err(Fault::new(
                         "state_resources",
@@ -233,7 +234,7 @@ pub fn remap_state(
                     ));
                 }
             };
-            let child = Arc::make_mut(children).get_mut(*index).ok_or_else(|| {
+            let child = child.ok_or_else(|| {
                 Fault::new(
                     "state_resources",
                     "state",

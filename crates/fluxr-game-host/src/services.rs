@@ -2,7 +2,7 @@
 //! and transactional native physics share one per-tick call budget.
 use crate::{Fault, Result};
 use fluxr::{
-    game_api::{self, Arena, Handle, Kind, Owner},
+    game_api::{self, Arena, Handle, Kind, Owner, ServiceLifecycle},
     runtime::{Runtime, RuntimeError, Value},
 };
 use std::sync::{Arc, Mutex};
@@ -63,10 +63,10 @@ impl Services {
         self.physics.commit(staged).map_err(Fault::api)?;
         Ok(observation)
     }
-    pub fn ensure_native_transaction(&mut self) {
-        if self.staged_physics.is_none() {
-            self.staged_physics = Some(self.physics.prepare());
-        }
+    pub fn cleanup(&mut self) {
+        self.resources.expire();
+        self.physics.cleanup();
+        self.staged_physics = None;
     }
     pub fn begin_generation(&mut self, input: [f32; 4], rng: u64, generation: u64) -> Result<()> {
         self.physics
@@ -114,7 +114,11 @@ impl Services {
                 ));
             }
             let axes = if let Some(configuration) = &world.configuration {
-                crate::input::project(&world.input, &configuration.bindings, world.tick + 1)?
+                let next = world
+                    .tick
+                    .checked_add(1)
+                    .ok_or_else(|| Fault::new("exhausted", "physics", "tick exhausted"))?;
+                crate::input::project(&world.input, &configuration.bindings, next)?
             } else {
                 [0.; 4]
             };
@@ -277,7 +281,8 @@ mod tests {
                 Default::default(),
             )
             .unwrap_err();
-        assert_eq!(failed.code, "game_nonfinite");
+        assert!(failed.to_string().contains("game_nonfinite"), "{failed}");
+        assert_eq!(services.lock().unwrap().remaining, 255);
         for _ in 0..254 {
             runtime
                 .call("budget", "input", &[], &[], Default::default())
@@ -289,7 +294,7 @@ mod tests {
         let exhausted = runtime
             .call("budget", "input", &[], &[], Default::default())
             .unwrap_err();
-        assert_eq!(exhausted.code, "game_busy");
+        assert!(exhausted.to_string().contains("game_busy"), "{exhausted}");
         let mut world = services.lock().unwrap();
         assert_eq!(world.remaining, 0);
         world.begin([0.; 4], 1).unwrap();

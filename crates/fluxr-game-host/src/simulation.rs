@@ -212,23 +212,70 @@ impl<'a> Simulation<'a> {
             .ok()
             .and_then(|v| v.checked_add(1))
             .ok_or_else(|| Fault::new("exhausted", "reset", "state revision exhausted"))?;
-        self.services
-            .lock()
-            .map_err(|_| Fault::new("poisoned", "reset", "service lock poisoned"))?
-            .begin([0.; 4], self.world.seed)?;
-        let state = self
-            .prepared
-            .init
-            .call(&[], &[], self.prepared.limits)
-            .map_err(Fault::runtime)?
-            .value;
-        let rng = self
+        let generation = self
+            .world
+            .pin
+            .resource_generation
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| Fault::new("exhausted", "reset", "resource generation exhausted"))?;
+        let gate = self
             .services
             .lock()
             .map_err(|_| Fault::new("poisoned", "reset", "service lock poisoned"))?
-            .rng;
+            .evaluation
+            .clone();
+        let _evaluation = gate
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "reset", "evaluation lock poisoned"))?;
+        let previous = {
+            let mut services = self
+                .services
+                .lock()
+                .map_err(|_| Fault::new("poisoned", "reset", "service lock poisoned"))?;
+            let mut owner = services.physics.owner().clone();
+            owner.resource_generation = generation;
+            let physics = crate::physics::Physics::new(owner).map_err(Fault::api)?;
+            let previous = std::mem::replace(&mut services.physics, physics);
+            services.begin([0.; 4], self.world.seed)?;
+            previous
+        };
+        let initialized = (|| {
+            let state = self
+                .prepared
+                .init
+                .call(&[], &[], self.prepared.limits)
+                .map_err(Fault::runtime)?
+                .value;
+            let mut services = self
+                .services
+                .lock()
+                .map_err(|_| Fault::new("poisoned", "reset", "service lock poisoned"))?;
+            let observation = services.finish_initialization()?;
+            replay::project_state(
+                &state,
+                &self.world.state_entities,
+                &observation.logical_resources,
+            )?;
+            Ok((state, services.rng, observation))
+        })();
+        let (state, rng, physics) = match initialized {
+            Ok(initialized) => initialized,
+            Err(error) => {
+                let mut services = self
+                    .services
+                    .lock()
+                    .map_err(|_| Fault::new("poisoned", "reset", "service lock poisoned"))?;
+                services.physics = previous;
+                services.discard_native_transaction();
+                return Err(error);
+            }
+        };
         self.world.state = state;
         self.world.rng = rng;
+        self.world.physics = physics;
+        self.world.pin.resource_generation = self.world.physics.resource_generation.to_string();
         self.world.tick = 0;
         self.world.input = Default::default();
         self.world.event_cursor = 0;
@@ -346,18 +393,13 @@ impl<'a> Simulation<'a> {
             .tick
             .checked_add(1)
             .ok_or_else(|| Fault::new("exhausted", "execution", "tick exhausted"))?;
-        {
-            let mut services = self
-                .services
-                .lock()
-                .map_err(|_| Fault::new("poisoned", "input", "service lock poisoned"))?;
-            services.begin(
+        let candidate = self.prepared.evaluate_input(
+            self.world,
+            Some((
                 input::project(input, &self.configuration.bindings, next)?,
-                self.world.rng,
-            )?;
-            services.input_snapshot = input.clone();
-        }
-        let candidate = self.prepared.evaluate(self.world)?;
+                input.clone(),
+            )),
+        )?;
         let draws = candidate.draws.clone();
         let render_fault = |e: Box<dyn std::error::Error>| {
             Fault::new("render_prepare", "render_prepare", e.to_string())

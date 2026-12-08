@@ -151,7 +151,7 @@ async fn run(rendered: bool) {
 }
 fn main() {
     if std::env::args().any(|a| a == "--rendered") {
-        Window::from_config(
+        macroquad::Window::from_config(
             Conf {
                 window_title: "FluxR native physics qualification".into(),
                 window_width: 640,
