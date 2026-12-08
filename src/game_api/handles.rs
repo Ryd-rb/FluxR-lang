@@ -263,6 +263,15 @@ impl<T: Clone> Arena<T> {
 /// Staged table access for native service adapters. No conversion into an
 /// independent owning arena is provided; restore/fork must issue a fresh scope.
 pub struct ArenaTransaction<T>(Arena<T>, u64);
+impl<T> ArenaTransaction<T> {
+    /// Advance the staged publication revision before capturing an immutable
+    /// observation. Even a transaction that changed only backend data receives
+    /// a distinct revision, so two such candidates cannot both publish.
+    pub fn seal(&mut self) -> Result<(), ApiError> {
+        self.0.revision = self.0.revision.checked_add(1).ok_or(ApiError::Exhausted)?;
+        Ok(())
+    }
+}
 impl<T> std::ops::Deref for ArenaTransaction<T> {
     type Target = Arena<T>;
     fn deref(&self) -> &Self::Target {

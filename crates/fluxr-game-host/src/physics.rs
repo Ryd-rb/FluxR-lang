@@ -11,7 +11,10 @@ use rapier3d::{
     prelude::*,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 pub const PROFILE: &str = "fluxr-rapier-arena-v1/rapier3d-0.26.1/f32/enhanced-determinism/60hz";
 pub const SNAPSHOT_VERSION: &str = "fluxr-rapier-state-v1";
@@ -121,6 +124,18 @@ pub struct Observation {
     pub semantic: Vec<u8>,
     pub logical_resources: BTreeMap<u64, u64>,
     pub resource_generation: u64,
+    frozen: Arc<PreparedPhysics>,
+}
+impl Observation {
+    /// Retained readers evaluate against their captured native generation. The
+    /// original table incarnation is preserved only in a private staging view.
+    pub(crate) fn prepare(&self) -> PreparedPhysics {
+        PreparedPhysics {
+            arena: self.frozen.arena.prepare_transaction(),
+            native: self.frozen.native.clone(),
+            failed: false,
+        }
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Checkpoint {
@@ -201,6 +216,12 @@ impl Physics {
     }
 }
 impl PreparedPhysics {
+    pub fn seal(&mut self) -> Result<(), ApiError> {
+        if self.failed {
+            return Err(ApiError::StaleResult);
+        }
+        self.arena.seal()
+    }
     pub fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, ApiError> {
         if self.failed {
             return Err(ApiError::StaleResult);
@@ -237,6 +258,11 @@ fn observe(arena: &Arena<Entity>, native: &Native) -> Result<Observation, ApiErr
             .map(|(h, _, id, _)| (id, h.to_wire()))
             .collect(),
         resource_generation: arena.owner().resource_generation,
+        frozen: Arc::new(PreparedPhysics {
+            arena: arena.prepare_transaction(),
+            native: native.clone(),
+            failed: false,
+        }),
     })
 }
 fn semantic(arena: &Arena<Entity>, native: &Native) -> Result<Vec<u8>, ApiError> {

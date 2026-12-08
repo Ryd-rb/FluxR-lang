@@ -8,6 +8,7 @@ use fluxr::{
 use std::sync::{Arc, Mutex};
 
 pub struct Services {
+    pub evaluation: Arc<Mutex<()>>,
     pub resources: Arena<()>,
     pub primitive: Handle,
     input: [f32; 4],
@@ -25,6 +26,7 @@ impl Services {
         let mut resources = Arena::new(owner, 1).map_err(Fault::api)?;
         let primitive = resources.insert(Kind::Asset, 1, ()).map_err(Fault::api)?;
         Ok(Self {
+            evaluation: Arc::new(Mutex::new(())),
             resources,
             primitive,
             input: [0.; 4],
@@ -52,10 +54,11 @@ impl Services {
     }
 
     pub fn finish_initialization(&mut self) -> Result<Arc<crate::physics::Observation>> {
-        let staged = self
+        let mut staged = self
             .staged_physics
             .take()
             .ok_or_else(|| Fault::new("game_busy", "physics", "no active native transaction"))?;
+        staged.seal().map_err(Fault::api)?;
         let observation = Arc::new(staged.observation().map_err(Fault::api)?);
         self.physics.commit(staged).map_err(Fault::api)?;
         Ok(observation)
@@ -82,8 +85,46 @@ impl Services {
             .take()
             .ok_or_else(|| Fault::new("game_busy", "physics", "no active native transaction"))?;
         staged.step().map_err(Fault::api)?;
+        staged.seal().map_err(Fault::api)?;
         let observation = Arc::new(staged.observation().map_err(Fault::api)?);
         Ok((staged, observation))
+    }
+    pub fn discard_native_transaction(&mut self) {
+        self.staged_physics = None;
+    }
+    pub fn begin_evaluation(
+        &mut self,
+        world: &crate::WorldGeneration,
+        input: Option<([f32; 4], crate::input::InputSnapshot)>,
+    ) -> Result<()> {
+        if world.writable {
+            let (axes, snapshot) = input.unwrap_or((self.input, self.input_snapshot.clone()));
+            let generation =
+                world.pin.resource_generation.parse().map_err(|_| {
+                    Fault::new("exhausted", "physics", "invalid resource generation")
+                })?;
+            self.begin_generation(axes, world.rng, generation)?;
+            self.input_snapshot = snapshot;
+        } else {
+            if input.is_some() {
+                return Err(Fault::new(
+                    "permission",
+                    "physics",
+                    "retained world cannot accept authoritative input",
+                ));
+            }
+            let axes = if let Some(configuration) = &world.configuration {
+                crate::input::project(&world.input, &configuration.bindings, world.tick + 1)?
+            } else {
+                [0.; 4]
+            };
+            self.input = axes;
+            self.input_snapshot = world.input.clone();
+            self.rng = world.rng;
+            self.remaining = 256;
+            self.staged_physics = Some(world.physics.prepare());
+        }
+        Ok(())
     }
 }
 
