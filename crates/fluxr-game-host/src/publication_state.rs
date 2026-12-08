@@ -21,6 +21,7 @@ pub(super) struct Control {
     ledger: Vec<u64>,
     next_effect: u64,
     task_floors: BTreeMap<String, TaskFloor>,
+    schema_bindings: BTreeMap<String, String>,
     pub(super) code_preparations: Arc<crate::retention::Permits>,
 }
 #[derive(Clone, Copy, Default)]
@@ -41,6 +42,7 @@ impl Control {
             ledger: vec![],
             next_effect: 0,
             task_floors: BTreeMap::new(),
+            schema_bindings: BTreeMap::new(),
             code_preparations: Arc::new(crate::retention::Permits::new(queued + 1)),
         }
     }
@@ -263,6 +265,20 @@ impl Coordinator {
             }
             shape.validate(&checkpoint::task_value(&t.state().cells))?;
         }
+        let mut bindings = self.checkpoints.schema_bindings.clone();
+        bind_schema(
+            &mut bindings,
+            format!("game/{}", schema.id),
+            schema.fingerprint()?,
+        )?;
+        for (id, shape) in &task_shapes {
+            bind_schema(
+                &mut bindings,
+                format!("task/{}/{}", self.tasks[id].export(), shape.id),
+                shape.fingerprint()?,
+            )?;
+        }
+        self.checkpoints.schema_bindings = bindings;
         self.checkpoints.schema = Some(schema);
         self.checkpoints.task_shapes = task_shapes;
         Ok(())
@@ -611,6 +627,19 @@ impl Coordinator {
     ) -> Result<RestoreReceipt> {
         data.validate()?;
         self.checkpoint_capabilities()?;
+        let mut bindings = self.checkpoints.schema_bindings.clone();
+        bind_schema(
+            &mut bindings,
+            format!("game/{}", data.schema.id),
+            data.schema.fingerprint()?,
+        )?;
+        for (id, image) in &data.tasks {
+            bind_schema(
+                &mut bindings,
+                format!("task/{}/{}", image.export, image.schema.id),
+                data.task_shapes[id].fingerprint()?,
+            )?;
+        }
         if !self
             .codes
             .iter()
@@ -823,6 +852,7 @@ impl Coordinator {
         self.tasks = tasks;
         self.task_codes = task_codes;
         self.checkpoints.schema = Some(data.schema);
+        self.checkpoints.schema_bindings = bindings;
         self.checkpoints.task_shapes = data.task_shapes;
         self.history.push(Arc::downgrade(&self.active));
         if !self.codes.iter().any(|w| {
@@ -840,7 +870,30 @@ impl Coordinator {
         })
     }
 }
-fn generation_charge(g: &Generation) -> usize {
+fn bind_schema(
+    bindings: &mut BTreeMap<String, String>,
+    key: String,
+    fingerprint: String,
+) -> Result<()> {
+    if let Some(old) = bindings.get(&key) {
+        if old != &fingerprint {
+            return Err(fault(
+                "schema_identity_conflict",
+                "schema identity was already bound to another descriptor",
+            ));
+        }
+    } else {
+        if bindings.len() >= 256 {
+            return Err(fault(
+                "schema_identity_pressure",
+                "bounded schema identity ledger full",
+            ));
+        }
+        bindings.insert(key, fingerprint);
+    }
+    Ok(())
+}
+pub(super) fn generation_charge(g: &Generation) -> usize {
     // Both canonical native snapshots and a fixed per-root backend allowance
     // cover frozen native structures. VM cells/continuations and command roots
     // have bounded logical charges, without serializing them on each admission.

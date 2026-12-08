@@ -1,5 +1,7 @@
 //! Single-owner world transaction boundary. Preparation handles are Send-able;
 //! publication requires exclusive ownership, never a Runtime name lookup.
+#[path = "publication_state.rs"]
+mod state;
 use crate::{
     CodeGeneration, CodeRevision, Fault, Game, ModulePin, Result, WorldGeneration, WorldPin,
 };
@@ -18,6 +20,7 @@ use fluxr::{
     tasks::{self, Context, StepCommit, StepProposal, StepReceipt, StepWork, Task, TaskPin},
 };
 use serde::{Deserialize, Serialize};
+pub use state::{Checkpoint, RetainedCheckpoint, TaskMigration, Transition, TransitionCapture};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, Weak},
@@ -123,6 +126,9 @@ pub struct Bounds {
     pub retained_generations: usize,
     /// Source + canonical module + descriptor bytes, not allocator/RSS telemetry.
     pub retained_code_bytes: usize,
+    /// Reachable current/retired state roots, frozen native snapshots and staged
+    /// migration workspace reservations. Separate from checkpoint-cache quota.
+    pub retained_state_bytes: usize,
     pub tasks: usize,
     pub audit: usize,
 }
@@ -132,6 +138,7 @@ impl Default for Bounds {
             queued: 4,
             retained_generations: 8,
             retained_code_bytes: 32 * 1024 * 1024,
+            retained_state_bytes: 256 * 1024 * 1024,
             tasks: 64,
             audit: 64,
         }
@@ -177,6 +184,7 @@ pub struct Capture {
     staging: Arc<Mutex<Runtime>>,
     limits: fluxr::structured::Limits,
     max_bytes: usize,
+    preparations: Arc<crate::retention::Permits>,
 }
 impl Capture {
     pub fn prepare_request(
@@ -184,6 +192,7 @@ impl Capture {
         request: PrepareRequest,
         compiler: [u8; 32],
     ) -> Result<PreparedPatch> {
+        let reservation = self.preparations.reserve()?;
         let started = Instant::now();
         use fluxr::{collaboration::DeclarationKey, structured::authoring::QueryLimits};
         if request.edits.is_empty()
@@ -216,11 +225,12 @@ impl Capture {
         let edit = source
             .prepare(&proposals, &cancel)
             .map_err(|e| fault("edit", e.to_string()))?;
-        let mut patch = self.prepare(
+        let mut patch = self.prepare_reserved(
             edit,
             request
                 .state_revision
                 .map_or(StatePolicy::Independent, StatePolicy::ExactRevision),
+            reservation,
         )?;
         patch.preparation_ns = started.elapsed().as_nanos().to_string();
         patch.preparation_scope = "structural_and_runtime_candidate";
@@ -242,6 +252,14 @@ impl Capture {
         .map_err(|e| fault("edit", e.to_string()))
     }
     pub fn prepare(&self, edit: PreparedEdit, state: StatePolicy) -> Result<PreparedPatch> {
+        self.prepare_reserved(edit, state, self.preparations.reserve()?)
+    }
+    fn prepare_reserved(
+        &self,
+        edit: PreparedEdit,
+        state: StatePolicy,
+        reservation: Arc<()>,
+    ) -> Result<PreparedPatch> {
         let started = Instant::now();
         if matches!(&state, StatePolicy::ExactRevision(r) if r != &self.base.state_revision) {
             return Err(fault(
@@ -271,7 +289,7 @@ impl Capture {
             .map_err(|_| fault("poisoned", "staging lock"))?;
         let prior = runtime.inspect("game").map_err(Fault::runtime)?;
         let info = runtime
-            .install("game", Some(prior.revision), &source)
+            .stage_generation("game", prior.revision, &source)
             .map_err(Fault::runtime)?;
         crate::validate_entries(&doc, &info)?;
         let descriptor = crate::state_descriptor(&doc, &info.exports["game_init"].1);
@@ -317,6 +335,7 @@ impl Capture {
             ));
         }
         Ok(PreparedPatch {
+            _reservation: reservation,
             candidate,
             code,
             base: self.base.clone(),
@@ -333,6 +352,7 @@ fn code_bytes(code: &CodeGeneration) -> usize {
     code.source.len() + code.state_descriptor.len() + code.snapshot.module().encode().len()
 }
 pub struct PreparedPatch {
+    _reservation: Arc<()>,
     candidate: VersionedCandidate,
     code: Arc<CodeGeneration>,
     base: WorldPin,
@@ -366,12 +386,18 @@ pub struct Inspection {
     pub queued: usize,
     pub retained_generations: usize,
     pub retained_code_bytes: usize,
+    pub retained_state_bytes: usize,
+    pub prepared_code_reservations: usize,
+    pub prepared_code_reservation_bytes: usize,
+    pub prepared_state_reservation_bytes: usize,
+    pub checkpoint_pressure: crate::retention::Pressure,
     pub accepted: u64,
     pub rejected: u64,
     pub last_decision: Option<Decision>,
 }
 
 pub struct Coordinator {
+    checkpoints: state::Control,
     game: Game,
     program: VersionedProgram,
     active: Arc<Generation>,
@@ -407,6 +433,7 @@ impl Coordinator {
             || bounds.tasks > 1024
             || bounds.audit == 0
             || bounds.audit > 1024
+            || bounds.retained_state_bytes == 0
         {
             return Err(fault("bounds", "invalid coordinator bounds"));
         }
@@ -429,10 +456,14 @@ impl Coordinator {
             tasks: BTreeMap::new(),
         });
         let codes = vec![Arc::downgrade(&game.code)];
-        if code_bytes(&game.code) > bounds.retained_code_bytes {
-            return Err(fault("resource_limit", "initial code reservation"));
+        if code_bytes(&game.code) > bounds.retained_code_bytes
+            || state::generation_charge(&active) > bounds.retained_state_bytes
+        {
+            return Err(fault("resource_limit", "initial code/state reservation"));
         }
+        let checkpoints = state::Control::new(bounds.queued);
         Ok(Self {
+            checkpoints,
             game,
             program,
             active,
@@ -459,10 +490,20 @@ impl Coordinator {
             staging: self.game.staging.clone(),
             limits: self.game.limits,
             max_bytes: self.bounds.retained_code_bytes,
+            preparations: self.checkpoints.code_preparations.clone(),
         }
     }
     pub fn inspect(&self) -> Inspection {
         Inspection {
+            retained_state_bytes: self.retained_state_charge(),
+            prepared_code_reservations: self.checkpoints.code_preparations.live(),
+            prepared_code_reservation_bytes: self
+                .checkpoints
+                .code_preparations
+                .live()
+                .saturating_mul(self.bounds.retained_code_bytes),
+            prepared_state_reservation_bytes: self.prepared_state_charge(),
+            checkpoint_pressure: self.checkpoint_pressure(),
             world: self.game.world.pin.clone(),
             queued: self.queue.len(),
             retained_generations: self.history.iter().filter(|w| w.strong_count() > 0).count() + 1,
@@ -506,6 +547,7 @@ impl Coordinator {
         Ok(id)
     }
     fn reserve(&mut self) -> Result<()> {
+        self.sync_task_floors();
         if self.game.stopped
             || !self
                 .game
@@ -517,6 +559,30 @@ impl Coordinator {
         }
         self.history.retain(|w| w.strong_count() > 0);
         self.codes.retain(|w| w.strong_count() > 0);
+        let next_root = self
+            .game
+            .limits
+            .cells
+            .saturating_mul(64)
+            .saturating_add(crate::physics::MAX_BYTES * 8)
+            .saturating_add(
+                self.bounds
+                    .tasks
+                    .saturating_mul(tasks::step::MAX_BYTES)
+                    .saturating_mul(4),
+            )
+            .saturating_add(1024 * 1024);
+        if self
+            .retained_state_charge()
+            .saturating_add(self.prepared_state_charge())
+            .saturating_add(next_root)
+            > self.bounds.retained_state_bytes
+        {
+            return Err(fault(
+                "retention_pressure",
+                "reachable state/native root reservation exhausted",
+            ));
+        }
         let retained = self.history.len() + 1 + usize::from(Arc::strong_count(&self.active) > 1);
         if retained > self.bounds.retained_generations {
             return Err(fault("busy", "retained generation limit"));
@@ -750,6 +816,7 @@ impl Coordinator {
         limits: tasks::TaskLimits,
     ) -> Result<String> {
         self.reserve()?;
+        self.admit_task_identity()?;
         if self.tasks.len() >= self.bounds.tasks {
             return Err(fault("busy", "task/tombstone bound"));
         }

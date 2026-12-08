@@ -46,7 +46,7 @@ fn explicit_staging_changes_interface_without_rewinding_issuer_or_readers() {
             .stage_generation(
                 "game",
                 second.revision,
-                "fluxr 1\nhost missing 0 uint\npub value 0 uint ret call missing 0"
+                "fluxr 1\npub value 0 uint ret host missing uint 0"
             )
             .is_err()
     );

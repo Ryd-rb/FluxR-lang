@@ -59,6 +59,13 @@ impl Schema {
         }
     }
     pub fn fingerprint(&self) -> Result<String> {
+        fluxr::tasks::step::StateSchema {
+            id: self.id.clone(),
+            tag: 0,
+            cells: 0,
+        }
+        .validate()
+        .map_err(|_| bad())?;
         self.shape.check_descriptor(0, &mut 0)?;
         if self.id.is_empty() || self.id.len() > 96 {
             return Err(bad());

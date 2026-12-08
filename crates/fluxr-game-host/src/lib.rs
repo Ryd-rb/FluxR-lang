@@ -3,13 +3,17 @@
 //! uses the same generation boundary through the publication coordinator.
 mod asset_workers;
 pub mod assets;
+pub mod checkpoint;
 pub mod input;
 pub mod manifest;
+pub mod migration;
 pub mod physics;
 pub mod publication;
 pub mod replay;
+pub mod retention;
 mod services;
 pub mod simulation;
+pub mod state_schema;
 
 use fluxr::{
     game_api::{ABI_VERSION, ApiError, Handle, Kind, Owner},
@@ -69,6 +73,11 @@ pub fn native_identity() -> String {
         include_bytes!("asset_workers.rs").as_slice(),
         include_bytes!("simulation.rs").as_slice(),
         include_bytes!("publication.rs").as_slice(),
+        include_bytes!("publication_state.rs").as_slice(),
+        include_bytes!("checkpoint.rs").as_slice(),
+        include_bytes!("migration.rs").as_slice(),
+        include_bytes!("state_schema.rs").as_slice(),
+        include_bytes!("retention.rs").as_slice(),
         include_bytes!("replay.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/game_renderer.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/asset_data.rs").as_slice(),
@@ -714,7 +723,13 @@ impl WorldGeneration {
             .commit(candidate.physics)
             .map_err(Fault::api)?;
         self.physics = candidate.observation;
-        self.pin.resource_generation = self.physics.resource_generation.to_string();
+        self.pin.resource_generation = self
+            .pin
+            .resource_generation
+            .parse::<u64>()
+            .expect("host counter")
+            .max(self.physics.resource_generation)
+            .to_string();
         self.state = candidate.state;
         self.rng = candidate.rng;
         self.input = candidate.input;

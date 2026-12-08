@@ -21,7 +21,8 @@ pub struct State {
     pub cells: Vec<i64>,
 }
 impl StateSchema {
-    pub(crate) fn validate(&self) -> Result<()> {
+    /// Validate the shared versioned identity and bounded continuation width.
+    pub fn validate(&self) -> Result<()> {
         let valid = self.id.rsplit_once("@v").is_some_and(|(name, version)| {
             !name.is_empty()
                 && name.len() <= 64

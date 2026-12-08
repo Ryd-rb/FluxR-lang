@@ -31,6 +31,10 @@ record of FLX-017, with handles represented by their original uint bits.
 `UnsupportedReference` rejects compatibility. No integer is remapped merely
 because it equals a token. Restore validates every marked reference against the
 provider translation and its kind, recursively through game/task/terminal state.
+Versioned schema IDs use FLX-017's shared validator. A bounded identity ledger
+retains at most 256 game/task-export schema bindings; reusing an ID with another
+descriptor rejects, and filling that ledger reports `schema_identity_pressure`.
+F32 state is finite and preserves its bit representation, including signed zero.
 
 ## Checkpoint data and compatibility
 
@@ -81,6 +85,9 @@ serialized state, code closure and a bounded VM workspace/tier allowance.
 The coordinator also bounds reachable state roots and exposes their reservation,
 including native snapshots, task states, assets/jobs and preparation reservation.
 These are conservative logical charges, not exact allocator or RSS measurements.
+Unqueued code-only preparations own reservations too: at most queue capacity
+plus one, each subject to the code-byte ceiling. Inspection exposes their count
+and conservative reserved bytes; dropping/rejecting/activating releases a slot.
 The default reachable-state root reservation is 256 MiB; the checkpoint cache
 and single prepared-transition reservation have their own bounded budgets.
 Production providers retain their own existing resource and worker quotas.

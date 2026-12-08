@@ -256,7 +256,7 @@ fn rejection_keeps_old_generation_and_running_attempt_eligible() {
         (
             GM.replace("field state progress", "div 1 0"),
             Limits::default(),
-            "division",
+            "invalid or overflowing integer arithmetic",
         ),
         (
             GM.to_string(),
@@ -293,6 +293,24 @@ fn rejection_keeps_old_generation_and_running_attempt_eligible() {
         let commit = c.prepare_task(&id, work.execute()).unwrap();
         c.publish_task(&id, commit).unwrap();
         assert_eq!(c.task(&id).unwrap().state().cells, vec![4]);
+        // A failed schema preparation may have staged another interface, but a
+        // subsequent code-only edit is checked against the still-active code.
+        let patch = c
+            .capture()
+            .prepare_request(
+                fluxr_game_host::publication::PrepareRequest {
+                    edits: vec![fluxr_game_host::publication::BodyEdit {
+                        receiver: None,
+                        name: "game_init".into(),
+                        tail: "ret new Game 2 0 1u".into(),
+                    }],
+                    state_revision: None,
+                },
+                [1; 32],
+            )
+            .unwrap();
+        c.queue(patch).unwrap();
+        assert!(c.activate_next().unwrap().accepted);
         tick(&mut c);
     }
 }
@@ -532,15 +550,17 @@ fn native(c: &mut Coordinator, source: &str, args: &[Value]) -> fluxr_game_host:
             .map(|r| r.value)
     })
 }
-const CREATE: &str = "fluxr 1\nhost game_entity_create 4 counter int x float y float z float uint\npub op 0 uint ret call game_entity_create 4 41 1.0 0.0 0.0";
-const DESTROY: &str = "fluxr 1\nhost game_entity_destroy 1 entity uint none\npub op 1 entity uint none ret call game_entity_destroy 1 entity";
-const COUNTER: &str = "fluxr 1\nhost game_counter_add 2 entity uint amount int int\npub op 2 entity uint amount int int ret call game_counter_add 2 entity amount";
-const REQUEST: &str = "fluxr 1\nhost game_asset_request 1 asset uint uint\npub op 0 uint ret call game_asset_request 1 77u";
-const POLL: &str = "fluxr 1\nhost game_job_poll 1 ticket uint uint\npub op 1 ticket uint uint ret call game_job_poll 1 ticket";
-const RANDOM: &str =
-    "fluxr 1\nhost game_random_next 0 uint\npub op 0 uint ret call game_random_next 0";
-const DIAGNOSTIC: &str = "fluxr 1\nhost game_diagnostic 1 event uint none\npub op 1 event uint none ret call game_diagnostic 1 event";
-const EVENTS: &str = "fluxr 1\nhost game_events_take 1 count uint list uint\npub op 0 list uint ret call game_events_take 1 1u";
+const CREATE: &str =
+    "fluxr 1\npub op 0 uint ret host game_entity_create uint 4 int 41 float 1f float 0f float 0f";
+const DESTROY: &str =
+    "fluxr 1\npub op 1 entity uint unit ret host game_entity_destroy unit 1 uint entity";
+const COUNTER: &str = "fluxr 1\npub op 2 entity uint amount int int ret host game_counter_add int 2 uint entity int amount";
+const REQUEST: &str = "fluxr 1\npub op 0 uint ret host game_asset_request uint 1 uint 77u";
+const POLL: &str = "fluxr 1\npub op 1 ticket uint uint ret host game_job_poll uint 1 uint ticket";
+const RANDOM: &str = "fluxr 1\npub op 0 uint ret host game_random_next uint 0";
+const DIAGNOSTIC: &str =
+    "fluxr 1\npub op 1 event uint unit ret host game_diagnostic unit 1 uint event";
+const EVENTS: &str = "fluxr 1\npub op 0 list uint ret host game_events_take list uint 1 uint 1u";
 fn uint(value: Value) -> u64 {
     let Value::U64(n) = value else { panic!() };
     n
@@ -890,4 +910,93 @@ fn capture_rejects_pending_native_jobs_and_classified_missing_resources() {
     );
     assert_eq!(other.generation().world.pin(), before.world.pin());
     assert_eq!(c.task(&id).unwrap().state().cells, vec![0]);
+}
+
+#[test]
+fn unqueued_prepared_tiers_and_initial_state_have_explicit_bounds() {
+    let mut host = Host::new();
+    let game = host.load(&fixture(OLD, "counter@v1")).unwrap();
+    assert!(
+        Coordinator::new(
+            game,
+            Bounds {
+                retained_state_bytes: 1,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    let (_host, mut c, _) = setup();
+    let capture = c.capture();
+    let prepare = || {
+        capture.prepare_request(
+            fluxr_game_host::publication::PrepareRequest {
+                edits: vec![fluxr_game_host::publication::BodyEdit {
+                    receiver: None,
+                    name: "game_init".into(),
+                    tail: "ret new Game 2 0 1u".into(),
+                }],
+                state_revision: None,
+            },
+            [1; 32],
+        )
+    };
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        held.push(prepare().unwrap());
+    }
+    assert_eq!(c.inspect().prepared_code_reservations, 5);
+    assert_eq!(prepare().err().unwrap().code, "retention_pressure");
+    drop(held.pop());
+    assert!(prepare().is_ok());
+    drop(held);
+    assert_eq!(c.inspect().prepared_code_reservations, 0);
+    // A native conformance deletion can advance the shared resource floor.
+    // Committing a retained pure frame must not lower it back to the empty
+    // production backend's older bookkeeping generation.
+    c.enable_conformance_checkpoints().unwrap();
+    let token = native(&mut c, CREATE, &[]).unwrap();
+    native(&mut c, DESTROY, &[token]).unwrap();
+    let root = c.generation();
+    let floor = root.world.pin().resource_generation.parse::<u64>().unwrap();
+    let frame = root
+        .code
+        .prepare(Default::default())
+        .unwrap()
+        .evaluate(&root.world)
+        .unwrap();
+    c.commit_frame(frame).unwrap();
+    assert!(
+        c.generation()
+            .world
+            .pin()
+            .resource_generation
+            .parse::<u64>()
+            .unwrap()
+            >= floor
+    );
+}
+
+#[test]
+fn schema_identity_cannot_silently_change_descriptor() {
+    let (_host, mut c, id) = setup();
+    let before = c.generation();
+    let renamed = record("counter@v1", vec![("silently-renamed", Shape::I64)]);
+    assert_eq!(
+        c.configure_checkpoints(old_schema(), BTreeMap::from([(id.clone(), renamed)]))
+            .unwrap_err()
+            .code,
+        "schema_identity_conflict"
+    );
+    assert_eq!(c.generation().world.pin(), before.world.pin());
+    c.configure_checkpoints(old_schema(), BTreeMap::from([(id, task_old())]))
+        .unwrap();
+    assert!(
+        Schema {
+            id: "unversioned".into(),
+            shape: Shape::I64
+        }
+        .fingerprint()
+        .is_err()
+    );
 }
