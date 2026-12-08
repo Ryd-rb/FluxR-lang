@@ -326,6 +326,62 @@ fn host_effects_and_runtime_budget_bypasses_are_rejected_at_admission() {
 }
 
 #[test]
+fn code_identity_rosters_obey_shared_contract_bounds_at_admission() {
+    let (runtime, task, c) = fixture("step", TaskLimits::default());
+    let captured = runtime.capture_pinned(&task.code_pin()).unwrap();
+    let mut oversized = c.clone();
+    oversized.world.code_revision.modules = (0..256)
+        .map(|i| ModulePin {
+            name: format!("m{i:03}"),
+            ..task.code_pin()
+        })
+        .chain([task.code_pin()])
+        .collect();
+    assert!(matches!(
+        Task::new(
+            captured.clone(),
+            "step".into(),
+            oversized,
+            schema(),
+            state(0),
+            TaskLimits::default()
+        ),
+        Err(Failure::Invalid("task context"))
+    ));
+    for mut other in [
+        ModulePin {
+            name: "bad name".into(),
+            ..task.code_pin()
+        },
+        ModulePin {
+            source_sha256: "wrong".into(),
+            ..task.code_pin()
+        },
+        ModulePin {
+            native_digest: Some("wrong".into()),
+            ..task.code_pin()
+        },
+    ] {
+        if other.name == "task" {
+            other.name = "other".into();
+        }
+        let mut wrong = c.clone();
+        wrong.world.code_revision.modules.insert(0, other);
+        assert!(matches!(
+            Task::new(
+                captured.clone(),
+                "step".into(),
+                wrong,
+                schema(),
+                state(0),
+                TaskLimits::default()
+            ),
+            Err(Failure::Invalid("task context"))
+        ));
+    }
+}
+
+#[test]
 fn event_and_timer_wakes_are_bound_to_task_generation_sequence_and_consumed_once() {
     let (_, mut task, mut c) = fixture("wait", TaskLimits::default());
     let mut effects = Effects::default();

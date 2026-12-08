@@ -179,6 +179,17 @@ impl Task {
             || context.task.step_sequence != 0
             || !hash(&w.code_revision.program_snapshot)
             || !hash(&w.asset_revision)
+            || !(1..=256).contains(&w.code_revision.modules.len())
+            || w.code_revision.modules.iter().any(|pin| {
+                pin.name.is_empty()
+                    || pin.name.len() > 128
+                    || !pin
+                        .name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_./:-".contains(&b))
+                    || !hash(&pin.source_sha256)
+                    || pin.native_digest.as_deref().is_some_and(|s| !hash(s))
+            })
             || w.code_revision
                 .modules
                 .windows(2)
