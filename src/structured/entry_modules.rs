@@ -1,4 +1,5 @@
 //! Bounded linking for a bundle of checked, argument-only entry points.
+use super::diagnostics::{DiagnosticCode, NodeKey, SourceLocation, expr_key};
 use super::{Expr, Function, Module, Source, SourceDocument, Stmt, error};
 use crate::Error;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +32,11 @@ impl SourceDocument {
             enums: vec![],
             functions: vec![],
         };
+        let mut provenance = BTreeMap::new();
+        let mut record_sources = Vec::new();
+        let mut enum_sources = Vec::new();
         let mut graph = BTreeMap::new();
+        let mut call_provenance = BTreeMap::new();
         let mut bytes = 0usize;
         let mut exports = Vec::new();
         for (i, text) in documents.into_iter().enumerate() {
@@ -39,7 +44,7 @@ impl SourceDocument {
             if i >= 256 || bytes > super::unified_source::MAX_SOURCE_BYTES {
                 return Err(error("entry bundle source limit"));
             }
-            let doc = Self::parse(text).map_err(|e| error(format!("document {}: {e}", i + 1)))?;
+            let doc = Self::parse(text).map_err(|e| e.prefix(&format!("document {}: ", i + 1)))?;
             if i == 0 {
                 combined.version = doc.source.version;
             } else if combined.version != doc.source.version {
@@ -50,20 +55,42 @@ impl SourceDocument {
                     "entry bundles require checked argument-only functions",
                 ));
             }
+            let locations = doc.source_map.locations(&doc.source);
+            record_sources.extend(doc.source_map.records.iter().cloned());
+            enum_sources.extend(doc.source_map.enums.iter().cloned());
             combined.records.extend(doc.source.records);
             combined.enums.extend(doc.source.enums);
-            for f in doc.source.functions {
+            for (f, mapping) in doc
+                .source
+                .functions
+                .into_iter()
+                .zip(&doc.source_map.functions)
+            {
                 if combined.functions.len() >= 2048 {
                     return Err(error("entry bundle function limit"));
                 }
                 if f.receiver.is_some() {
                     return Err(error("entry bundles exclude methods"));
                 }
-                let mut calls = BTreeSet::new();
-                collect_statements(&f.body, &mut calls)?;
-                if graph.insert(f.name.clone(), calls).is_some() {
-                    return Err(error(format!("duplicate function {}", f.name)));
+                let mut calls = Calls {
+                    names: BTreeSet::new(),
+                    sites: BTreeMap::new(),
+                    locations: &locations,
+                };
+                let location = Some(SourceLocation {
+                    source: mapping.identity.clone(),
+                    span: mapping.span,
+                });
+                collect_statements(&f.body, &mut calls)
+                    .map_err(|e| e.annotate(DiagnosticCode::Check, location.clone()))?;
+                if graph.insert(f.name.clone(), calls.names).is_some() {
+                    return Err(error(format!("duplicate function {}", f.name))
+                        .annotate(DiagnosticCode::Check, location));
                 }
+                for (target, site) in calls.sites {
+                    call_provenance.insert((f.name.clone(), target), site);
+                }
+                provenance.insert(f.name.clone(), mapping.clone());
                 if f.export && select(&f.name) {
                     exports.push(f.name.clone());
                     if exports.len() > 256 {
@@ -79,14 +106,22 @@ impl SourceDocument {
         let mut result = BTreeMap::new();
         for name in exports {
             let mut names = BTreeSet::new();
-            let mut todo = vec![&name];
-            while let Some(current) = todo.pop() {
+            let mut todo = vec![(&name, None)];
+            while let Some((current, caller)) = todo.pop() {
                 if names.insert(current) {
-                    todo.extend(
-                        graph
-                            .get(current)
-                            .ok_or_else(|| error(format!("unknown function {current}")))?,
-                    )
+                    let targets = graph.get(current).ok_or_else(|| {
+                        let location = caller
+                            .and_then(|caller: &String| {
+                                call_provenance.get(&(caller.clone(), current.clone()))
+                            })
+                            .cloned();
+                        Error::coded(
+                            DiagnosticCode::UnknownSymbol,
+                            format!("unknown function {current}"),
+                        )
+                        .annotate(DiagnosticCode::UnknownSymbol, location)
+                    })?;
+                    todo.extend(targets.iter().map(|target| (target, Some(current))));
                 }
             }
             let functions = combined
@@ -105,14 +140,27 @@ impl SourceDocument {
                 records: combined.records.clone(),
                 enums: combined.enums.clone(),
             };
-            let module = Module::compile_unified(&entry)
-                .map_err(|e| error(format!("linking {name}: {e}")))?;
+            let functions = entry
+                .functions
+                .iter()
+                .map(|f| provenance[&f.name].clone())
+                .collect();
+            let mut map = super::diagnostics::SourceMap::bind(&entry, functions);
+            map.records = record_sources.clone();
+            map.enums = enum_sources.clone();
+            let module = Module::compile_unified_mapped(&entry, Some(&map))
+                .map_err(|e| e.prefix(&format!("linking {name}: ")))?;
             result.insert(name, module);
         }
         Ok(result)
     }
 }
-fn collect_statements(items: &[Stmt], out: &mut BTreeSet<String>) -> Result<(), Error> {
+struct Calls<'a> {
+    names: BTreeSet<String>,
+    sites: BTreeMap<String, SourceLocation>,
+    locations: &'a BTreeMap<NodeKey, SourceLocation>,
+}
+fn collect_statements(items: &[Stmt], out: &mut Calls<'_>) -> Result<(), Error> {
     for item in items {
         match item {
             Stmt::Set { value, .. }
@@ -137,10 +185,15 @@ fn collect_statements(items: &[Stmt], out: &mut BTreeSet<String>) -> Result<(), 
     }
     Ok(())
 }
-fn collect_expr(expr: &Expr, out: &mut BTreeSet<String>) -> Result<(), Error> {
+fn collect_expr(expr: &Expr, out: &mut Calls<'_>) -> Result<(), Error> {
     match expr {
         Expr::Call { name, args } => {
-            out.insert(name.clone());
+            out.names.insert(name.clone());
+            if let Some(location) = out.locations.get(&expr_key(expr)) {
+                out.sites
+                    .entry(name.clone())
+                    .or_insert_with(|| location.clone());
+            }
             for arg in args {
                 collect_expr(arg, out)?;
             }

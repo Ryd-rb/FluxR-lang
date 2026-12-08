@@ -3,11 +3,15 @@
 //! Fixed-arity prefix operators remove structural punctuation. Variable-arity
 //! forms carry bounded counts, so parsing does not consult mutable declarations.
 //! Every route still uses the released structured checker and canonical encoder.
+use super::diagnostics::{
+    ByteSpan, DiagnosticCode, FunctionSource, SourceIdentity, SourceLocation, SourceMap,
+};
 use super::{
     Binary, Binding, Enum, Expr, Function, Module, Record, Source, Stmt, Type, Unary, error,
 };
 use crate::{Error, bound};
 use std::str::SplitAsciiWhitespace;
+use std::sync::Arc;
 
 #[derive(Clone)]
 enum Words<'a> {
@@ -178,7 +182,15 @@ impl Module {
     }
 }
 
-pub(super) fn parse_unified(text: &str) -> Result<super::SourceDocument> {
+#[cfg(test)]
+fn parse_unified(text: &str) -> Result<super::SourceDocument> {
+    parse_unified_named(None, text)
+}
+
+pub(super) fn parse_unified_named(
+    document: Option<&str>,
+    text: &str,
+) -> Result<super::SourceDocument> {
     use sha2::{Digest, Sha256};
     if text.len() > super::unified_source::MAX_SOURCE_BYTES {
         return Err(error("FluxR source exceeds byte limit"));
@@ -188,6 +200,7 @@ pub(super) fn parse_unified(text: &str) -> Result<super::SourceDocument> {
             "expected exact fluxr 1 header; use import for legacy encodings",
         ));
     }
+    let identity = Arc::new(SourceIdentity::new(document, text));
     let mut parser = Parser {
         text,
         words: unified_words(&text[8..]),
@@ -196,8 +209,15 @@ pub(super) fn parse_unified(text: &str) -> Result<super::SourceDocument> {
         unified: true,
         native_spans: Vec::new(),
         checked_fragments: Vec::new(),
+        identity: Some(identity),
+        node_spans: Vec::new(),
+        function_sources: Vec::new(),
+        input_sources: Vec::new(),
+        record_sources: Vec::new(),
+        enum_sources: Vec::new(),
+        last_span: ByteSpan { start: 8, end: 8 },
     };
-    let source = parser.declarations(2)?;
+    let source = parser.declarations(2).map_err(|e| parser.annotate(e))?;
     // A mixed document may contain much more native source than checked text.
     // Admit the complete checked projection before allocating or joining it.
     let checked_bytes = parser
@@ -223,7 +243,13 @@ pub(super) fn parse_unified(text: &str) -> Result<super::SourceDocument> {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     }
+    let mut source_map = SourceMap::bind(&source, parser.function_sources);
+    source_map.inputs = parser.input_sources;
+    source_map.records = parser.record_sources;
+    source_map.enums = parser.enum_sources;
+    let source_map = Arc::new(source_map);
     Ok(super::SourceDocument {
+        source_map,
         source,
         checked_text,
         native_spans: parser.native_spans,
@@ -254,6 +280,13 @@ struct Parser<'a> {
     unified: bool,
     native_spans: Vec<super::NativeItemSpan>,
     checked_fragments: Vec<&'a str>,
+    identity: Option<Arc<SourceIdentity>>,
+    node_spans: Vec<ByteSpan>,
+    function_sources: Vec<FunctionSource>,
+    input_sources: Vec<SourceLocation>,
+    record_sources: Vec<SourceLocation>,
+    enum_sources: Vec<SourceLocation>,
+    last_span: ByteSpan,
 }
 
 impl<'a> Parser<'a> {
@@ -270,7 +303,57 @@ impl<'a> Parser<'a> {
             unified: false,
             native_spans: Vec::new(),
             checked_fragments: Vec::new(),
+            identity: None,
+            node_spans: Vec::new(),
+            function_sources: Vec::new(),
+            input_sources: Vec::new(),
+            record_sources: Vec::new(),
+            enum_sources: Vec::new(),
+            last_span: ByteSpan { start: 0, end: 0 },
         })
+    }
+    fn location(&self, span: ByteSpan) -> Option<SourceLocation> {
+        self.identity.as_ref().map(|source| SourceLocation {
+            source: source.clone(),
+            span,
+        })
+    }
+    fn annotate(&self, e: Error) -> Error {
+        e.annotate(DiagnosticCode::Syntax, self.location(self.last_span))
+    }
+    fn begin_span(&mut self) -> Option<usize> {
+        self.identity.as_ref()?;
+        let start = self.words.clone().next().map_or(self.text.len(), |w| {
+            w.as_ptr() as usize - self.text.as_ptr() as usize
+        });
+        let index = self.node_spans.len();
+        self.node_spans.push(ByteSpan {
+            start,
+            end: usize::MAX,
+        });
+        Some(index)
+    }
+    fn synthetic_span(&mut self) {
+        if self.identity.is_some() {
+            self.node_spans.push(ByteSpan {
+                start: usize::MAX,
+                end: usize::MAX,
+            });
+        }
+    }
+    fn finish_span(&mut self, index: Option<usize>) {
+        if let Some(index) = index {
+            let span = ByteSpan {
+                start: self.node_spans[index].start,
+                end: self.last_span.end,
+            };
+            self.node_spans[index] = span;
+            for node in &mut self.node_spans[index + 1..] {
+                if node.start == usize::MAX {
+                    *node = span;
+                }
+            }
+        }
     }
     fn source(&mut self) -> Result<Source> {
         let version = match self.word()? {
@@ -290,13 +373,31 @@ impl<'a> Parser<'a> {
         };
         while let Some(tag) = self.words.next() {
             let start = tag.as_ptr() as usize - self.text.as_ptr() as usize;
+            self.last_span = ByteSpan {
+                start,
+                end: start + tag.len(),
+            };
             self.node(0)?;
             if self.unified && super::unified_source::is_native_tag(tag) {
-                let end = super::unified_source::skip_native(self.text, start, &mut self.nodes)?;
+                let end = super::unified_source::skip_native(self.text, start, &mut self.nodes)
+                    .map_err(|e| {
+                        e.annotate(
+                            DiagnosticCode::Syntax,
+                            self.location(ByteSpan {
+                                start,
+                                end: self.text.len(),
+                            }),
+                        )
+                    })?;
                 self.native_spans.push(super::NativeItemSpan { start, end });
                 self.words = unified_words(&self.text[end..]);
                 continue;
             }
+            let previous = (
+                source.inputs.len(),
+                source.records.len(),
+                source.enums.len(),
+            );
             match tag {
                 "inputs" => {
                     let inputs = self.bindings()?;
@@ -326,12 +427,27 @@ impl<'a> Parser<'a> {
                     }
                     source.enums.push(Enum { name, variants });
                 }
-                "fn" | "pub" => source.functions.push(self.function(tag == "pub", None)?),
+                "fn" | "pub" => source
+                    .functions
+                    .push(self.function(tag == "pub", None, start)?),
                 "method" => {
                     let receiver = self.name()?;
-                    source.functions.push(self.function(false, Some(receiver))?);
+                    source
+                        .functions
+                        .push(self.function(false, Some(receiver), start)?);
                 }
                 _ => return Err(error(format!("unknown FA1 declaration {tag}"))),
+            }
+            if let Some(location) = self.location(ByteSpan {
+                start,
+                end: self.last_span.end,
+            }) {
+                self.input_sources
+                    .extend((previous.0..source.inputs.len()).map(|_| location.clone()));
+                self.record_sources
+                    .extend((previous.1..source.records.len()).map(|_| location.clone()));
+                self.enum_sources
+                    .extend((previous.2..source.enums.len()).map(|_| location.clone()));
             }
             if self.unified {
                 let end = self.words.clone().next().map_or(self.text.len(), |word| {
@@ -362,9 +478,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     fn word(&mut self) -> Result<&'a str> {
-        self.words
-            .next()
-            .ok_or_else(|| error("unexpected end of FA1 source"))
+        let token = self.words.next();
+        self.last_span = token.map_or(
+            ByteSpan {
+                start: self.text.len(),
+                end: self.text.len(),
+            },
+            |word| {
+                let start = word.as_ptr() as usize - self.text.as_ptr() as usize;
+                ByteSpan {
+                    start,
+                    end: start + word.len(),
+                }
+            },
+        );
+        token.ok_or_else(|| self.annotate(error("unexpected end of FA1 source")))
     }
     fn expect(&mut self, expected: &str) -> Result<()> {
         if self.word()? != expected {
@@ -435,17 +563,41 @@ impl<'a> Parser<'a> {
             _ => return Err(error(format!("unknown FA1 type {token}"))),
         })
     }
-    fn function(&mut self, export: bool, receiver: Option<String>) -> Result<Function> {
+    fn function(
+        &mut self,
+        export: bool,
+        receiver: Option<String>,
+        start: usize,
+    ) -> Result<Function> {
+        let first = self.node_spans.len();
+        let function = self.function_inner(export, receiver)?;
+        if let Some(identity) = &self.identity {
+            self.function_sources.push(FunctionSource {
+                identity: identity.clone(),
+                span: ByteSpan {
+                    start,
+                    end: self.last_span.end,
+                },
+                nodes: self.node_spans.drain(first..).collect(),
+            });
+        }
+        Ok(function)
+    }
+    fn function_inner(&mut self, export: bool, receiver: Option<String>) -> Result<Function> {
         let name = self.name()?;
         let params = self.bindings()?;
         let result = self.ty(0)?;
         let (mut locals, body) = match self.word()? {
-            "ret" => (
-                vec![],
-                vec![Stmt::Return {
-                    value: self.expr(0)?,
-                }],
-            ),
+            "ret" => {
+                let ret_start = self.last_span.start;
+                let index = self.begin_span();
+                if let Some(i) = index {
+                    self.node_spans[i].start = ret_start;
+                }
+                let value = self.expr(0)?;
+                self.finish_span(index);
+                (vec![], vec![Stmt::Return { value }])
+            }
             "do" => (self.bindings()?, self.block(0)?),
             _ => {
                 return Err(error(
@@ -491,6 +643,12 @@ impl<'a> Parser<'a> {
         Ok(statements)
     }
     fn stmt(&mut self, depth: usize) -> Result<Stmt> {
+        let index = self.begin_span();
+        let value = self.stmt_inner(depth).map_err(|e| self.annotate(e))?;
+        self.finish_span(index);
+        Ok(value)
+    }
+    fn stmt_inner(&mut self, depth: usize) -> Result<Stmt> {
         self.node(depth)?;
         let tag = self.word()?;
         if self.wordcode.is_some() && matches!(tag, "next" | "bump" | "scale" | "walk") {
@@ -514,8 +672,11 @@ impl<'a> Parser<'a> {
                 let local = self.name()?;
                 // Unit steps are the signed literal 1, not type-directed sugar.
                 // Charge exactly `set x add/sub local x 1`, including its leaf.
+                self.synthetic_span();
+                self.synthetic_span();
                 self.node(depth + 1)?; // Binary
                 self.node(depth + 2)?; // Local
+                self.synthetic_span();
                 self.node(depth + 2)?; // I64
                 Stmt::Set {
                     value: Expr::Binary {
@@ -536,6 +697,8 @@ impl<'a> Parser<'a> {
                 let local = self.name()?;
                 // Exactly the nodes and depths in `set x op local x rhs`.
                 // The spelling cannot buy a larger syntax or execution budget.
+                self.synthetic_span();
+                self.synthetic_span();
                 self.node(depth + 1)?; // Binary
                 self.node(depth + 2)?; // Local, evaluated before the right side
                 let right = self.boxed(depth + 2)?;
@@ -609,6 +772,10 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| error("missing utf8 string literal"))?;
         let start = first.as_ptr() as usize - self.text.as_ptr() as usize;
         let bytes = self.text.as_bytes();
+        self.last_span = ByteSpan {
+            start,
+            end: self.text.len(),
+        };
         if bytes[start] != b'"' {
             return Err(error("utf8 requires a JSON string literal"));
         }
@@ -633,6 +800,7 @@ impl<'a> Parser<'a> {
         // Charge the expanded list's type at depth zero, followed by one U64
         // expression per decoded byte at the ordinary list-element depth.
         self.node(0)?;
+        self.last_span = ByteSpan { start, end };
         let literal: String = serde_json::from_str(&self.text[start..end])
             .map_err(|_| error("invalid utf8 JSON string literal"))?;
         self.words = unified_words(&self.text[end..]);
@@ -647,6 +815,10 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| error("missing raw text"))?;
         let start = first.as_ptr() as usize - self.text.as_ptr() as usize;
         let text = &self.text[start..];
+        self.last_span = ByteSpan {
+            start,
+            end: self.text.len(),
+        };
         let Some(after_r) = text.strip_prefix('r') else {
             return Err(error("@text requires a raw string"));
         };
@@ -668,6 +840,10 @@ impl<'a> Parser<'a> {
             return Err(error("raw text must end at whitespace"));
         }
         self.node(0)?;
+        self.last_span = ByteSpan {
+            start,
+            end: self.text.len() - rest.len(),
+        };
         self.words = unified_words(rest);
         self.byte_list(&content.as_bytes()[..length], depth)
     }
@@ -679,6 +855,7 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         for &byte in literal {
             self.node(depth + 1)?;
+            self.synthetic_span();
             items.push(Expr::U64 { value: byte as u64 });
         }
         Ok(Expr::List {
@@ -696,6 +873,7 @@ impl<'a> Parser<'a> {
         }
         for nested in 1..groups {
             self.node(depth + nested)?;
+            self.synthetic_span();
         }
         let mut value = self.expr(depth + groups)?;
         for group in (1..=groups).rev() {
@@ -712,6 +890,12 @@ impl<'a> Parser<'a> {
     }
 
     fn expr(&mut self, depth: usize) -> Result<Expr> {
+        let index = self.begin_span();
+        let value = self.expr_inner(depth).map_err(|e| self.annotate(e))?;
+        self.finish_span(index);
+        Ok(value)
+    }
+    fn expr_inner(&mut self, depth: usize) -> Result<Expr> {
         self.node(depth)?;
         let token = self.word()?;
         if let Some(kind) = binary(token) {

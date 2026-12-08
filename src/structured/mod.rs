@@ -4,6 +4,7 @@ pub mod authoring;
 mod compact;
 mod compact_print;
 mod compile;
+pub mod diagnostics;
 mod entry_modules;
 #[cfg(all(
     feature = "typed-jit",

@@ -95,7 +95,12 @@ impl Scalar {
             self.entry
                 .evaluate(&raw[..count])
                 .map(Value::I64)
-                .map_err(|_| error("invalid or overflowing integer arithmetic")),
+                .map_err(|_| {
+                    Error::coded(
+                        super::diagnostics::DiagnosticCode::Arithmetic,
+                        "invalid or overflowing integer arithmetic",
+                    )
+                }),
         )
     }
 }

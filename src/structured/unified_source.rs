@@ -25,15 +25,47 @@ pub struct SourceDocument {
     pub checked_text: String,
     pub native_spans: Vec<NativeItemSpan>,
     pub native_digest: String,
+    pub(crate) source_map: std::sync::Arc<super::diagnostics::SourceMap>,
 }
 
 impl SourceDocument {
     pub fn parse(source: &str) -> Result<Self, Error> {
-        super::agent::parse_unified(source)
+        Self::parse_named_inner(None, source)
     }
 
+    /// Parse with a caller document label; revisions always hash original bytes.
+    pub fn parse_named(document: &str, source: &str) -> Result<Self, Error> {
+        if document.len() > 256 {
+            return Err(Error::coded(
+                super::diagnostics::DiagnosticCode::Syntax,
+                "document identity exceeds byte limit",
+            ));
+        }
+        Self::parse_named_inner(Some(document), source)
+    }
+    fn parse_named_inner(document: Option<&str>, source: &str) -> Result<Self, Error> {
+        super::agent::parse_unified_named(document, source).map_err(|e| {
+            let location = if source.len() <= MAX_SOURCE_BYTES
+                && e.diagnostic().and_then(|d| d.primary.as_ref()).is_none()
+            {
+                let end = source.find('\n').map_or(source.len(), |i| i + 1);
+                Some(super::diagnostics::SourceLocation {
+                    source: std::sync::Arc::new(super::diagnostics::SourceIdentity::new(
+                        document, source,
+                    )),
+                    span: super::diagnostics::ByteSpan { start: 0, end },
+                })
+            } else {
+                None
+            };
+            e.annotate(super::diagnostics::DiagnosticCode::Syntax, location)
+        })
+    }
+    pub fn source_map(&self) -> &super::diagnostics::SourceMap {
+        &self.source_map
+    }
     pub fn compile(&self) -> Result<Module, Error> {
-        Module::compile_unified(&self.source)
+        Module::compile_unified_mapped(&self.source, Some(&self.source_map))
     }
 
     pub fn has_native_items(&self) -> bool {

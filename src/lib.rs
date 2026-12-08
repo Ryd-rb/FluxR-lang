@@ -36,8 +36,27 @@ type Key = (u32, i32);
 type TrackSource = (u16, u16, u8, Vec<Key>);
 type Source = (u16, u32, Vec<TrackSource>);
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Error(String);
+#[derive(Debug)]
+pub struct Error {
+    message: String,
+    diagnostic: Option<Box<structured::diagnostics::Diagnostic>>,
+}
+
+// Keep internal legacy construction sites and their exact messages unchanged.
+#[allow(non_snake_case)]
+fn Error(message: String) -> Error {
+    Error {
+        message,
+        diagnostic: None,
+    }
+}
+
+impl PartialEq for Error {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message
+    }
+}
+impl Eq for Error {}
 
 impl Error {
     /// Report a failure from a trusted `structured::HostServices` adapter.
@@ -45,13 +64,69 @@ impl Error {
     /// The supplied diagnostic propagates as a checked execution error. This
     /// does not roll back host effects or make callbacks fuel-preemptible.
     pub fn host(message: impl Into<String>) -> Self {
-        Self(message.into())
+        Self::coded(
+            structured::diagnostics::DiagnosticCode::HostFailure,
+            message,
+        )
+    }
+
+    /// Optional checked diagnostic. Display and equality retain legacy text.
+    pub fn diagnostic(&self) -> Option<&structured::diagnostics::Diagnostic> {
+        self.diagnostic.as_deref()
+    }
+
+    pub(crate) fn coded(
+        code: structured::diagnostics::DiagnosticCode,
+        message: impl Into<String>,
+    ) -> Self {
+        let message = message.into();
+        let diagnostic = structured::diagnostics::Diagnostic::new(code, &message);
+        Self {
+            message,
+            diagnostic: Some(Box::new(diagnostic)),
+        }
+    }
+
+    pub(crate) fn annotate(
+        mut self,
+        code: structured::diagnostics::DiagnosticCode,
+        location: Option<structured::diagnostics::SourceLocation>,
+    ) -> Self {
+        let diagnostic = self.diagnostic.get_or_insert_with(|| {
+            Box::new(structured::diagnostics::Diagnostic::new(
+                code,
+                &self.message,
+            ))
+        });
+        if diagnostic.primary.is_none() {
+            diagnostic.primary = location;
+        }
+        self
+    }
+
+    pub(crate) fn diagnostic_mut(&mut self) -> Option<&mut structured::diagnostics::Diagnostic> {
+        self.diagnostic.as_deref_mut()
+    }
+
+    pub(crate) fn host_boundary(mut self) -> Self {
+        // A trusted callback may forward an error from another interpreter.
+        // Treat its internals as host detail, not this invocation's source map.
+        self.diagnostic = Some(Box::new(structured::diagnostics::Diagnostic::new(
+            structured::diagnostics::DiagnosticCode::HostFailure,
+            &self.message,
+        )));
+        self
+    }
+
+    pub(crate) fn prefix(mut self, prefix: &str) -> Self {
+        self.message = format!("{prefix}{}", self.message);
+        self
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(out)
+        self.message.fmt(out)
     }
 }
 

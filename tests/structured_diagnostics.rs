@@ -1,0 +1,498 @@
+use fluxr::{
+    Error,
+    structured::{
+        HostServices, Invocation, Limits, Module, SourceDocument, Value, Workspace,
+        diagnostics::{ByteSpan, DiagnosticCode, MAX_JSON_BYTES},
+    },
+};
+use sha2::{Digest, Sha256};
+
+fn run(module: &Module, limits: Limits) -> Result<Value, Error> {
+    module.run(Invocation {
+        export: "main",
+        inputs: &[],
+        arguments: &[],
+        limits,
+    })
+}
+fn failure(text: &str) -> Error {
+    run(
+        &SourceDocument::parse_named("scene.fluxr", text)
+            .unwrap()
+            .compile()
+            .unwrap(),
+        Limits::default(),
+    )
+    .unwrap_err()
+}
+fn assert_span(error: &Error, source: &str, expected: &str) {
+    let diagnostic = error.diagnostic().expect("typed diagnostic");
+    let location = diagnostic.primary().expect("original source location");
+    assert_eq!(&source[location.span.start..location.span.end], expected);
+    assert_eq!(
+        location.source.revision,
+        format!("{:x}", Sha256::digest(source.as_bytes()))
+    );
+}
+
+#[test]
+fn syntax_counts_multibyte_and_eof_have_original_byte_spans() {
+    let text = "fluxr 1\npub main 0 int ret add 1";
+    let error = SourceDocument::parse(text).unwrap_err();
+    assert_eq!(error.diagnostic().unwrap().code(), DiagnosticCode::Syntax);
+    assert_eq!(
+        error.diagnostic().unwrap().primary().unwrap().span,
+        ByteSpan {
+            start: text.len(),
+            end: text.len()
+        }
+    );
+    let text = "fluxr 1\npub main 00 int ret 1";
+    assert_span(&SourceDocument::parse(text).unwrap_err(), text, "00");
+    let text = "fluxr 1\npub main 0 int ret 雪";
+    assert_span(&SourceDocument::parse(text).unwrap_err(), text, "雪");
+    let span = ByteSpan::new(text, text.find('雪').unwrap(), text.len()).unwrap();
+    assert_eq!(span.line_column(text), Some((2, 20)));
+    assert!(ByteSpan::new(text, text.len() - 1, text.len()).is_none());
+}
+
+#[test]
+fn checker_unknown_names_and_type_mismatch_are_typed() {
+    let text = "fluxr 1\npub main 0 int ret add missing 1";
+    let error = SourceDocument::parse(text).unwrap().compile().unwrap_err();
+    assert_eq!(
+        error.diagnostic().unwrap().code(),
+        DiagnosticCode::UnknownSymbol
+    );
+    assert_span(&error, text, "missing");
+    let text = "fluxr 1\npub main 0 int ret add 1 true";
+    let error = SourceDocument::parse(text).unwrap().compile().unwrap_err();
+    assert_eq!(
+        error.diagnostic().unwrap().code(),
+        DiagnosticCode::TypeMismatch
+    );
+    assert_span(&error, text, "add 1 true");
+}
+
+#[test]
+fn declaration_checks_keep_the_original_declaration_scope() {
+    for (text, span, code) in [
+        (
+            "fluxr 1\npub main 0 record Missing ret unit",
+            "pub main 0 record Missing ret unit",
+            DiagnosticCode::UnknownSymbol,
+        ),
+        (
+            "fluxr 1\nrec Item 1 value record Missing\npub main 0 unit ret unit",
+            "rec Item 1 value record Missing",
+            DiagnosticCode::UnknownSymbol,
+        ),
+        (
+            "fluxr 1\ninputs 1 value record Missing\npub main 0 unit ret unit",
+            "inputs 1 value record Missing",
+            DiagnosticCode::UnknownSymbol,
+        ),
+        (
+            "fluxr 1\nenum Kind 1 A record Missing\npub main 0 unit ret unit",
+            "enum Kind 1 A record Missing",
+            DiagnosticCode::UnknownSymbol,
+        ),
+        (
+            "fluxr 1\nrec Item 0\nrec Item 0\npub main 0 unit ret unit",
+            "rec Item 0",
+            DiagnosticCode::Check,
+        ),
+    ] {
+        let error = SourceDocument::parse(text).unwrap().compile().unwrap_err();
+        assert_eq!(error.diagnostic().unwrap().code(), code);
+        assert_span(&error, text, span);
+    }
+    let text = "fluxr 1\npub main 0 unit ret unit";
+    assert!(SourceDocument::parse_named(&"x".repeat(257), text).is_err());
+}
+
+#[test]
+fn source_map_sugar_entries_are_finalized_valid_original_spans() {
+    let text = "fluxr 1\nfn sum 2 a int b int int ret add a b\npub main 0 list uint do 1 x int 4 set x @build sum 1 2 0 1 2 next x bump x 1 ret @text r#\"雪\"#";
+    let document = SourceDocument::parse(text).unwrap();
+    let functions = document.source_map().functions();
+    assert_eq!(functions.len(), document.source.functions.len());
+    for function in functions {
+        assert!(ByteSpan::new(text, function.span().start, function.span().end).is_some());
+        for node in function.nodes() {
+            assert!(ByteSpan::new(text, node.start, node.end).is_some());
+            assert!(node.start < node.end);
+        }
+    }
+    assert!(document.compile().is_ok());
+}
+
+struct ReplacingHost {
+    installed: std::sync::Mutex<std::sync::Arc<Module>>,
+}
+impl HostServices for ReplacingHost {
+    fn call(&self, _: &str, _: &[Value]) -> Result<Value, Error> {
+        *self.installed.lock().unwrap() = std::sync::Arc::new(
+            SourceDocument::parse_named("scene.fluxr", "fluxr 1\npub main 0 int ret 42")?
+                .compile()?,
+        );
+        Ok(Value::I64(1))
+    }
+}
+#[test]
+fn replacement_during_a_host_call_keeps_the_executing_code_map() {
+    let old_text = "fluxr 1\npub main 0 int ret div host replace int 0 0";
+    let old = std::sync::Arc::new(
+        SourceDocument::parse_named("scene.fluxr", old_text)
+            .unwrap()
+            .compile()
+            .unwrap(),
+    );
+    let host = ReplacingHost {
+        installed: std::sync::Mutex::new(old.clone()),
+    };
+    let executing = host.installed.lock().unwrap().clone();
+    let error = executing
+        .run_with_host(
+            Invocation {
+                export: "main",
+                inputs: &[],
+                arguments: &[],
+                limits: Limits::default(),
+            },
+            &mut Workspace::default(),
+            &host,
+        )
+        .unwrap_err();
+    assert_span(&error, old_text, "div host replace int 0 0");
+    assert_eq!(
+        run(&host.installed.lock().unwrap(), Limits::default()).unwrap(),
+        Value::I64(42)
+    );
+}
+
+#[test]
+fn fused_arithmetic_operand_traps_and_fuel_use_distinct_spans() {
+    let text = "fluxr 1\npub main 0 int do 1 x int 1 ret add x 1";
+    let module = SourceDocument::parse(text).unwrap().compile().unwrap();
+    let error = run(&module, Limits::default()).unwrap_err();
+    assert_eq!(
+        error.diagnostic().unwrap().code(),
+        DiagnosticCode::Initialization
+    );
+    assert_span(&error, text, "x");
+    let error = run(
+        &module,
+        Limits {
+            instructions: 2,
+            ..Limits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.diagnostic().unwrap().code(),
+        DiagnosticCode::ResourceExhaustion
+    );
+    assert_span(&error, text, "add x 1");
+    let text = "fluxr 1\npub main 0 int ret add 9223372036854775807 1";
+    let module = SourceDocument::parse(text).unwrap().compile().unwrap();
+    let error = run(
+        &module,
+        Limits {
+            instructions: 3,
+            ..Limits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.diagnostic().unwrap().code(),
+        DiagnosticCode::Arithmetic
+    );
+    assert_span(&error, text, "add 9223372036854775807 1");
+    assert_eq!(
+        run(
+            &module,
+            Limits {
+                instructions: 2,
+                ..Limits::default()
+            }
+        )
+        .unwrap_err()
+        .diagnostic()
+        .unwrap()
+        .code(),
+        DiagnosticCode::ResourceExhaustion
+    );
+}
+
+#[test]
+fn original_mixed_document_offsets_survive_utf8_raw_text_and_native_bytes() {
+    let native = "// 雪\n";
+    let text = format!(
+        "fluxr 1\nrust {}\n{}\nfn text 0 list uint ret utf8 \"\\u96ea\"\nfn raw 0 list uint ret @text r#\"雪\"#\npub main 0 uint ret at call text 0 99u",
+        native.len(),
+        native
+    );
+    let error = failure(&text);
+    assert_eq!(error.diagnostic().unwrap().code(), DiagnosticCode::Bounds);
+    assert_span(&error, &text, "at call text 0 99u");
+    let text = "fluxr 1\npub main 0 list uint ret utf8 \"\\uZZZZ\"";
+    assert_span(
+        &SourceDocument::parse(text).unwrap_err(),
+        text,
+        "\"\\uZZZZ\"",
+    );
+}
+
+#[test]
+fn sugar_and_expanded_literals_keep_authored_locations() {
+    let text = "fluxr 1\npub main 0 int do 1 x int 2 next x ret x";
+    let error = failure(text);
+    assert_span(&error, text, "next x");
+    let text = "fluxr 1\npub main 0 list uint ret utf8 \"雪\"";
+    let module = SourceDocument::parse(text).unwrap().compile().unwrap();
+    let error = run(
+        &module,
+        Limits {
+            instructions: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap_err();
+    assert_span(&error, text, "utf8 \"雪\"");
+    let text = "fluxr 1\nfn sum 2 a int b int int ret add a b\npub main 0 int ret @build sum 1 2 9223372036854775807 1 0";
+    let error = failure(text);
+    assert_span(&error, text, "add a b");
+    assert_eq!(
+        error.diagnostic().unwrap().frames()[1]
+            .location
+            .as_ref()
+            .map(|l| &text[l.span.start..l.span.end]),
+        Some("@build sum 1 2 9223372036854775807 1 0")
+    );
+}
+
+#[test]
+fn linked_helpers_and_nested_frames_retain_origin_documents() {
+    let first = "fluxr 1\npub main 0 int ret call middle 0\nfn middle 0 int ret call helper 0";
+    let second = "fluxr 1\nfn helper 0 int ret div 1 0";
+    let modules = SourceDocument::compile_entry_modules([first, second]).unwrap();
+    let error = run(&modules["main"], Limits::default()).unwrap_err();
+    assert_span(&error, second, "div 1 0");
+    let frames = error.diagnostic().unwrap().frames();
+    assert_eq!(
+        frames
+            .iter()
+            .map(|f| f.function.as_str())
+            .collect::<Vec<_>>(),
+        ["helper", "middle", "main"]
+    );
+    assert_eq!(
+        frames[0].location.as_ref().unwrap().source.revision,
+        format!("{:x}", Sha256::digest(second.as_bytes()))
+    );
+    assert_eq!(
+        frames[1].location.as_ref().unwrap().source.revision,
+        format!("{:x}", Sha256::digest(first.as_bytes()))
+    );
+    let unknown = "fluxr 1\npub main 0 int ret call missing 0";
+    let error = SourceDocument::compile_entry_modules([unknown]).unwrap_err();
+    assert_eq!(
+        error.diagnostic().unwrap().code(),
+        DiagnosticCode::UnknownSymbol
+    );
+    assert_span(&error, unknown, "call missing 0");
+}
+
+#[test]
+fn mapped_unmapped_artifacts_results_and_resource_thresholds_match() {
+    for text in [
+        "fluxr 1\npub main 0 int ret add 9223372036854775807 1",
+        "fluxr 1\npub main 0 int do 1 x int 2 bump x 1 ret x",
+        "fluxr 1\npub main 0 int ret last list int 0",
+        "fluxr 1\npub main 0 int ret at list int 1 8 0u",
+        "fluxr 1\npub main 0 uint ret minidx list float 2 1f 2f",
+    ] {
+        let document = SourceDocument::parse(text).unwrap();
+        let mapped = document.compile().unwrap();
+        let unmapped = Module::compile(document.source).unwrap();
+        assert_eq!(mapped.encode(), unmapped.encode());
+        for instructions in 0..=16 {
+            for cells in 0..=12 {
+                for frames in 0..=2 {
+                    let limits = Limits {
+                        instructions,
+                        cells,
+                        frames,
+                    };
+                    assert_eq!(
+                        run(&mapped, limits),
+                        run(&unmapped, limits),
+                        "{text}, fuel={instructions}, cells={cells}, frames={frames}"
+                    );
+                }
+            }
+        }
+        let decoded = Module::decode(&mapped.encode()).unwrap();
+        if let Err(error) = run(&decoded, Limits::default()) {
+            assert!(error.diagnostic().unwrap().primary().is_none());
+        }
+    }
+}
+
+struct FailingHost;
+impl HostServices for FailingHost {
+    fn call(&self, _: &str, _: &[Value]) -> Result<Value, Error> {
+        Err(Error::host("secret credential 123"))
+    }
+}
+#[test]
+fn host_details_are_redacted_but_legacy_display_is_preserved() {
+    let text = "fluxr 1\npub main 0 unit ret host service unit 0";
+    let module = SourceDocument::parse(text).unwrap().compile().unwrap();
+    let error = module
+        .run_with_host(
+            Invocation {
+                export: "main",
+                inputs: &[],
+                arguments: &[],
+                limits: Limits::default(),
+            },
+            &mut Workspace::default(),
+            &FailingHost,
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "secret credential 123");
+    assert_eq!(
+        error.diagnostic().unwrap().code(),
+        DiagnosticCode::HostFailure
+    );
+    assert_span(&error, text, "host service unit 0");
+    let json = error
+        .diagnostic()
+        .unwrap()
+        .to_json_limited(MAX_JSON_BYTES)
+        .unwrap();
+    assert!(!json.contains("credential"));
+    assert!(
+        !error
+            .diagnostic()
+            .unwrap()
+            .render_human()
+            .contains("credential")
+    );
+}
+
+#[test]
+fn revision_is_retained_and_mutated_source_loses_stale_provenance() {
+    let old_text = "fluxr 1\npub main 0 int ret div 1 0";
+    let mut document = SourceDocument::parse_named("scene.fluxr", old_text).unwrap();
+    let old_module = document.compile().unwrap();
+    let old_call = old_module.prepare_call("main").unwrap();
+    document.source.functions[0].body =
+        SourceDocument::parse("fluxr 1\npub main 0 int ret div 2 0")
+            .unwrap()
+            .source
+            .functions
+            .remove(0)
+            .body;
+    let replacement = document.compile().unwrap();
+    assert!(
+        run(&replacement, Limits::default())
+            .unwrap_err()
+            .diagnostic()
+            .unwrap()
+            .primary()
+            .is_none()
+    );
+    let error = old_call.run(&[], &[], Limits::default()).unwrap_err();
+    assert_span(&error, old_text, "div 1 0");
+    assert_eq!(
+        error
+            .diagnostic()
+            .unwrap()
+            .primary()
+            .unwrap()
+            .source
+            .document,
+        "scene.fluxr"
+    );
+}
+
+#[test]
+fn frame_and_output_budgets_are_explicit_and_never_change_results() {
+    let text = "fluxr 1\npub main 0 int ret call main 0";
+    let error = failure(text);
+    let diagnostic = error.diagnostic().unwrap();
+    assert_eq!(diagnostic.frames().len(), 32);
+    assert!(diagnostic.is_truncated());
+    for budget in [80, 128, 512, 2048, MAX_JSON_BYTES] {
+        let json = diagnostic.to_json_limited(budget).unwrap();
+        assert!(json.len() <= budget);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["code"], "FLX-RESOURCE");
+    }
+    assert!(diagnostic.to_json_limited(79).is_err());
+    assert_eq!(failure(text), error);
+}
+
+#[test]
+fn check_json_cli_errors_are_valid_json_on_stdout() {
+    let path = std::env::temp_dir().join(format!("fluxr-diagnostics-{}.fluxr", std::process::id()));
+    std::fs::write(&path, "fluxr 1\npub main 0 int ret missing").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_fluxr-cli"))
+        .args(["check-json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["diagnostic"]["code"], "FLX-UNKNOWN-SYMBOL");
+}
+
+#[cfg(feature = "typed-jit")]
+#[test]
+fn prepared_native_decline_reports_portable_source() {
+    let text = "fluxr 1\npub main 0 int ret add 9223372036854775807 1";
+    let module = SourceDocument::parse(text).unwrap().compile().unwrap();
+    assert!(module.prepare_native("main"));
+    let prepared = module.prepare_call("main").unwrap();
+    let (result, route) =
+        prepared.run_with_route(&[], &[], Limits::default(), &mut Workspace::default());
+    assert_eq!(route, fluxr::structured::ExecutionRoute::Portable);
+    assert_span(&result.unwrap_err(), text, "add 9223372036854775807 1");
+}
+
+#[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn native_scalar_executed_trap_is_retained_and_decline_uses_portable_map() {
+    let text = "fluxr 1\npub main 0 int ret add 9223372036854775807 1";
+    let module = SourceDocument::parse(text).unwrap().compile().unwrap();
+    assert!(module.prepare_native("main"));
+    let native_error = run(&module, Limits::default()).unwrap_err();
+    assert_eq!(
+        native_error.to_string(),
+        "invalid or overflowing integer arithmetic"
+    );
+    assert_eq!(
+        native_error.diagnostic().unwrap().code(),
+        DiagnosticCode::Arithmetic
+    );
+    assert!(native_error.diagnostic().unwrap().primary().is_none());
+    // Admission declines before native execution when whole-body fuel is absent.
+    let portable_error = run(
+        &module,
+        Limits {
+            instructions: 2,
+            ..Limits::default()
+        },
+    )
+    .unwrap_err();
+    assert_span(&portable_error, text, "add 9223372036854775807 1");
+    assert_eq!(
+        portable_error.diagnostic().unwrap().code(),
+        DiagnosticCode::ResourceExhaustion
+    );
+}
