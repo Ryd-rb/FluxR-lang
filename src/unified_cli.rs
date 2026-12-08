@@ -1,8 +1,9 @@
 //! The public command interface uses the same runtime as embedded applications.
 //! Historical encoders remain compatibility readers in the legacy CLI module.
 use fluxr::runtime::{
-    Command, ControlRequest, ControlResponse, ImportKind, Runtime, RuntimeError,
-    handle_control_request, import_source,
+    Command, ControlRequest, ControlResponse, ImportKind, ModulePin, PINNED_CONTROL_PROTOCOL,
+    PinnedCall, PinnedControlRequest, PinnedControlResponse, Runtime, RuntimeError,
+    encode_control_line, handle_control_line, import_source,
 };
 use fluxr::structured::{Limits, Value};
 use std::{
@@ -26,6 +27,7 @@ usage: fluxr-cli version\n\
        fluxr-cli serve\n\
        fluxr-cli install ADDRESS NAME <new|REVISION> SOURCE\n\
        fluxr-cli call ADDRESS NAME EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
+       fluxr-cli call-pinned ADDRESS PIN_JSON EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
        fluxr-cli inspect ADDRESS NAME\n\
        fluxr-cli list ADDRESS\n\
        fluxr-cli remove ADDRESS NAME REVISION\n\
@@ -51,6 +53,7 @@ pub fn accepts(args: &[String]) -> bool {
                     | "serve"
                     | "install"
                     | "call"
+                    | "call-pinned"
                     | "inspect"
                     | "list"
                     | "remove"
@@ -131,7 +134,19 @@ fn remote(address: &str, command: Command) -> Result<(), Box<dyn Error>> {
         token,
         command,
     };
-    let mut payload = serde_json::to_vec(&request)?;
+    let line = exchange(address, &request)?;
+    let response: ControlResponse = serde_json::from_slice(&line)?;
+    if response.version != 1 {
+        return Err("unsupported control response version".into());
+    }
+    report(response)
+}
+
+fn exchange(
+    address: SocketAddr,
+    request: &impl serde::Serialize,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut payload = serde_json::to_vec(request)?;
     if payload.len() + 1 > MAX_WIRE {
         return Err("control request exceeds its byte limit".into());
     }
@@ -147,11 +162,56 @@ fn remote(address: &str, command: Command) -> Result<(), Box<dyn Error>> {
     if size == 0 || size > MAX_WIRE || !line.ends_with(b"\n") {
         return Err("control response is missing, truncated, or oversized".into());
     }
-    let response: ControlResponse = serde_json::from_slice(&line)?;
-    if response.version != 1 {
-        return Err("unsupported control response version".into());
+    Ok(line)
+}
+
+fn pinned_response(
+    line: &[u8],
+    expected: &ModulePin,
+) -> Result<PinnedControlResponse, Box<dyn Error>> {
+    let response: PinnedControlResponse = serde_json::from_slice(line).map_err(
+        |_| "peer does not support the required pinned control profile; evaluation was not retried",
+    )?;
+    if response.protocol != PINNED_CONTROL_PROTOCOL
+        || response.receipt.requested != *expected
+        || response
+            .receipt
+            .executed
+            .as_ref()
+            .is_some_and(|pin| pin != expected)
+        || response.receipt.result.is_some() == response.receipt.error.is_some()
+        || (response.receipt.result.is_some()
+            && response.receipt.executed.as_ref() != Some(expected))
+        || (response.receipt.executed.is_some()
+            && response.receipt.observed.as_ref() != Some(expected))
+    {
+        return Err("pinned control response protocol or identity differs".into());
     }
-    report(response)
+    Ok(response)
+}
+
+fn remote_pinned(address: &str, call: PinnedCall) -> Result<(), Box<dyn Error>> {
+    let address: SocketAddr = address.parse()?;
+    if !address.ip().is_loopback() || address.port() == 0 {
+        return Err("control address must be a loopback IP and nonzero port".into());
+    }
+    let token = std::env::var("FLUXR_CONTROL_TOKEN")
+        .map_err(|_| "FLUXR_CONTROL_TOKEN is required for TCP control")?;
+    if token.is_empty() {
+        return Err("FLUXR_CONTROL_TOKEN must not be empty".into());
+    }
+    let request = PinnedControlRequest {
+        protocol: PINNED_CONTROL_PROTOCOL.into(),
+        token,
+        call,
+    };
+    let line = exchange(address, &request)?;
+    let response = pinned_response(&line, &request.call.expected)?;
+    write_json(&mut io::stdout().lock(), &response)?;
+    if response.receipt.error.is_some() {
+        return Err("pinned evaluation failed; see the structured receipt".into());
+    }
+    Ok(())
 }
 
 fn serve(
@@ -176,11 +236,9 @@ fn serve(
             )?;
             return Err("control input framing failed".into());
         }
-        let response = match serde_json::from_slice::<ControlRequest>(&line) {
-            Ok(request) => handle_control_request(runtime, request, &token),
-            Err(error) => failure("invalid_request", error.to_string()),
-        };
-        write_json(&mut output, &response)?;
+        let response = handle_control_line(runtime, &line, &token);
+        output.write_all(&encode_control_line(response)?)?;
+        output.flush()?;
     }
 }
 
@@ -351,6 +409,21 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 },
             );
         }
+        ("call-pinned", [address, pin, export, tail @ ..]) if tail.len() <= 2 => {
+            if pin.len() > MAX_WIRE {
+                return Err("pin JSON exceeds its byte limit".into());
+            }
+            return remote_pinned(
+                address,
+                PinnedCall {
+                    expected: serde_json::from_str(pin)?,
+                    export: export.clone(),
+                    arguments: values(tail.first())?,
+                    inputs: values(tail.get(1))?,
+                    limits: Limits::default(),
+                },
+            );
+        }
         ("inspect", [address, name]) => {
             return remote(address, Command::Inspect { name: name.clone() });
         }
@@ -391,6 +464,41 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_client_rejects_legacy_peer_without_downgrade() {
+        let runtime = Runtime::new();
+        let pin = ModulePin::from(
+            &runtime
+                .install("hot", None, "fluxr 1\npub value 0 uint ret 1u")
+                .unwrap(),
+        );
+        let legacy = serde_json::to_vec(&failure("invalid_request", "unknown request")).unwrap();
+        assert!(
+            pinned_response(&legacy, &pin)
+                .unwrap_err()
+                .to_string()
+                .contains("does not support")
+        );
+        let mut response = fluxr::runtime::handle_pinned_control_request(
+            &runtime,
+            PinnedControlRequest {
+                protocol: PINNED_CONTROL_PROTOCOL.into(),
+                token: "".into(),
+                call: PinnedCall {
+                    expected: pin.clone(),
+                    export: "value".into(),
+                    inputs: vec![],
+                    arguments: vec![],
+                    limits: Limits::default(),
+                },
+            },
+            "",
+        );
+        assert!(pinned_response(&serde_json::to_vec(&response).unwrap(), &pin).is_ok());
+        response.receipt.executed.as_mut().unwrap().revision = 2;
+        assert!(pinned_response(&serde_json::to_vec(&response).unwrap(), &pin).is_err());
+    }
 
     #[test]
     fn input_reader_stops_after_one_overflow_byte() {

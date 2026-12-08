@@ -1,12 +1,14 @@
 //! The process runtime shared by compiled applications, source execution and
 //! live injection. A revision is an immutable checked module; publication only
 //! swaps an Arc. No registry lock is held while executing FluxR or native code.
+mod pinned;
 pub use crate::structured::SourceDocument as Document;
 use crate::structured::{
     self, HostServices, HostSignature, Invocation, Module, NativeKernel, OwnedPreparedAot,
     Workspace,
 };
 pub use crate::structured::{Binding, ExecutionRoute, Limits, Type, Value};
+pub use pinned::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -1389,12 +1391,13 @@ fn handle_connection(runtime: Arc<Runtime>, mut stream: TcpStream, token: &str) 
         .map_err(io_error)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut line = Vec::new();
-    let response = loop {
+    let response: ControlLineResponse = loop {
         if Instant::now() >= deadline {
             break ControlResponse::from_result(Err(RuntimeError::new(
                 "timeout",
                 "control request framing deadline exceeded",
-            )));
+            )))
+            .into();
         }
         let mut buffer = [0u8; 4096];
         match stream.read(&mut buffer) {
@@ -1402,7 +1405,8 @@ fn handle_connection(runtime: Arc<Runtime>, mut stream: TcpStream, token: &str) 
                 break ControlResponse::from_result(Err(RuntimeError::new(
                     "framing",
                     "control request requires a newline",
-                )));
+                )))
+                .into();
             }
             Ok(count) => {
                 let end = buffer[..count].iter().position(|&b| b == b'\n');
@@ -1411,17 +1415,12 @@ fn handle_connection(runtime: Arc<Runtime>, mut stream: TcpStream, token: &str) 
                     break ControlResponse::from_result(Err(RuntimeError::new(
                         "input_limit",
                         "control request exceeds byte limit",
-                    )));
+                    )))
+                    .into();
                 }
                 line.extend_from_slice(&buffer[..take]);
                 if end.is_some() {
-                    break match serde_json::from_slice::<ControlRequest>(&line) {
-                        Ok(request) => handle_control_request(&runtime, request, token),
-                        Err(error) => ControlResponse::from_result(Err(RuntimeError::new(
-                            "invalid_request",
-                            error.to_string(),
-                        ))),
-                    };
+                    break handle_control_line(&runtime, &line, token);
                 }
             }
             Err(error)
@@ -1434,14 +1433,7 @@ fn handle_connection(runtime: Arc<Runtime>, mut stream: TcpStream, token: &str) 
             Err(error) => return Err(io_error(error)),
         }
     };
-    let mut payload = match bounded_json(&response, MAX_CONTROL_BYTES - 1) {
-        Ok(payload) => payload,
-        Err(error) => bounded_json(
-            &ControlResponse::from_result(Err(error)),
-            MAX_CONTROL_BYTES - 1,
-        )?,
-    };
-    payload.push(b'\n');
+    let payload = encode_control_line(response)?;
     stream.write_all(&payload).map_err(io_error)
 }
 
