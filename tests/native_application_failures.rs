@@ -27,6 +27,11 @@ fn source(mode: &str) -> String {
     } else {
         "(== (field input action) 1)"
     };
+    let levels = if mode == "audio_mix" {
+        "(list i64 1000)"
+    } else {
+        "(list i64)"
+    };
     format!(
         r#"v2
       (rec Settings title:i64 w:i64 h:i64 samples:i64 audio:bool)
@@ -39,7 +44,7 @@ fn source(mode: &str) -> String {
       (pub open_window () Settings = (new Settings 0 256 256 1 {audio}))
       (pub app_init (args:[i64]) i64 = 0)
       (pub app_frame (s:i64 input:Input) Frame ()
-        (if {condition} ((ret (new Frame {action} {draws} (new Mix (list i64) (list i64)) 0))))
+        (if {condition} ((ret (new Frame {action} {draws} (new Mix {levels} (list i64)) 0))))
         (ret (new Frame s (list #Draw) (new Mix (list i64) (list i64)) 0)))
     "#
     )
@@ -47,7 +52,15 @@ fn source(mode: &str) -> String {
 
 #[test]
 fn native_failure_fixtures_are_checked_programs() {
-    for mode in ["normal", "mesh", "first_mesh", "trap", "draw", "audio"] {
+    for mode in [
+        "normal",
+        "mesh",
+        "first_mesh",
+        "trap",
+        "draw",
+        "audio",
+        "audio_mix",
+    ] {
         Module::compile_compact(&source(mode)).unwrap_or_else(|error| panic!("{mode}: {error}"));
     }
     assert!(Module::compile_compact("v2 (malformed").is_err());
@@ -182,11 +195,16 @@ fn execute(mode: &str, request: &str) -> std::process::Output {
 fn real_window_failures_exit_unsuccessfully_and_reply_once() {
     let frame = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"app_frame","arguments":{"action":1}}}).to_string() + "\n";
     for (mode, stage, cause) in [
-        ("mesh", "render", "unknown mesh index"),
-        ("first_mesh", "render", "unknown mesh index"),
+        ("mesh", "render_prepare", "unknown mesh index"),
+        ("first_mesh", "render_prepare", "unknown mesh index"),
         ("trap", "vm", "invalid or overflowing integer arithmetic"),
-        ("draw", "render", "invalid draw effect"),
+        ("draw", "render_prepare", "invalid draw effect"),
         ("audio", "audio_prepare", "audio catalog is missing"),
+        (
+            "audio_mix",
+            "audio_prepare",
+            "audio mix does not match the catalog",
+        ),
     ] {
         let warmup =
             json!({"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"app_frame"}})
@@ -221,6 +239,15 @@ fn real_window_failures_exit_unsuccessfully_and_reply_once() {
         assert_eq!(replies.len(), 1, "{mode}: {replies:?}; {stderr}");
         assert_eq!(replies[0]["error"]["code"], -32603);
         assert_eq!(replies[0]["error"]["data"]["stage"], stage);
+        assert_eq!(replies[0]["error"]["data"]["committed"], false);
+        if matches!(mode, "mesh" | "trap" | "draw") {
+            assert!(
+                replies[0]["error"]["data"]["committed_tick"]
+                    .as_u64()
+                    .unwrap()
+                    >= 1
+            );
+        }
         assert!(
             replies[0]["error"]["message"]
                 .as_str()
@@ -245,4 +272,7 @@ fn real_window_failures_exit_unsuccessfully_and_reply_once() {
     let output = execute("transport", &frame);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("inspection_reply"));
+    // Rust's main -> Result boundary prints Debug, while inspection uses Display.
+    assert!(String::from_utf8_lossy(&output.stderr).contains("committed: true"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("committed_tick: Some("));
 }

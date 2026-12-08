@@ -10,6 +10,7 @@ mod application_peer;
 mod application_service;
 mod audio;
 mod canvas;
+mod frame_plan;
 mod geometry;
 mod heightfield;
 mod inspection;

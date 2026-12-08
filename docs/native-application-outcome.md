@@ -18,12 +18,14 @@ frame validation/input; service work; audio application; rendering; capture; or
 inspection transport. `tick` is the attempted frame number, starting at one,
 when a frame has begun. `export` is present when a checked invocation failed.
 `request_id` retains the active inspection call identity, including after an
-ambiguous write. No source positions or source identity are inferred. No frame
-transactionality or recovery is promised here.
+ambiguous write. No source positions or source identity are inferred. No
+arbitrary device recovery is promised here. The frame preparation/commit boundary
+is specified in [native frame transactions](native-frame-transactions.md).
 
 Stage values are `font_prepare`, `audio_prepare`, `texture_prepare`,
-`geometry_prepare`, `vm`, `frame_validation`, `frame_input`, `service`,
-`audio_apply`, `render`, `capture`, `inspection_read`, `inspection_prepare`, and
+`geometry_prepare`, `vm`, `frame_evaluate`, `frame_validation`, `frame_input`, `service`,
+`render_prepare`, `peer_prepare`, `peer_admission`, `frame_commit`, `peer_dispatch`,
+`audio_dispatch`, `render_dispatch`, `capture`, `inspection_read`, `inspection_prepare`, and
 `inspection_reply`.
 
 The existing CLI propagates this result to its executable boundary and returns
@@ -33,7 +35,11 @@ backend; compilation alone cannot establish that its loop returns to the caller.
 
 An accepted pending inspection request receives one terminal reply attempt. On
 application failure it is a JSON-RPC `-32603` error with data
-`{"kind":"application_fault","stage":...}` and known `tick`/`export` fields.
+`{"kind":"application_fault","stage":...,"committed":...}` and known
+`tick`/`export` fields. `committed_tick` is the last logical frame committed by
+this application loop, when known. A rejected attempted frame reports
+`committed=false` with the previous committed tick; a dispatch or later
+inspection failure reports `committed=true` with the just-committed tick.
 The JSON-RPC envelope carries the request ID. The reply message contains the
 primary application cause and context. Active request ownership is consumed
 before writing, so a failed or partial write cannot cause a second reply.

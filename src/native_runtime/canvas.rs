@@ -3,6 +3,7 @@ use macroquad::prelude::*;
 use std::{borrow::Cow, error::Error, fmt::Write};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub(super) const MAX_FRAME_DRAWS: usize = 32768;
 
 enum Draw<'a> {
     Clear(Color),
@@ -173,6 +174,9 @@ impl<'a> Draw<'a> {
                 if !(0.01..3.13).contains(&fovy)
                     || !z_far.is_finite()
                     || !(0.0 < z_near && z_near < z_far)
+                    || !position.is_finite()
+                    || !target.is_finite()
+                    || !(position - target).cross(up).length_squared().is_finite()
                     || (position - target).cross(up).length_squared() <= f32::EPSILON
                 {
                     return Err("invalid perspective camera".into());
@@ -436,41 +440,130 @@ fn direction(value: &Value) -> Result<Vec3> {
         .ok_or_else(|| "invalid light direction".into())
 }
 
-pub(super) fn render(
+// A plan owns decoded commands and transforms, and exclusively borrows the exact
+// catalog through dispatch. Resource publication cannot interleave with it.
+pub(super) struct Prepared<'a, 'r> {
+    validated: Validated<'a>,
+    meshes: &'r mut super::mesh::Catalog,
+    font: Option<&'a Font>,
+    placed: Vec<super::mesh::Placed>,
+    geometry: Option<super::geometry::Geometry>,
+    sizes: Vec<(f32, f32)>,
+}
+
+enum PreparedExtra {
+    None,
+    Rigid(super::mesh::PreparedModel),
+    Placed(super::mesh::PreparedPlacement),
+    Sphere(super::transform_math::DrawTransform),
+    Swarm([usize; 2]),
+}
+
+pub(super) struct Validated<'a> {
+    draws: Vec<Draw<'a>>,
+    extras: Vec<PreparedExtra>,
+    mesh_draws: usize,
+}
+
+// Structural/reference/transform decisions are shared by production and CPU
+// regressions. Device admission is a separate, still-precommit phase.
+pub(super) fn validate<'a>(
     draws: &[Value],
-    text: &[String],
-    font: Option<&Font>,
-    dpi: f32,
+    text: &'a [String],
     meshes: &mut super::mesh::Catalog,
-    contacts: Option<&mut Vec<super::mesh::Contact>>,
-) -> Result<(usize, Option<CameraReceipt>)> {
+    geometry: Option<&super::geometry::Geometry>,
+) -> Result<Validated<'a>> {
+    if draws.len() > MAX_FRAME_DRAWS {
+        return Err("frame draw admission limit exceeded".into());
+    }
     let draws = draws
         .iter()
         .map(|value| Draw::decode(value, text))
         .collect::<Result<Vec<_>>>()?;
+    let mut extras = Vec::with_capacity(draws.len());
+    let mut placed = Vec::new();
+    let mut camera = false;
     let mut mesh_draws = 0;
     for draw in &draws {
+        let mut extra = PreparedExtra::None;
         match draw {
-            Draw::Mesh(asset, ..) => {
-                meshes.prepare(*asset)?;
+            Draw::Mesh(asset, at, yaw, scale, ground, _) => {
+                meshes.load(*asset)?;
+                extra =
+                    PreparedExtra::Rigid(meshes.prepare_rigid(*asset, *at, *yaw, *scale, *ground)?);
                 mesh_draws += 1;
             }
-            Draw::Placed(placement) => {
-                meshes.prepare(placement.asset)?;
+            Draw::Placed(p) => {
+                meshes.load(p.asset)?;
+                extra = PreparedExtra::Placed(
+                    meshes.prepare_placed(p, geometry.unwrap_or(&meshes.geometry))?,
+                );
+                placed.push(p.id);
                 mesh_draws += 1;
             }
-            Draw::Field(..) | Draw::Grid(..) => {
-                meshes.prepare_material()?;
+            Draw::Field(index, ..) => {
+                geometry
+                    .unwrap_or(&meshes.geometry)
+                    .fields
+                    .get(*index)
+                    .ok_or("unknown heightfield")?;
+                mesh_draws += 1;
+            }
+            Draw::Grid(index, ..) => {
+                geometry
+                    .unwrap_or(&meshes.geometry)
+                    .grids
+                    .get(*index)
+                    .ok_or("unknown surface grid")?;
                 mesh_draws += 1;
             }
             Draw::Sphere(sphere) => {
-                meshes.prepare_sphere(sphere.texture)?;
+                super::geometry::texture(&meshes.textures, sphere.texture)?;
+                extra = PreparedExtra::Sphere(super::mesh::sphere_transform(sphere)?);
                 mesh_draws += 1;
             }
+            Draw::Camera(_) => camera = true,
+            Draw::Overlay => camera = false,
+            Draw::Swarm(ids, _) => {
+                if !camera {
+                    return Err("swarm requires a perspective camera".into());
+                }
+                let indices = ids.map(|id| placed.iter().position(|p| *p == id));
+                let [Some(source), Some(product)] = indices else {
+                    return Err("swarm references an absent posed mesh".into());
+                };
+                extra = PreparedExtra::Swarm([source, product]);
+            }
+            _ => {}
+        }
+        extras.push(extra);
+    }
+    Ok(Validated {
+        draws,
+        extras,
+        mesh_draws,
+    })
+}
+
+pub(super) fn prepare<'a, 'r>(
+    draws: &[Value],
+    text: &'a [String],
+    font: Option<&'a Font>,
+    meshes: &'r mut super::mesh::Catalog,
+    geometry: Option<super::geometry::Geometry>,
+) -> Result<Prepared<'a, 'r>> {
+    let validated = validate(draws, text, meshes, geometry.as_ref())?;
+    for draw in &validated.draws {
+        match draw {
+            Draw::Mesh(..) | Draw::Placed(..) | Draw::Field(..) | Draw::Grid(..) => {
+                meshes.prepare_material()?
+            }
+            Draw::Sphere(sphere) => meshes.prepare_sphere(sphere.texture)?,
             Draw::Swarm(..) => meshes.prepare_swarm()?,
             _ => {}
         }
     }
+    let draws = &validated.draws;
     // Glyph insertion can grow the atlas. Do it before queuing any draw using its texture or UVs.
     let sizes = draws
         .iter()
@@ -487,88 +580,165 @@ pub(super) fn render(
             _ => (1.0, 0.0),
         })
         .collect::<Vec<_>>();
-    set_default_camera();
-    let mut eye = Vec3::ZERO;
-    let mut perspective = None;
-    let mut receipt = None;
     let mut placed = Vec::new();
-    for (draw, (scale, width)) in draws.into_iter().zip(sizes) {
-        match draw {
-            Draw::Clear(rgba) => clear_background(rgba),
-            Draw::Rect(r, rgba) => draw_rectangle(r.x, r.y, r.w, r.h, rgba),
-            Draw::Border(r, rgba) => draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, rgba),
-            Draw::Text(text, p, size, color, _, alignment) => {
-                let snap = |v: f32| (v * dpi).round() / dpi;
-                let offset = match alignment {
-                    Alignment::Left => 0.0,
-                    Alignment::Center => width * 0.5,
-                    Alignment::Right => width,
-                };
-                draw_text_ex(
-                    text,
-                    snap(p.x - offset),
-                    snap(p.y),
-                    TextParams {
-                        font,
-                        font_size: size,
-                        font_scale: scale,
-                        color,
-                        ..Default::default()
-                    },
-                );
-            }
-            Draw::Camera(camera) => {
-                eye = camera.position;
-                if contacts.is_some() {
-                    receipt = Some(CameraReceipt {
-                        eye: camera.position.to_array(),
-                        aim: camera.target.to_array(),
-                        up: camera.up.to_array(),
-                        fov: camera.fovy,
-                        near: camera.z_near,
-                        far: camera.z_far,
-                    });
+    let placement_count = validated
+        .draws
+        .iter()
+        .filter(|draw| matches!(draw, Draw::Placed(_)))
+        .count();
+    placed.try_reserve_exact(placement_count)?;
+    Ok(Prepared {
+        validated,
+        meshes,
+        font,
+        placed,
+        geometry,
+        sizes,
+    })
+}
+
+impl Prepared<'_, '_> {
+    pub fn publish(&mut self) {
+        if let Some(geometry) = self.geometry.take() {
+            self.meshes.geometry = geometry;
+        }
+    }
+
+    pub fn dispatch(
+        self,
+        dpi: f32,
+        contacts: Option<&mut Vec<super::mesh::Contact>>,
+    ) -> Result<(usize, Option<CameraReceipt>)> {
+        let Self {
+            validated,
+            meshes,
+            font,
+            mut placed,
+            geometry,
+            sizes,
+        } = self;
+        assert!(
+            geometry.is_none(),
+            "publish candidate geometry before dispatch"
+        );
+        let Validated {
+            draws,
+            extras,
+            mesh_draws,
+        } = validated;
+        set_default_camera();
+        let mut eye = Vec3::ZERO;
+        let mut perspective = None;
+        let mut receipt = None;
+        for ((draw, (scale, width)), extra) in draws.into_iter().zip(sizes).zip(extras) {
+            match draw {
+                Draw::Clear(rgba) => clear_background(rgba),
+                Draw::Rect(r, rgba) => draw_rectangle(r.x, r.y, r.w, r.h, rgba),
+                Draw::Border(r, rgba) => draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, rgba),
+                Draw::Text(text, p, size, color, _, alignment) => {
+                    let snap = |v: f32| (v * dpi).round() / dpi;
+                    let offset = match alignment {
+                        Alignment::Left => 0.0,
+                        Alignment::Center => width * 0.5,
+                        Alignment::Right => width,
+                    };
+                    draw_text_ex(
+                        text,
+                        snap(p.x - offset),
+                        snap(p.y),
+                        TextParams {
+                            font,
+                            font_size: size,
+                            font_scale: scale,
+                            color,
+                            ..Default::default()
+                        },
+                    );
                 }
-                set_camera(&camera);
-                perspective = Some(camera);
-            }
-            Draw::Box(p, size, color) => draw_cube(p, size, None, color),
-            Draw::Line(a, b, color) => draw_line_3d(a, b, color),
-            Draw::Overlay => {
-                perspective = None;
-                set_default_camera();
-            }
-            Draw::Mesh(asset, at, yaw, scale, ground, light) => {
-                meshes.draw(asset, at, yaw, scale, ground, [light, eye])?
-            }
-            Draw::Field(field, light, opacity, edge) => {
-                meshes.draw_field(field, light, eye, opacity, edge)?
-            }
-            Draw::Grid(index, light, opacity) => meshes.draw_grid(index, light, eye, opacity)?,
-            Draw::Sphere(sphere) => meshes.draw_sphere(sphere, eye)?,
-            Draw::Placed(placement) => {
-                placed.push(meshes.draw_placed(placement, eye)?);
-            }
-            Draw::Swarm(ids, clouds) => meshes.draw_swarm(
-                &placed,
-                ids,
-                perspective
-                    .as_ref()
-                    .ok_or("swarm requires a perspective camera")?,
-                &clouds,
-            )?,
-            Draw::Stroke(points, width, color) => {
-                for segment in points.windows(2) {
-                    let [a, b] = [segment[0], segment[1]];
-                    draw_line(a.x, a.y, b.x, b.y, width, color);
+                Draw::Camera(camera) => {
+                    eye = camera.position;
+                    if contacts.is_some() {
+                        receipt = Some(CameraReceipt {
+                            eye: camera.position.to_array(),
+                            aim: camera.target.to_array(),
+                            up: camera.up.to_array(),
+                            fov: camera.fovy,
+                            near: camera.z_near,
+                            far: camera.z_far,
+                        });
+                    }
+                    set_camera(&camera);
+                    perspective = Some(camera);
+                }
+                Draw::Box(p, size, color) => draw_cube(p, size, None, color),
+                Draw::Line(a, b, color) => draw_line_3d(a, b, color),
+                Draw::Overlay => {
+                    perspective = None;
+                    set_default_camera();
+                }
+                Draw::Mesh(asset, _, _, _, _, light) => {
+                    let PreparedExtra::Rigid(model) = extra else {
+                        unreachable!("validated rigid transform")
+                    };
+                    meshes.draw_rigid(asset, &model, light, eye);
+                }
+                Draw::Field(field, light, opacity, edge) => {
+                    meshes.draw_prepared_field(field, light, eye, opacity, edge)
+                }
+                Draw::Grid(index, light, opacity) => {
+                    meshes.draw_prepared_grid(index, light, eye, opacity)
+                }
+                Draw::Sphere(sphere) => {
+                    let PreparedExtra::Sphere(transform) = extra else {
+                        unreachable!("validated sphere transform")
+                    };
+                    meshes.draw_prepared_sphere(sphere, transform, eye);
+                }
+                Draw::Placed(_) => {
+                    let PreparedExtra::Placed(placement) = extra else {
+                        unreachable!("validated placement")
+                    };
+                    placed.push(meshes.draw_placed(placement, eye));
+                }
+                Draw::Swarm(_, clouds) => {
+                    let PreparedExtra::Swarm(indices) = extra else {
+                        unreachable!("validated swarm")
+                    };
+                    meshes.draw_swarm(
+                        &placed,
+                        indices,
+                        perspective.as_ref().expect("validated perspective camera"),
+                        &clouds,
+                    );
+                }
+                Draw::Stroke(points, width, color) => {
+                    for segment in points.windows(2) {
+                        let [a, b] = [segment[0], segment[1]];
+                        draw_line(a.x, a.y, b.x, b.y, width, color);
+                    }
                 }
             }
         }
+        if let Some(contacts) = contacts {
+            contacts.extend(placed.into_iter().map(|placement| placement.contact));
+        }
+        Ok((mesh_draws, receipt))
     }
-    if let Some(contacts) = contacts {
-        contacts.extend(placed.into_iter().map(|placement| placement.contact));
-    }
-    Ok((mesh_draws, receipt))
+}
+
+// Compatibility entry point; application frames prepare before committing.
+#[cfg(test)]
+pub(super) fn render(
+    draws: &[Value],
+    text: &[String],
+    font: Option<&Font>,
+    dpi: f32,
+    meshes: &mut super::mesh::Catalog,
+    contacts: Option<&mut Vec<super::mesh::Contact>>,
+) -> Result<(usize, Option<CameraReceipt>)> {
+    let mut prepared = prepare(draws, text, font, meshes, None)?;
+    prepared.publish();
+    prepared.dispatch(dpi, contacts)
 }
 
 #[derive(serde::Serialize)]

@@ -8,6 +8,8 @@ pub(super) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub(super) struct Context {
     pub stage: &'static str,
     pub tick: Option<u64>,
+    pub committed: bool,
+    pub committed_tick: Option<u64>,
     pub export: Option<String>,
     pub pending: Option<Value>,
     pub request_id: Option<Value>,
@@ -23,6 +25,8 @@ impl Context {
         ApplicationError {
             stage: self.stage,
             tick: self.tick,
+            committed: self.committed,
+            committed_tick: self.committed_tick,
             export: self.export.clone(),
             request_id: self.request_id.clone(),
             cause,
@@ -44,6 +48,8 @@ impl Context {
 pub struct ApplicationError {
     pub stage: &'static str,
     pub tick: Option<u64>,
+    pub committed: bool,
+    pub committed_tick: Option<u64>,
     pub export: Option<String>,
     pub request_id: Option<Value>,
     cause: Box<dyn Error>,
@@ -52,9 +58,13 @@ pub struct ApplicationError {
 
 impl ApplicationError {
     pub(super) fn data(&self) -> Value {
-        let mut data = json!({"kind":"application_fault", "stage":self.stage});
+        let mut data =
+            json!({"kind":"application_fault", "stage":self.stage, "committed":self.committed});
         if let Some(tick) = self.tick {
             data["tick"] = tick.into();
+        }
+        if let Some(tick) = self.committed_tick {
+            data["committed_tick"] = tick.into();
         }
         if let Some(export) = &self.export {
             data["export"] = export.clone().into();
@@ -77,6 +87,11 @@ impl fmt::Display for ApplicationError {
         if let Some(tick) = self.tick {
             write!(f, " (tick {tick})")?;
         }
+        write!(f, " (committed={}", self.committed)?;
+        if let Some(tick) = self.committed_tick {
+            write!(f, ", committed tick {tick}")?;
+        }
+        write!(f, ")")?;
         if let Some(export) = &self.export {
             write!(f, " [{export}]")?;
         }
@@ -165,6 +180,8 @@ mod tests {
         let mut context = Context {
             stage: "vm",
             tick: Some(3),
+            committed: false,
+            committed_tick: None,
             export: Some("app_frame".into()),
             pending: Some(json!(7)),
             request_id: Some(json!(7)),
@@ -191,7 +208,7 @@ mod tests {
         assert_eq!(fault.reply_failure.as_deref(), Some("broken pipe"));
         assert_eq!(
             fault.data(),
-            json!({"kind":"application_fault","stage":"vm","tick":3,"export":"app_frame"})
+            json!({"kind":"application_fault","stage":"vm","tick":3,"export":"app_frame","committed":false})
         );
         let startup = Context {
             stage: "audio_prepare",
@@ -200,7 +217,7 @@ mod tests {
         .fault("absent sound".into());
         assert_eq!(
             startup.data(),
-            json!({"kind":"application_fault","stage":"audio_prepare"})
+            json!({"kind":"application_fault","stage":"audio_prepare","committed":false})
         );
     }
 }

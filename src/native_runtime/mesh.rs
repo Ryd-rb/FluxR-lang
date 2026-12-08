@@ -87,6 +87,31 @@ struct Part {
 }
 
 impl Catalog {
+    #[cfg(test)]
+    pub fn transaction_fixture() -> Self {
+        let mut catalog = Self::new(
+            vec![Source {
+                path: PathBuf::new(),
+                clips: vec![],
+                anchors: vec![],
+            }],
+            Geometry::default(),
+            vec![],
+        );
+        // No textures or device objects: the real reference and transform checks
+        // still run, including catalog bounds, clip lookup, floor and root math.
+        catalog.models[0] = Some(Model {
+            parts: vec![],
+            nodes: vec![],
+            clips: vec![],
+            anchors: vec![],
+            minimum_y: 0.0,
+            low: Vec3::ZERO,
+            high: Vec3::ONE,
+        });
+        catalog
+    }
+
     pub fn new(sources: Vec<Source>, geometry: Geometry, textures: Vec<Texture2D>) -> Self {
         Self {
             models: (0..sources.len()).map(|_| None).collect(),
@@ -99,7 +124,7 @@ impl Catalog {
         }
     }
 
-    pub fn prepare(&mut self, asset: usize) -> Result<()> {
+    pub fn load(&mut self, asset: usize) -> Result<()> {
         let model = self.models.get_mut(asset).ok_or("unknown mesh index")?;
         if model.is_none() {
             let Source {
@@ -113,7 +138,7 @@ impl Catalog {
                     .map_err(|err| format!("{}: {err}", path.display()))?,
             );
         }
-        self.prepare_material()
+        Ok(())
     }
 
     pub fn prepare_material(&mut self) -> Result<()> {
@@ -243,16 +268,15 @@ void main() {
         Ok(())
     }
 
-    pub fn draw(
+    pub fn prepare_rigid(
         &self,
         asset: usize,
         mut at: Vec3,
         yaw: f32,
         scale: f32,
         ground: bool,
-        [light, eye]: [Vec3; 2],
-    ) -> Result<()> {
-        let model = self.models[asset].as_ref().expect("prepared mesh");
+    ) -> Result<PreparedModel> {
+        let model = self.models[asset].as_ref().expect("loaded mesh");
         if ground {
             at.y -= model.minimum_y * scale;
         }
@@ -261,24 +285,28 @@ void main() {
             Quat::from_rotation_y(yaw),
             at,
         );
-        let prepared = prepare_model(model, matrix, None, 1.0)?;
-        self.draw_model(model, &prepared, light, eye, 1.0);
-        Ok(())
+        prepare_model(model, matrix, None, 1.0)
     }
 
-    pub fn draw_field(
+    pub fn draw_rigid(&self, asset: usize, prepared: &PreparedModel, light: Vec3, eye: Vec3) {
+        self.draw_model(
+            self.models[asset].as_ref().expect("prepared mesh"),
+            prepared,
+            light,
+            eye,
+            1.0,
+        );
+    }
+
+    pub fn draw_prepared_field(
         &self,
         field: usize,
         light: Vec3,
         eye: Vec3,
         opacity: f32,
         edge: f32,
-    ) -> Result<()> {
-        let field = self
-            .geometry
-            .fields
-            .get(field)
-            .ok_or("unknown heightfield")?;
+    ) {
+        let field = &self.geometry.fields[field];
         let materials = self.material.as_ref().expect("prepared material");
         let material = if opacity < 1.0 || edge > 0.0 {
             &materials.1
@@ -305,15 +333,10 @@ void main() {
             draw_mesh(mesh);
         }
         gl_use_default_material();
-        Ok(())
     }
 
-    pub fn draw_grid(&self, index: usize, light: Vec3, eye: Vec3, opacity: f32) -> Result<()> {
-        let grid = self
-            .geometry
-            .grids
-            .get(index)
-            .ok_or("unknown surface grid")?;
+    pub fn draw_prepared_grid(&self, index: usize, light: Vec3, eye: Vec3, opacity: f32) {
+        let grid = &self.geometry.grids[index];
         let materials = self.material.as_ref().expect("prepared material");
         let material = if opacity < 1.0 || grid.translucent {
             &materials.1
@@ -338,7 +361,6 @@ void main() {
             draw_mesh(mesh);
         }
         gl_use_default_material();
-        Ok(())
     }
 
     pub fn prepare_sphere(&mut self, index: i64) -> Result<()> {
@@ -351,26 +373,16 @@ void main() {
         self.prepare_material()
     }
 
-    pub fn draw_sphere(&self, sphere: Sphere, eye: Vec3) -> Result<()> {
+    pub fn draw_prepared_sphere(&self, sphere: Sphere, prepared: DrawTransform, eye: Vec3) {
         let material = &self.material.as_ref().expect("prepared material").0;
         let Sphere {
-            center,
-            radius,
-            north,
-            prime,
             texture,
             color,
             light,
             emission,
+            ..
         } = sphere;
-        let east = prime.cross(north);
-        let model = Mat4::from_cols(
-            (prime * radius).extend(0.0),
-            (north * radius).extend(0.0),
-            (east * radius).extend(0.0),
-            center.extend(1.0),
-        );
-        let prepared = DrawTransform::prepare(model)?;
+        let model = prepared.world;
         material.set_uniform("Bands", vec4(color.r, color.g, color.b, color.a));
         set_material(
             material,
@@ -385,10 +397,47 @@ void main() {
         draw_mesh(&self.spheres[&texture]);
         unsafe { get_internal_gl().quad_gl.pop_model_matrix() };
         gl_use_default_material();
+    }
+
+    #[cfg(test)]
+    pub fn draw_field(
+        &self,
+        field: usize,
+        light: Vec3,
+        eye: Vec3,
+        opacity: f32,
+        edge: f32,
+    ) -> Result<()> {
+        self.geometry
+            .fields
+            .get(field)
+            .ok_or("unknown heightfield")?;
+        self.draw_prepared_field(field, light, eye, opacity, edge);
         Ok(())
     }
 
-    pub fn draw_placed(&self, placement: Placement, eye: Vec3) -> Result<Placed> {
+    #[cfg(test)]
+    pub fn draw_grid(&self, index: usize, light: Vec3, eye: Vec3, opacity: f32) -> Result<()> {
+        self.geometry
+            .grids
+            .get(index)
+            .ok_or("unknown surface grid")?;
+        self.draw_prepared_grid(index, light, eye, opacity);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn draw_sphere(&self, sphere: Sphere, eye: Vec3) -> Result<()> {
+        let transform = sphere_transform(&sphere)?;
+        self.draw_prepared_sphere(sphere, transform, eye);
+        Ok(())
+    }
+
+    pub fn prepare_placed(
+        &self,
+        placement: &Placement,
+        geometry: &Geometry,
+    ) -> Result<PreparedPlacement> {
         let Placement {
             id,
             asset,
@@ -402,14 +451,13 @@ void main() {
             vertical,
             coverage,
             shadow,
-        } = placement;
+        } = *placement;
         let model = self.models[asset].as_ref().expect("prepared mesh");
         let mut rotation = Quat::from_rotation_y(yaw);
         let mut ground = None;
         let mut shadow_floor = None;
         if let Some(floor) = floor {
-            let floor = self
-                .geometry
+            let floor = geometry
                 .fields
                 .get(floor)
                 .ok_or("unknown placement heightfield")?;
@@ -439,17 +487,6 @@ void main() {
             at,
         );
         let prepared = prepare_model(model, matrix, pose.as_deref(), coverage)?;
-        if let Some(floor) = shadow_floor {
-            self.draw_shadow(
-                floor,
-                at,
-                (model.high - model.low) * scale,
-                light,
-                eye,
-                shadow * coverage,
-            );
-        }
-        self.draw_model(model, &prepared, light, eye, coverage);
         let mut anchors = [None; 2];
         for (out, &(node, offset)) in anchors.iter_mut().zip(&model.anchors) {
             let transform = pose
@@ -457,21 +494,57 @@ void main() {
                 .map_or(model.nodes[node].bind, |nodes| nodes[node]);
             *out = Some((matrix * transform).transform_point3(offset));
         }
-        Ok(Placed {
-            contact: Contact {
-                id,
-                asset,
-                at: at.to_array(),
-                ground,
-                up: (rotation * Vec3::Y).to_array(),
-                clip: placement.clip.map(|(index, _)| index),
-                coverage,
+        Ok(PreparedPlacement {
+            model: prepared,
+            light,
+            coverage,
+            shadow: shadow_floor.map(|_| {
+                (
+                    floor.unwrap(),
+                    at,
+                    (model.high - model.low) * scale,
+                    shadow * coverage,
+                )
+            }),
+            placed: Placed {
+                contact: Contact {
+                    id,
+                    asset,
+                    at: at.to_array(),
+                    ground,
+                    up: (rotation * Vec3::Y).to_array(),
+                    clip: placement.clip.map(|(index, _)| index),
+                    coverage,
+                },
+                root: matrix,
+                low: model.low,
+                high: model.high,
+                anchors,
             },
-            root: matrix,
-            low: model.low,
-            high: model.high,
-            anchors,
         })
+    }
+
+    pub fn draw_placed(&self, prepared: PreparedPlacement, eye: Vec3) -> Placed {
+        let PreparedPlacement {
+            model,
+            placed,
+            shadow,
+            light,
+            coverage,
+        } = prepared;
+        if let Some((floor, at, size, opacity)) = shadow {
+            self.draw_shadow(&self.geometry.fields[floor], at, size, light, eye, opacity);
+        }
+        self.draw_model(
+            self.models[placed.contact.asset]
+                .as_ref()
+                .expect("prepared mesh"),
+            &model,
+            light,
+            eye,
+            coverage,
+        );
+        placed
     }
 
     pub fn prepare_swarm(&mut self) -> Result<()> {
@@ -484,14 +557,11 @@ void main() {
     pub fn draw_swarm(
         &self,
         placed: &[Placed],
-        ids: [i64; 2],
+        indices: [usize; 2],
         camera: &Camera3D,
         clouds: &[SwarmSample],
-    ) -> Result<()> {
-        let [source, product] = ids.map(|id| placed.iter().find(|p| p.contact.id == id));
-        let (Some(source), Some(product)) = (source, product) else {
-            return Err("swarm references an absent posed mesh".into());
-        };
+    ) {
+        let [source, product] = indices.map(|index| &placed[index]);
         let [first, second] = source.anchors;
         let first = first.unwrap_or_else(|| {
             let mut center = (source.low + source.high) * 0.5;
@@ -512,7 +582,6 @@ void main() {
             camera.matrix(),
             clouds,
         );
-        Ok(())
     }
 
     fn draw_shadow(
@@ -632,8 +701,27 @@ void main() {
     }
 }
 
+pub(super) fn sphere_transform(sphere: &Sphere) -> Result<DrawTransform> {
+    let east = sphere.prime.cross(sphere.north);
+    DrawTransform::prepare(Mat4::from_cols(
+        (sphere.prime * sphere.radius).extend(0.0),
+        (sphere.north * sphere.radius).extend(0.0),
+        (east * sphere.radius).extend(0.0),
+        sphere.center.extend(1.0),
+    ))
+    .map_err(Into::into)
+}
+
+pub(super) struct PreparedPlacement {
+    model: PreparedModel,
+    placed: Placed,
+    shadow: Option<(usize, Vec3, Vec3, f32)>,
+    light: Vec3,
+    coverage: f32,
+}
+
 /// Downstream draw queues must carry each paired world/normal transform intact.
-struct PreparedModel {
+pub(super) struct PreparedModel {
     parts: Vec<DrawTransform>,
     reveal: Option<Vec4>,
 }

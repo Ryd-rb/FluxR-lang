@@ -5,6 +5,8 @@ use macroquad::audio::{
 };
 use std::{error::Error, fs, io, path::Path};
 
+pub(super) const MAX_FRAME_CUES: usize = 1024;
+
 pub struct Mix {
     levels: Vec<f32>,
     cues: Vec<(usize, f32)>,
@@ -39,6 +41,20 @@ impl Mix {
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { levels, cues })
+    }
+
+    pub(super) fn validate(&self, loops: usize, cues: usize) -> Result<(), &'static str> {
+        if self.levels.len() != loops || self.cues.iter().any(|(asset, _)| *asset >= cues) {
+            return Err("audio mix does not match the catalog");
+        }
+        Ok(())
+    }
+
+    pub(super) fn admit(&self, loops: usize, cues: usize) -> Result<(), &'static str> {
+        if self.cues.len() > MAX_FRAME_CUES {
+            return Err("frame audio cue admission limit exceeded");
+        }
+        self.validate(loops, cues)
     }
 
     pub fn levels(&self) -> &[f32] {
@@ -107,11 +123,12 @@ impl Mixer {
     }
 
     pub fn apply(&mut self, mix: Mix) -> Result<(), &'static str> {
-        if mix.levels.len() != self.loops.len()
-            || mix.cues.iter().any(|(asset, _)| *asset >= self.cues.len())
-        {
-            return Err("audio mix does not match the catalog");
-        }
+        mix.validate(self.loops.len(), self.cues.len())?;
+        self.apply_validated(mix);
+        Ok(())
+    }
+
+    fn apply_validated(&mut self, mix: Mix) {
         self.targets = mix.levels;
         for (asset, volume) in mix.cues {
             play_sound(
@@ -122,7 +139,6 @@ impl Mixer {
                 },
             );
         }
-        Ok(())
     }
 
     pub fn advance(&mut self, dt: f32) {
@@ -133,6 +149,33 @@ impl Mixer {
                 *level += step;
                 set_sound_volume(sound, *level);
             }
+        }
+    }
+}
+
+// Holds the catalog exclusively until consumed; no catalog replacement can
+// change the meaning of an admitted cue index.
+pub(super) struct PreparedMix<'a> {
+    mixer: Option<&'a mut Mixer>,
+    mix: Mix,
+}
+
+pub(super) fn prepare(
+    mixer: Option<&mut Mixer>,
+    mix: Mix,
+) -> Result<PreparedMix<'_>, Box<dyn Error>> {
+    let (loops, cues) = mixer
+        .as_ref()
+        .map_or((0, 0), |m| (m.loops.len(), m.cues.len()));
+    mix.admit(loops, cues)?;
+    Ok(PreparedMix { mixer, mix })
+}
+
+impl PreparedMix<'_> {
+    pub fn dispatch(self, dt: f32) {
+        if let Some(mixer) = self.mixer {
+            mixer.apply_validated(self.mix);
+            mixer.advance(dt);
         }
     }
 }
