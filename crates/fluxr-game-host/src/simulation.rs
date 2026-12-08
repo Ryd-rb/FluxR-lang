@@ -56,6 +56,9 @@ pub struct Effects {
     camera: Option<bool>,
 }
 impl Effects {
+    pub fn is_rendered(&self) -> bool {
+        self.rendered
+    }
     /// Present only explicitly routed, already committed intents. Headless
     /// callers still validate the complete renderer contract without a device.
     pub(crate) fn present_recorded(&mut self, draws: &[Value]) -> Result<()> {

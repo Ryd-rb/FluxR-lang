@@ -136,6 +136,16 @@ pub struct Observation {
     frozen: Arc<PreparedPhysics>,
 }
 impl Observation {
+    /// Committed immutable component observations; no service invocation, RNG
+    /// consumption or native transaction is needed for an agent query.
+    pub fn entities(&self) -> Vec<serde_json::Value> {
+        self.frozen.arena.iter().map(|(handle, _, logical, e)| {
+            serde_json::json!({"logical_id": logical.to_string(), "handle": handle.to_wire().to_string(),
+                "counter": e.counter, "position": e.position, "velocity": e.velocity,
+                "character": e.character, "grounded": e.grounded,
+                "membership": e.membership, "filter": e.filter})
+        }).collect()
+    }
     /// Retained readers evaluate against their captured native generation. The
     /// original table incarnation is preserved only in a private staging view.
     pub(crate) fn prepare(&self) -> PreparedPhysics {

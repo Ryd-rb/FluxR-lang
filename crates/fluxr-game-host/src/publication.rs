@@ -413,6 +413,23 @@ pub struct Coordinator {
     rejected: u64,
 }
 impl Coordinator {
+    /// A deterministic tool pause/input acknowledgement is a freshness boundary.
+    /// Uses the same retained generation admission and observation publication.
+    pub(crate) fn control_boundary(&mut self) -> Result<()> {
+        self.reserve()?;
+        self.game.world.pin.state_revision = self
+            .game
+            .world
+            .pin
+            .state_revision
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| fault("capacity", "state revision exhausted"))?
+            .to_string();
+        self.refresh(self.active.memory.clone(), self.active.events.clone());
+        Ok(())
+    }
     /// Reuse FLX-017 cancellation and the publication root fence. No worker
     /// execution is awaited; a delayed proposal retains its old task generation.
     pub fn cancel_task(&mut self, id: &str) -> Result<()> {

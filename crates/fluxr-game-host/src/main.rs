@@ -210,6 +210,25 @@ fn main() {
         .skip(1)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
+    if paths
+        .first()
+        .is_some_and(|p| p == std::path::Path::new("--agent-tools"))
+    {
+        let outcome = if (2..=3).contains(&paths.len()) {
+            fluxr_game_host::inspection_transport::serve(paths[1].clone(), paths.get(2).cloned())
+        } else {
+            Err(Fault::new(
+                "invalid_argument",
+                "agent_tools",
+                "usage: --agent-tools GAME.json [STATE_SCHEMA.json]",
+            ))
+        };
+        if let Err(fault) = outcome {
+            emit("fault", json!(fault));
+            std::process::exit(1);
+        }
+        return;
+    }
     if paths.first().is_some_and(|p| {
         p == std::path::Path::new("--headless") || p == std::path::Path::new("--replay")
     }) {

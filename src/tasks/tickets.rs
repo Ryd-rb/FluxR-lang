@@ -35,13 +35,16 @@ pub struct Ticket {
     pub reserved_bytes: usize,
     pub owner: String,
 }
-pub(crate) struct Tickets {
+/// Trusted native owner adapters may reserve cooperative jobs directly. This
+/// registry owns admission/cancellation only: it never invokes a callback or
+/// grants authority to a caller-supplied Context. The adapter authenticates it.
+pub struct Tickets {
     quotas: Quotas,
     sequence: u64,
     records: BTreeMap<u64, Ticket>,
 }
 impl Tickets {
-    pub(crate) fn new(quotas: Quotas) -> Self {
+    pub fn new(quotas: Quotas) -> Self {
         Self {
             quotas,
             sequence: 0,
@@ -67,7 +70,10 @@ impl Tickets {
         let world_count = self
             .records
             .values()
-            .filter(|r| r.context.world.world_id == context.world.world_id)
+            .filter(|r| {
+                r.context.world.session_id == context.world.session_id
+                    && r.context.world.world_id == context.world.world_id
+            })
             .count();
         let used = self
             .records
@@ -83,7 +89,10 @@ impl Tickets {
         let world = self
             .records
             .values()
-            .filter(|r| r.context.world.world_id == context.world.world_id)
+            .filter(|r| {
+                r.context.world.session_id == context.world.session_id
+                    && r.context.world.world_id == context.world.world_id
+            })
             .map(|r| r.reserved_bytes as u128)
             .sum::<u128>();
         if self.records.len() >= self.quotas.tickets

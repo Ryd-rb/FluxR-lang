@@ -5,7 +5,9 @@ mod asset_workers;
 pub mod assets;
 pub mod checkpoint;
 pub mod experiments;
+pub use experiments::inspection;
 pub mod input;
+pub mod inspection_transport;
 pub mod manifest;
 pub mod migration;
 pub mod physics;
@@ -78,6 +80,9 @@ pub fn native_identity() -> String {
         include_bytes!("checkpoint.rs").as_slice(),
         include_bytes!("experiments.rs").as_slice(),
         include_bytes!("experiment_broker.rs").as_slice(),
+        include_bytes!("inspection.rs").as_slice(),
+        include_bytes!("inspection_capture.rs").as_slice(),
+        include_bytes!("inspection_transport.rs").as_slice(),
         include_bytes!("publication_fork.rs").as_slice(),
         include_bytes!("migration.rs").as_slice(),
         include_bytes!("state_schema.rs").as_slice(),
@@ -88,6 +93,7 @@ pub fn native_identity() -> String {
         include_bytes!("../../../src/native_runtime/asset_audio.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/mesh.rs").as_slice(),
         include_bytes!("../../../schemas/game-api-v1.json").as_slice(),
+        include_bytes!("../../../schemas/game-agent-tools-v1.json").as_slice(),
     ] {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
@@ -148,7 +154,8 @@ pub struct CodeRevision {
     pub program_snapshot: String,
     pub modules: Vec<ModulePin>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorldPin {
     pub session_id: String,
     pub world_id: String,

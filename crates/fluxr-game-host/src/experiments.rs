@@ -2,6 +2,8 @@
 //! selects a service registry. Native extensions remain trusted process code.
 #[path = "experiment_broker.rs"]
 pub mod broker;
+#[path = "inspection.rs"]
+pub mod inspection;
 use crate::{
     Fault, Host, Result, WorldPin,
     checkpoint::RollbackMode,
