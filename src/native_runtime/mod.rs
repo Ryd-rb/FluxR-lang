@@ -12,6 +12,7 @@ mod audio;
 mod canvas;
 mod frame_plan;
 mod geometry;
+pub mod game_renderer;
 mod heightfield;
 mod inspection;
 mod mesh;

@@ -1,0 +1,14 @@
+[package]
+name = "fluxr-game-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Build-once persistent native host for checked FluxR games"
+
+[dependencies]
+fluxr = { path = "../..", features = ["native-runtime"] }
+macroquad = { version = "0.4.16", default-features = false, features = ["audio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

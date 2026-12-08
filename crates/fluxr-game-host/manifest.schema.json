@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fluxr:game-host:manifest:v1",
+  "title": "FluxR persistent primitive game manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest_version", "profile", "abi_version", "source", "asset_root", "asset_catalog", "state_schema_id", "required_capabilities", "frame_instructions", "frame_cells"],
+  "properties": {
+    "manifest_version": {"const": 1},
+    "profile": {"const": "fluxr-game-host-v1"},
+    "abi_version": {"const": "fluxr-game-abi-v1"},
+    "native_identity": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+    "source": {"type": "string", "minLength": 1},
+    "asset_root": {"type": "string", "minLength": 1},
+    "asset_catalog": {"type": "string", "minLength": 1},
+    "state_schema_id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}@v[1-9][0-9]{0,3}$"},
+    "required_capabilities": {"type": "array", "maxItems": 2, "uniqueItems": true, "items": {"enum": ["render.primitives", "game_input_snapshot"]}},
+    "frame_instructions": {"type": "integer", "minimum": 1, "maximum": 1000000},
+    "frame_cells": {"type": "integer", "minimum": 1, "maximum": 1000000}
+  }
+}

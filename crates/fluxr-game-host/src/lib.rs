@@ -1,0 +1,568 @@
+//! One process, one native window, consecutive checked-source sessions.
+//! No compiler subprocesses, generated projects or live code replacement.
+pub mod manifest;
+mod services;
+
+use fluxr::{
+    collaboration::Snapshot,
+    game_api::{ABI_VERSION, ApiError, Handle, Kind, Owner},
+    runtime::{ModuleInfo, ModuleSnapshot, PreparedExport, Runtime, RuntimeError},
+    structured::{Limits, SourceDocument, Type, Value, Workspace},
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub const HOST_PROFILE: &str = "fluxr-game-host-v1";
+pub const CAPABILITIES: &[&str] = &["render.primitives", "game_input_snapshot"];
+pub type Result<T> = std::result::Result<T, Fault>;
+
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Identity of compiled native adapter sources and the generated API descriptor.
+/// Checked source cannot introduce any new native item into this executable.
+pub fn native_identity() -> String {
+    let mut hash = Sha256::new();
+    for bytes in [
+        include_bytes!("services.rs").as_slice(),
+        include_bytes!("../../../src/native_runtime/game_renderer.rs").as_slice(),
+        include_bytes!("../../../schemas/game-api-v1.json").as_slice(),
+    ] {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    format!("{:x}", hash.finalize())
+}
+
+pub fn capabilities() -> serde_json::Value {
+    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES})
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Fault {
+    pub code: String,
+    pub stage: String,
+    pub message: String,
+    pub committed: bool,
+    pub committed_tick: u64,
+}
+impl Fault {
+    pub fn new(code: &str, stage: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            stage: stage.into(),
+            message: message.into(),
+            committed: false,
+            committed_tick: 0,
+        }
+    }
+    fn runtime(e: RuntimeError) -> Self {
+        Self::new(&e.code, "vm", e.message)
+    }
+    fn checked(e: fluxr::Error) -> Self {
+        Self::new("checked", "check", e.to_string())
+    }
+    fn api(e: ApiError) -> Self {
+        Self::new(e.code(), "services", e.to_string())
+    }
+}
+impl std::fmt::Display for Fault {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} at {}: {}", self.code, self.stage, self.message)
+    }
+}
+impl std::error::Error for Fault {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModulePin {
+    pub name: String,
+    pub revision: String,
+    pub source_sha256: String,
+    pub native_digest: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CodeRevision {
+    pub program_snapshot: String,
+    pub modules: Vec<ModulePin>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorldPin {
+    pub session_id: String,
+    pub world_id: String,
+    pub code_revision: CodeRevision,
+    pub publication_epoch: String,
+    pub state_revision: String,
+    pub tick: String,
+    pub state_schema_id: String,
+    pub asset_revision: String,
+    pub resource_generation: String,
+    pub abi_version: String,
+}
+
+/// Retains the exact runtime snapshot and authored bytes. Prepared execution
+/// borrows this generation, never a later lookup by module name.
+pub struct CodeGeneration {
+    snapshot: ModuleSnapshot,
+    owner: Owner,
+    pub source: String,
+    pub state_descriptor: Vec<u8>,
+}
+
+/// Single-owner root; there is no concurrent publication interface in v1.
+/// FLX-014/018 extend this boundary rather than creating another state registry.
+pub struct WorldGeneration {
+    pin: WorldPin,
+    state: Value,
+    tick: u64,
+    alive: Arc<AtomicBool>,
+}
+
+pub struct Game {
+    pub code: CodeGeneration,
+    pub world: WorldGeneration,
+    pub assets: manifest::Assets,
+    services: Arc<Mutex<services::Services>>,
+    limits: Limits,
+    stopped: bool,
+}
+
+pub struct Host {
+    session_id: String,
+    next_world: u64,
+    shutdown: bool,
+    active: Option<(Weak<AtomicBool>, Weak<Mutex<services::Services>>)>,
+    schemas: BTreeMap<String, String>,
+}
+static NEXT_HOST: AtomicU64 = AtomicU64::new(1);
+
+impl Default for Host {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Host {
+    pub fn new() -> Self {
+        let serial = NEXT_HOST
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .expect("host identity capacity exhausted");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        Self {
+            session_id: format!("s_{:x}_{nanos:x}_{serial:x}", std::process::id()),
+            next_world: 1,
+            shutdown: false,
+            active: None,
+            schemas: BTreeMap::new(),
+        }
+    }
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+    pub fn shutdown(&mut self) {
+        self.shutdown = true;
+        if let Some((alive, services)) = self.active.take() {
+            if let Some(alive) = alive.upgrade() {
+                alive.store(false, Ordering::Release);
+            }
+            if let Some(services) = services.upgrade() {
+                if let Ok(mut services) = services.lock() {
+                    services.resources.expire();
+                }
+            }
+        }
+    }
+    pub fn load(&mut self, path: &Path) -> Result<Game> {
+        if self.shutdown {
+            return Err(Fault::new("shutdown", "load", "host has shut down"));
+        }
+        if self
+            .active
+            .as_ref()
+            .and_then(|(alive, _)| alive.upgrade())
+            .is_some_and(|alive| alive.load(Ordering::Acquire))
+        {
+            return Err(Fault::new(
+                "active_session",
+                "load",
+                "stop the current game before loading another; active replacement belongs to FLX-018",
+            ));
+        }
+        let world = self.next_world;
+        self.next_world = world
+            .checked_add(1)
+            .ok_or_else(|| Fault::new("exhausted", "load", "world identities exhausted"))?;
+        // Failed admissions consume the ID too. No removed identity is reused.
+        let (manifest, source, assets) = manifest::Manifest::load(path)?;
+        let doc = SourceDocument::parse_named(&manifest.source.to_string_lossy(), &source)
+            .map_err(Fault::checked)?;
+        if doc.has_native_items() {
+            return Err(Fault::new(
+                "native_identity",
+                "load",
+                "source contains native extensions absent from this host; build a matching native host explicitly",
+            ));
+        }
+        let owner = Owner {
+            session_id: self.session_id.clone(),
+            world_id: format!("w_{world}"),
+            resource_generation: 1,
+        };
+        let services = Arc::new(Mutex::new(services::Services::new(owner.clone())?));
+        let runtime = Runtime::new();
+        services::register(&runtime, &services)?;
+        let info = runtime
+            .install("game", None, &source)
+            .map_err(Fault::runtime)?;
+        validate_entries(&doc, &info)?;
+        for service in info.host_requirements.keys() {
+            if !manifest.required_capabilities.contains(service) {
+                return Err(Fault::new(
+                    "capability",
+                    "load",
+                    format!("service {service} must be declared in required_capabilities"),
+                ));
+            }
+        }
+        if !manifest
+            .required_capabilities
+            .iter()
+            .any(|s| s == "render.primitives")
+        {
+            return Err(Fault::new(
+                "capability",
+                "load",
+                "render.primitives must be declared",
+            ));
+        }
+        let snapshot = runtime.snapshot("game").map_err(Fault::runtime)?;
+        let limits = Limits {
+            instructions: manifest.frame_instructions,
+            cells: manifest.frame_cells,
+            frames: 64,
+        };
+        let init = snapshot
+            .prepare_export("game_init")
+            .map_err(Fault::runtime)?;
+        let state = init.call(&[], &[], limits).map_err(Fault::runtime)?.value;
+        // Prepare the frame export before activation; `PreparedGame` retains it
+        // across every logical step of this session.
+        snapshot
+            .prepare_export("game_frame")
+            .map_err(Fault::runtime)?;
+        let program_snapshot = Snapshot::new(doc.source.clone(), vec![])
+            .map_err(Fault::checked)?
+            .id()
+            .to_string();
+        let state_descriptor = state_descriptor(&doc, &info.exports["game_init"].1);
+        let descriptor_digest = digest(&state_descriptor);
+        if self
+            .schemas
+            .get(&manifest.state_schema_id)
+            .is_some_and(|known| known != &descriptor_digest)
+        {
+            return Err(Fault::new(
+                "state_schema",
+                "load",
+                "state schema ID is already bound to another descriptor; use a new versioned schema ID",
+            ));
+        }
+        if self.schemas.len() >= 1024 && !self.schemas.contains_key(&manifest.state_schema_id) {
+            return Err(Fault::new(
+                "capacity",
+                "load",
+                "1024 retained schema identities exhausted",
+            ));
+        }
+        let pin = WorldPin {
+            session_id: owner.session_id.clone(),
+            world_id: owner.world_id.clone(),
+            code_revision: CodeRevision {
+                program_snapshot,
+                modules: vec![ModulePin {
+                    name: info.name,
+                    revision: info.revision.to_string(),
+                    source_sha256: info.source_sha256,
+                    native_digest: info.native_digest,
+                }],
+            },
+            publication_epoch: "1".into(),
+            state_revision: "0".into(),
+            tick: "0".into(),
+            state_schema_id: manifest.state_schema_id,
+            asset_revision: digest(&assets.catalog),
+            resource_generation: "1".into(),
+            abi_version: ABI_VERSION.into(),
+        };
+        let alive = Arc::new(AtomicBool::new(true));
+        self.active = Some((Arc::downgrade(&alive), Arc::downgrade(&services)));
+        self.schemas
+            .insert(pin.state_schema_id.clone(), descriptor_digest);
+        Ok(Game {
+            code: CodeGeneration {
+                snapshot,
+                owner,
+                source,
+                state_descriptor,
+            },
+            world: WorldGeneration {
+                pin,
+                state,
+                tick: 0,
+                alive,
+            },
+            assets,
+            services,
+            limits,
+            stopped: false,
+        })
+    }
+}
+
+fn validate_entries(doc: &SourceDocument, info: &ModuleInfo) -> Result<()> {
+    let bad = || {
+        Fault::new(
+            "entry_signature",
+            "load",
+            "expected game_init() -> State and game_frame(State) -> Frame {state: State, draws: list enum Draw, close: bool}; no module inputs",
+        )
+    };
+    let init = info.exports.get("game_init").ok_or_else(bad)?;
+    let frame = info.exports.get("game_frame").ok_or_else(bad)?;
+    if !init.0.is_empty()
+        || frame.0 != [init.1.clone()]
+        || frame.1 != Type::Record("Frame".into())
+        || !info.inputs.is_empty()
+    {
+        return Err(bad());
+    }
+    let record = doc
+        .source
+        .records
+        .iter()
+        .find(|r| r.name == "Frame")
+        .ok_or_else(bad)?;
+    if record
+        .fields
+        .iter()
+        .map(|b| (&*b.name, b.ty.clone()))
+        .collect::<Vec<_>>()
+        != [
+            ("state", init.1.clone()),
+            ("draws", Type::List(Box::new(Type::Enum("Draw".into())))),
+            ("close", Type::Bool),
+        ]
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+fn state_descriptor(doc: &SourceDocument, state: &Type) -> Vec<u8> {
+    // Retain exactly the reachable state type graph. Adding an unrelated render
+    // declaration is a checked-source edit, not an implicit state-schema change.
+    let mut pending = vec![state.clone()];
+    let mut seen = BTreeSet::new();
+    let mut records = BTreeMap::new();
+    let mut enums = BTreeMap::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Type::List(element) => pending.push(*element),
+            Type::Record(name) if seen.insert((false, name.clone())) => {
+                let record = doc
+                    .source
+                    .records
+                    .iter()
+                    .find(|r| r.name == name)
+                    .expect("checked record");
+                pending.extend(record.fields.iter().map(|b| b.ty.clone()));
+                records.insert(name, record);
+            }
+            Type::Enum(name) if seen.insert((true, name.clone())) => {
+                let enumeration = doc
+                    .source
+                    .enums
+                    .iter()
+                    .find(|e| e.name == name)
+                    .expect("checked enum");
+                pending.extend(
+                    enumeration
+                        .variants
+                        .iter()
+                        .filter_map(|v| v.payload.clone()),
+                );
+                enums.insert(name, enumeration);
+            }
+            _ => (),
+        }
+    }
+    serde_json::to_vec(&(state, records, enums)).expect("serializable checked types")
+}
+
+pub struct PreparedGame<'a> {
+    frame: PreparedExport<'a>,
+    limits: Limits,
+    workspace: Workspace,
+    source_sha256: String,
+    owner: Owner,
+}
+pub struct CandidateFrame {
+    state: Value,
+    pub draws: Arc<Vec<Value>>,
+    pub close: bool,
+    base: WorldPin,
+}
+impl CodeGeneration {
+    pub fn prepare(&self, limits: Limits) -> Result<PreparedGame<'_>> {
+        Ok(PreparedGame {
+            frame: self
+                .snapshot
+                .prepare_export("game_frame")
+                .map_err(Fault::runtime)?,
+            limits,
+            workspace: Workspace::default(),
+            source_sha256: self.snapshot.info().map_err(Fault::runtime)?.source_sha256,
+            owner: self.owner.clone(),
+        })
+    }
+}
+impl PreparedGame<'_> {
+    pub fn evaluate(&mut self, world: &WorldGeneration) -> Result<CandidateFrame> {
+        if !world.alive.load(Ordering::Acquire) {
+            return Err(Fault::new("stopped", "vm", "session has stopped"));
+        }
+        if world.pin.code_revision.modules[0].source_sha256 != self.source_sha256
+            || world.pin.session_id != self.owner.session_id
+            || world.pin.world_id != self.owner.world_id
+        {
+            return Err(Fault::new(
+                "code_identity",
+                "vm",
+                "prepared export belongs to a different generation",
+            ));
+        }
+        let value = self
+            .frame
+            .call_with(
+                &[],
+                std::slice::from_ref(&world.state),
+                self.limits,
+                &mut self.workspace,
+            )
+            .map_err(|e| {
+                let mut fault = Fault::runtime(e);
+                fault.committed_tick = world.tick;
+                fault
+            })?
+            .value;
+        let Value::Record(fields) = value else {
+            return Err(Fault::new("frame", "decode", "expected Frame record"));
+        };
+        let [state, Value::List(draws), Value::Bool(close)] = fields.as_ref() else {
+            return Err(Fault::new("frame", "decode", "invalid Frame fields"));
+        };
+        Ok(CandidateFrame {
+            state: state.clone(),
+            draws: draws.clone(),
+            close: *close,
+            base: world.pin.clone(),
+        })
+    }
+}
+impl WorldGeneration {
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+    pub fn pin(&self) -> &WorldPin {
+        &self.pin
+    }
+    pub fn state(&self) -> &Value {
+        &self.state
+    }
+    /// Admission tokens must be obtained before this single-owner root update.
+    /// The caller dispatches them after commit, once, without reevaluation.
+    pub fn commit(&mut self, candidate: CandidateFrame) -> Result<bool> {
+        if !self.alive.load(Ordering::Acquire) {
+            return Err(Fault::new("stopped", "commit", "session has stopped"));
+        }
+        if candidate.base != self.pin {
+            return Err(Fault::new(
+                "stale_result",
+                "commit",
+                "candidate was computed from a different world generation",
+            ));
+        }
+        let next = self
+            .tick
+            .checked_add(1)
+            .ok_or_else(|| Fault::new("exhausted", "commit", "tick exhausted"))?;
+        self.state = candidate.state;
+        self.tick = next;
+        self.pin.tick = next.to_string();
+        self.pin.state_revision = next.to_string();
+        Ok(candidate.close)
+    }
+}
+impl Game {
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+    pub fn begin_step(&self, input: [f32; 4]) -> Result<()> {
+        if self.stopped || !self.world.alive.load(Ordering::Acquire) {
+            return Err(Fault::new("stopped", "input", "session has stopped"));
+        }
+        self.services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "input", "service lock poisoned"))?
+            .begin(input)
+    }
+    pub fn resource_handle(&self) -> Handle {
+        self.services.lock().expect("host-owned services").primitive
+    }
+    pub fn retained_resource_bytes(&self) -> usize {
+        self.services
+            .lock()
+            .expect("host-owned services")
+            .resources
+            .retained_bytes()
+    }
+    pub fn validate_resource(&self, handle: Handle) -> Result<()> {
+        self.services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "services", "service lock poisoned"))?
+            .resources
+            .get(handle, Kind::Asset)
+            .map(|_| ())
+            .map_err(Fault::api)
+    }
+    pub fn stop(&mut self) {
+        if !self.stopped {
+            self.world.alive.store(false, Ordering::Release);
+            if let Ok(mut services) = self.services.lock() {
+                services.resources.expire();
+            }
+            self.stopped = true;
+        }
+    }
+}
+impl Drop for Game {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}

@@ -1,0 +1,15 @@
+fluxr 1
+rec Point 3 x int y int z int
+rec Camera 6 eye record Point target record Point up record Point fov float near float far float
+rec Box 3 at record Point size record Point color int
+enum Draw 8 Clear int Reserved1 none Reserved2 none Reserved3 none Camera record Camera Box record Box Reserved6 none Overlay none
+rec Frame 3 state int draws list enum Draw close bool
+pub game_init 0 int ret 0
+pub game_frame 1 state int record Frame do 1 axes list float 2
+  set axes host game_input_snapshot list float 0
+  ret new Frame 3 add state 1 list enum Draw 4
+    wrap Draw Clear 270544895
+    wrap Draw Camera new Camera 6 new Point 3 0 0 5 new Point 3 0 0 0 new Point 3 0 1 0 1f 0.1f 100f
+    wrap Draw Box new Box 3 new Point 3 rem state 2 0 0 new Point 3 1 1 1 1084293119
+    tag Draw Overlay
+    le 2 state
