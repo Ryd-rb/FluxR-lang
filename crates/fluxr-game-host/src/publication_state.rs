@@ -8,6 +8,8 @@ use crate::{
     state_schema::Schema,
 };
 use fluxr::game_api::{Owner, ServiceLifecycle, conformance::MemoryService};
+#[path = "publication_fork.rs"]
+mod fork;
 
 const MAX_TRANSITION_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TRANSITION_FUEL: u64 = 4_000_000;
@@ -50,6 +52,9 @@ impl Control {
 pub struct RetainedCheckpoint {
     bytes: Vec<u8>,
     root: Arc<Generation>,
+    assets: crate::manifest::Assets,
+    limits: fluxr::structured::Limits,
+    state_entities: Arc<Vec<Vec<usize>>>,
 }
 pub type Checkpoint = Arc<Entry<RetainedCheckpoint>>;
 impl RetainedCheckpoint {
@@ -359,6 +364,16 @@ impl Coordinator {
         self.refresh(self.active.memory.clone(), self.active.events.clone());
         Ok(output)
     }
+    pub(crate) fn mute_conformance_jobs(&mut self) -> Result<()> {
+        let permissions = fluxr::game_api::descriptors()
+            .into_iter()
+            .filter(|d| !matches!(d.permission, "assets" | "jobs" | "audio"))
+            .map(|d| d.permission.to_owned());
+        if let Some(provider) = self.checkpoints.provider.as_mut() {
+            provider.set_permissions(permissions).map_err(Fault::api)?;
+        }
+        Ok(())
+    }
     /// Reserve BEFORE dispatching an external effect; refusal means do not emit.
     /// A returned ID is conservatively considered irreversible even if dispatch
     /// later fails. The bounded ledger is never replaced by checkpoint contents.
@@ -483,6 +498,9 @@ impl Coordinator {
             RetainedCheckpoint {
                 bytes,
                 root: self.active.clone(),
+                assets: self.game.assets.clone(),
+                limits: self.game.limits,
+                state_entities: self.game.world.state_entities.clone(),
             },
             charge,
         )

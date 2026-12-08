@@ -34,6 +34,7 @@ struct Catalog {
     resources: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct Assets {
     pub root: PathBuf,
     pub catalog: Vec<u8>,

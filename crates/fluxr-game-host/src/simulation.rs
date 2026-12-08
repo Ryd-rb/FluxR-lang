@@ -56,6 +56,21 @@ pub struct Effects {
     camera: Option<bool>,
 }
 impl Effects {
+    /// Present only explicitly routed, already committed intents. Headless
+    /// callers still validate the complete renderer contract without a device.
+    pub(crate) fn present_recorded(&mut self, draws: &[Value]) -> Result<()> {
+        if self.rendered {
+            self.renderer
+                .prepare(draws)
+                .and_then(|r| r.dispatch())
+                .map(|_| ())
+                .map_err(|e| Fault::new("effect_dispatch", "presentation", e.to_string()))
+        } else {
+            self.renderer
+                .validate(draws)
+                .map_err(|e| Fault::new("render_prepare", "presentation", e.to_string()))
+        }
+    }
     /// Call between ticks/presentations with a complete generation. The renderer
     /// owns a pin until replacement, preserving prepared queue lifetimes.
     pub fn bind_asset(&mut self, pin: &crate::assets::Pin, slot: usize) -> Result<()> {

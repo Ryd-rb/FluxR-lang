@@ -1,9 +1,10 @@
-//! One process, one native window, consecutive checked-source sessions.
+//! One process, one native window, consecutive or logically isolated worlds.
 //! No compiler subprocesses or generated projects. Explicit live publication
 //! uses the same generation boundary through the publication coordinator.
 mod asset_workers;
 pub mod assets;
 pub mod checkpoint;
+pub mod experiments;
 pub mod input;
 pub mod manifest;
 pub mod migration;
@@ -75,6 +76,9 @@ pub fn native_identity() -> String {
         include_bytes!("publication.rs").as_slice(),
         include_bytes!("publication_state.rs").as_slice(),
         include_bytes!("checkpoint.rs").as_slice(),
+        include_bytes!("experiments.rs").as_slice(),
+        include_bytes!("experiment_broker.rs").as_slice(),
+        include_bytes!("publication_fork.rs").as_slice(),
         include_bytes!("migration.rs").as_slice(),
         include_bytes!("state_schema.rs").as_slice(),
         include_bytes!("retention.rs").as_slice(),
@@ -92,7 +96,7 @@ pub fn native_identity() -> String {
 }
 
 pub fn capabilities() -> serde_json::Value {
-    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities()})
+    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities(), "experiments": experiments::capabilities()})
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -268,6 +272,23 @@ impl Host {
         self.load_seeded(path, 1)
     }
     pub fn load_seeded(&mut self, path: &Path, seed: u64) -> Result<Game> {
+        self.load_seeded_with_bounds(path, seed, None)
+    }
+    pub(crate) fn load_seeded_bounded(
+        &mut self,
+        path: &Path,
+        seed: u64,
+        limits: Limits,
+        asset_bytes: usize,
+    ) -> Result<Game> {
+        self.load_seeded_with_bounds(path, seed, Some((limits, asset_bytes)))
+    }
+    fn load_seeded_with_bounds(
+        &mut self,
+        path: &Path,
+        seed: u64,
+        bounds: Option<(Limits, usize)>,
+    ) -> Result<Game> {
         if seed == 0 {
             return Err(Fault::new(
                 "seed",
@@ -296,6 +317,18 @@ impl Host {
             .ok_or_else(|| Fault::new("exhausted", "load", "world identities exhausted"))?;
         // Failed admissions consume the ID too. No removed identity is reused.
         let (manifest, source, assets) = manifest::Manifest::load(path)?;
+        if bounds.is_some_and(|(limits, bytes)| {
+            manifest.frame_instructions > limits.instructions
+                || manifest.frame_cells > limits.cells
+                || limits.frames < 64
+                || assets.catalog.len() > bytes
+        }) {
+            return Err(Fault::new(
+                "resource_limit",
+                "load",
+                "manifest exceeds experiment reservation before initialization",
+            ));
+        }
         let doc = SourceDocument::parse_named(&manifest.source.to_string_lossy(), &source)
             .map_err(Fault::checked)?;
         if doc.has_native_items() {

@@ -398,7 +398,7 @@ pub struct Inspection {
 
 pub struct Coordinator {
     checkpoints: state::Control,
-    game: Game,
+    pub(crate) game: Game,
     program: VersionedProgram,
     active: Arc<Generation>,
     history: Vec<Weak<Generation>>,
@@ -413,6 +413,18 @@ pub struct Coordinator {
     rejected: u64,
 }
 impl Coordinator {
+    /// Reuse FLX-017 cancellation and the publication root fence. No worker
+    /// execution is awaited; a delayed proposal retains its old task generation.
+    pub fn cancel_task(&mut self, id: &str) -> Result<()> {
+        self.reserve()?;
+        self.tasks
+            .get_mut(id)
+            .ok_or_else(|| fault("missing", "task"))?
+            .cancel()
+            .map_err(task_fault)?;
+        self.refresh(self.active.memory.clone(), self.active.events.clone());
+        Ok(())
+    }
     pub fn handle(&mut self, request: ControlRequest) -> serde_json::Value {
         match request {
             ControlRequest::Inspect {} => serde_json::to_value(self.inspect()).expect("inspection"),
