@@ -128,6 +128,31 @@ class TransportTests(unittest.TestCase):
         finally:
             mux.close()
 
+    def test_unknown_connect_closes_socket_and_sends_authenticated_cleanup(self):
+        class UnknownConnect:
+            disconnected = threading.Event()
+            def request(self, request, timeout=30):
+                if request["action"]["kind"] == "disconnect":
+                    self.disconnected.set()
+                return client.failure("outcome_unknown", "fixture reply lost")
+        host = UnknownConnect()
+        server = client.LocalBroker(("127.0.0.1", 0), host)
+        thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01))
+        thread.start()
+        try:
+            sock = client.socket.create_connection(server.server_address, timeout=5)
+            with sock, sock.makefile("rb") as stream:
+                request = envelope(0)
+                request["action"] = dict(kind="connect")
+                sock.sendall(json.dumps(request).encode() + b"\n")
+                self.assertEqual(json.loads(stream.readline())["error"]["code"], "outcome_unknown")
+                self.assertTrue(host.disconnected.wait(5))
+                self.assertEqual(stream.readline(), b"")
+            with server.author_lock:
+                self.assertFalse(server.authors)
+        finally:
+            server.shutdown(); server.server_close(); thread.join(5)
+
     def test_socket_loss_sends_authenticated_disconnect_cleanup(self):
         fake = FakeHost()
         mux = self.mux(fake)
