@@ -999,4 +999,35 @@ fn schema_identity_cannot_silently_change_descriptor() {
         .fingerprint()
         .is_err()
     );
+    let second = c
+        .admit_task(
+            "step".into(),
+            StateSchema {
+                id: "counter@v1".into(),
+                tag: 99,
+                cells: 1,
+            },
+            State {
+                schema_id: "counter@v1".into(),
+                cells: vec![0],
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let first = c
+        .generation()
+        .tasks
+        .keys()
+        .find(|t| *t != &second)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        c.configure_checkpoints(
+            old_schema(),
+            BTreeMap::from([(first, task_old()), (second, task_old())])
+        )
+        .unwrap_err()
+        .code,
+        "schema_identity_conflict"
+    );
 }

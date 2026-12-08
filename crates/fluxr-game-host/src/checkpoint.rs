@@ -174,6 +174,15 @@ impl Data {
                 return Err(corrupt());
             }
             let shape = self.task_shapes.get(id).ok_or_else(corrupt)?;
+            t.schema.validate().map_err(|_| corrupt())?;
+            if shape.id != t.schema.id
+                || t.cells.len() != t.schema.cells
+                || t.terminal
+                    .as_ref()
+                    .is_some_and(|s| s.len() != t.schema.cells)
+            {
+                return Err(corrupt());
+            }
             shape.validate(&task_value(&t.cells))?;
             if let Some(cells) = &t.terminal {
                 shape.validate(&task_value(cells))?;

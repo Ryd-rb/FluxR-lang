@@ -275,7 +275,7 @@ impl Coordinator {
             bind_schema(
                 &mut bindings,
                 format!("task/{}/{}", self.tasks[id].export(), shape.id),
-                shape.fingerprint()?,
+                task_binding(shape, self.tasks[id].schema())?,
             )?;
         }
         self.checkpoints.schema_bindings = bindings;
@@ -637,7 +637,7 @@ impl Coordinator {
             bind_schema(
                 &mut bindings,
                 format!("task/{}/{}", image.export, image.schema.id),
-                data.task_shapes[id].fingerprint()?,
+                task_binding(&data.task_shapes[id], &image.schema)?,
             )?;
         }
         if !self
@@ -869,6 +869,11 @@ impl Coordinator {
             irreversible_effects_since_checkpoint: effects,
         })
     }
+}
+fn task_binding(shape: &Schema, descriptor: &tasks::step::StateSchema) -> Result<String> {
+    let bytes = serde_json::to_vec(&(tasks::step::STEP_CODEC, shape.fingerprint()?, descriptor))
+        .map_err(|_| fault("state_schema", "task descriptor encoding"))?;
+    Ok(crate::digest(&bytes))
 }
 fn bind_schema(
     bindings: &mut BTreeMap<String, String>,

@@ -80,6 +80,6 @@ fn main() {
     }
     println!(
         "{}",
-        serde_json::json!({"scope":"successful pure record migration API vs Rust Value transform; same schema validation/cancellation, allocation and output; excludes preparation, coordinator publication and devices","target":env!("FLUXR_BUILD_TARGET"),"profile":"release","iterations_per_sample":n,"checked_ns_per_call":checked_ns,"rust_ns_per_call":rust_ns,"claim":"supporting matched kernel evidence only"})
+        serde_json::json!({"scope":"successful pure record migration API vs Rust Value transform; same schema validation/cancellation and owned output construction; excludes preparation, coordinator publication and devices","target":env!("FLUXR_BUILD_TARGET"),"profile":"release","iterations_per_sample":n,"checked_ns_per_call":checked_ns,"rust_ns_per_call":rust_ns,"claim":"supporting matched kernel evidence only"})
     );
 }
