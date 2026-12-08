@@ -113,6 +113,8 @@ fn declaration_checks_keep_the_original_declaration_scope() {
 
 #[test]
 fn source_map_sugar_entries_are_finalized_valid_original_spans() {
+    let empty = SourceDocument::parse_named("empty.fluxr", "fluxr 1\n").unwrap();
+    assert_eq!(empty.source_map().identities()[0].document, "empty.fluxr");
     let text = "fluxr 1\nfn sum 2 a int b int int ret add a b\npub main 0 list uint do 1 x int 4 set x @build sum 1 2 0 1 2 next x bump x 1 ret @text r#\"雪\"#";
     let document = SourceDocument::parse(text).unwrap();
     let functions = document.source_map().functions();
@@ -417,6 +419,28 @@ fn revision_is_retained_and_mutated_source_loses_stale_provenance() {
             .document,
         "scene.fluxr"
     );
+}
+
+#[test]
+fn unchecked_ast_mutation_is_bounded_before_source_map_hashing() {
+    use fluxr::structured::{Expr, Stmt, Unary};
+    let mut document = SourceDocument::parse("fluxr 1\npub main 0 bool ret true").unwrap();
+    let mut expr = Expr::Bool { value: true };
+    for _ in 0..256 {
+        expr = Expr::Unary {
+            kind: Unary::Not,
+            value: Box::new(expr),
+        };
+    }
+    document.source.functions[0].body = vec![Stmt::Return { value: expr }];
+    let mapped_error = document.compile().unwrap_err();
+    let plain_error = Module::compile(document.source).unwrap_err();
+    assert_eq!(mapped_error, plain_error);
+    assert_eq!(
+        mapped_error.to_string(),
+        "expression nesting limit exceeded"
+    );
+    assert!(mapped_error.diagnostic().unwrap().primary().is_none());
 }
 
 #[test]

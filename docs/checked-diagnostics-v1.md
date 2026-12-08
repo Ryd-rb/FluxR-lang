@@ -39,6 +39,10 @@ locations. Encoding and decoding intentionally discard maps. Entry-module
 linking retains each helper's original document identity and spans. Module
 handles and prepared calls own or borrow immutable compiled code, so source
 lookups never consult a replacement by module name.
+Fingerprint validation first bounds unchecked AST traversal to 96 nesting
+levels and 131,072 statement/expression entries, with the released declaration,
+binding and type-depth bounds. Exceeding these bounds disables the map; the
+ordinary checker still determines the first failure and its legacy text.
 
 The mapping policy is:
 

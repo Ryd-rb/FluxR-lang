@@ -1,6 +1,6 @@
 //! Additive checked diagnostics. UTF-8 bytes, not scalar or UTF-16 columns,
 //! are authoritative. All spans are half open; `[len,len)` represents EOF.
-use super::{Expr, Source, Stmt};
+use super::{Expr, Source, Stmt, Type};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
@@ -251,6 +251,7 @@ impl FunctionSource {
 /// At most 65536 source nodes per document; linked input is bounded to 8 MiB.
 #[derive(Clone, Debug)]
 pub struct SourceMap {
+    pub(crate) origin: Option<Arc<SourceIdentity>>,
     pub(crate) fingerprint: [u8; 32],
     pub(crate) functions: Vec<FunctionSource>,
     pub(crate) inputs: Vec<SourceLocation>,
@@ -262,16 +263,23 @@ impl SourceMap {
         &self.functions
     }
     pub fn identities(&self) -> Vec<Arc<SourceIdentity>> {
-        let mut identities = Vec::new();
-        for f in &self.functions {
-            if !identities.contains(&f.identity) {
-                identities.push(f.identity.clone());
+        let mut identities: Vec<_> = self.origin.iter().cloned().collect();
+        for identity in self.functions.iter().map(|f| &f.identity).chain(
+            self.inputs
+                .iter()
+                .chain(&self.records)
+                .chain(&self.enums)
+                .map(|p| &p.source),
+        ) {
+            if !identities.contains(identity) {
+                identities.push(identity.clone());
             }
         }
         identities
     }
     pub(crate) fn bind(source: &Source, functions: Vec<FunctionSource>) -> Self {
         Self {
+            origin: None,
             fingerprint: super::compile::source_fingerprint(source),
             functions,
             inputs: Vec::new(),
@@ -286,7 +294,11 @@ impl SourceMap {
         })
     }
     pub(crate) fn matches(&self, source: &Source) -> bool {
-        self.fingerprint == super::compile::source_fingerprint(source)
+        // Public SourceDocument::source can be replaced by an unchecked AST.
+        // Bound traversal before hashing it; rejection still belongs to the
+        // existing checker, with its original ordering and error text.
+        bounded_source(source)
+            && self.fingerprint == super::compile::source_fingerprint(source)
             && self.functions.len() == source.functions.len()
     }
     pub(crate) fn locations(&self, source: &Source) -> BTreeMap<NodeKey, SourceLocation> {
@@ -297,7 +309,10 @@ impl SourceMap {
         for (f, provenance) in source.functions.iter().zip(&self.functions) {
             let mut pointers = Vec::new();
             for stmt in &f.body {
-                walk_stmt(stmt, &mut pointers);
+                if !walk_stmt(stmt, &mut pointers, 0) {
+                    pointers.clear();
+                    break;
+                }
             }
             // A mismatch degrades the whole function rather than shifting spans.
             if pointers.len() != provenance.nodes.len() {
@@ -323,69 +338,125 @@ pub(crate) fn expr_key(expr: &Expr) -> NodeKey {
 pub(crate) fn stmt_key(stmt: &Stmt) -> NodeKey {
     (true, stmt as *const Stmt as usize)
 }
-fn walk_stmt(stmt: &Stmt, out: &mut Vec<NodeKey>) {
+fn bounded_type(ty: &Type, depth: usize) -> bool {
+    if depth >= 32 {
+        return false;
+    }
+    match ty {
+        Type::List(element) => bounded_type(element, depth + 1),
+        _ => true,
+    }
+}
+fn bounded_source(source: &Source) -> bool {
+    if source.functions.len() > 512
+        || source.records.len() + source.enums.len() > 512
+        || source.inputs.len() > 256
+    {
+        return false;
+    }
+    let mut pointers = Vec::new();
+    let binding = |b: &super::Binding| bounded_type(&b.ty, 0);
+    if !source.inputs.iter().all(binding) {
+        return false;
+    }
+    for r in &source.records {
+        if r.fields.len() > 256 || !r.fields.iter().all(binding) {
+            return false;
+        }
+    }
+    for e in &source.enums {
+        if e.variants.len() > 256
+            || !e
+                .variants
+                .iter()
+                .all(|v| v.payload.as_ref().is_none_or(|t| bounded_type(t, 0)))
+        {
+            return false;
+        }
+    }
+    for f in &source.functions {
+        if f.params.len() + f.locals.len() > 256
+            || !f.params.iter().chain(&f.locals).all(binding)
+            || !bounded_type(&f.result, 0)
+        {
+            return false;
+        }
+        if !f.body.iter().all(|s| walk_stmt(s, &mut pointers, 0)) {
+            return false;
+        }
+    }
+    true
+}
+fn walk_stmt(stmt: &Stmt, out: &mut Vec<NodeKey>, depth: usize) -> bool {
+    if depth >= 96 || out.len() >= 131_072 {
+        return false;
+    }
     out.push(stmt_key(stmt));
     match stmt {
         Stmt::Set { value, .. }
         | Stmt::SetField { value, .. }
         | Stmt::Push { value, .. }
-        | Stmt::Return { value } => walk_expr(value, out),
+        | Stmt::Return { value } => walk_expr(value, out, depth + 1),
         Stmt::If {
             test,
             then,
             otherwise,
         } => {
-            walk_expr(test, out);
-            for s in then.iter().chain(otherwise) {
-                walk_stmt(s, out);
-            }
+            walk_expr(test, out, depth + 1)
+                && then
+                    .iter()
+                    .chain(otherwise)
+                    .all(|s| walk_stmt(s, out, depth + 1))
         }
         Stmt::While { test, body } => {
-            walk_expr(test, out);
-            for s in body {
-                walk_stmt(s, out);
-            }
+            walk_expr(test, out, depth + 1) && body.iter().all(|s| walk_stmt(s, out, depth + 1))
         }
-        _ => {}
+        _ => true,
     }
 }
-fn walk_expr(expr: &Expr, out: &mut Vec<NodeKey>) {
+fn walk_expr(expr: &Expr, out: &mut Vec<NodeKey>, depth: usize) -> bool {
+    if depth >= 96 || out.len() >= 131_072 {
+        return false;
+    }
     out.push(expr_key(expr));
     match expr {
         Expr::Binary { left, right, .. }
         | Expr::Index {
             list: left,
             index: right,
-        } => {
-            walk_expr(left, out);
-            walk_expr(right, out);
-        }
+        } => walk_expr(left, out, depth + 1) && walk_expr(right, out, depth + 1),
         Expr::Unary { value, .. }
         | Expr::Field { record: value, .. }
         | Expr::IsVariant { value, .. }
         | Expr::Payload { value, .. }
         | Expr::Empty { list: value }
         | Expr::Last { list: value }
-        | Expr::ArgMinF32 { list: value } => walk_expr(value, out),
+        | Expr::ArgMinF32 { list: value } => walk_expr(value, out, depth + 1),
         Expr::Variant {
             payload: Some(value),
             ..
-        } => walk_expr(value, out),
-        Expr::Record { fields: args, .. }
-        | Expr::List { items: args, .. }
-        | Expr::Call { args, .. }
-        | Expr::HostCall { args, .. } => {
-            for arg in args {
-                walk_expr(arg, out);
-            }
+        } => walk_expr(value, out, depth + 1),
+        Expr::Record { fields: args, .. } | Expr::Call { args, .. } => {
+            args.iter().all(|a| walk_expr(a, out, depth + 1))
+        }
+        Expr::List { element, items } => {
+            bounded_type(element, 0) && items.iter().all(|a| walk_expr(a, out, depth + 1))
+        }
+        Expr::HostCall {
+            params,
+            result,
+            args,
+            ..
+        } => {
+            params.len() <= 256
+                && params.iter().all(|t| bounded_type(t, 0))
+                && bounded_type(result, 0)
+                && args.iter().all(|a| walk_expr(a, out, depth + 1))
         }
         Expr::Method { receiver, args, .. } => {
-            walk_expr(receiver, out);
-            for arg in args {
-                walk_expr(arg, out);
-            }
+            walk_expr(receiver, out, depth + 1) && args.iter().all(|a| walk_expr(a, out, depth + 1))
         }
-        _ => {}
+        _ => true,
     }
 }
 

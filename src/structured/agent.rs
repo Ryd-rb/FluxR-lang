@@ -244,6 +244,7 @@ pub(super) fn parse_unified_named(
         hash.update(bytes);
     }
     let mut source_map = SourceMap::bind(&source, parser.function_sources);
+    source_map.origin = parser.identity;
     source_map.inputs = parser.input_sources;
     source_map.records = parser.record_sources;
     source_map.enums = parser.enum_sources;
