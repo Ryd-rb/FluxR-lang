@@ -1,0 +1,521 @@
+{
+  "abi": "fluxr-game-abi-v1",
+  "profile": "arena-rigid-v1",
+  "schema": "fluxr-game-api-v1",
+  "limits": {
+    "calls_per_transaction": 256,
+    "batch": 256,
+    "resources": 1536,
+    "events": 1024,
+    "jobs": 8,
+    "checkpoint_bytes": 1048576,
+    "result_cells": 1024
+  },
+  "conventions": {
+    "coordinates": "right-handed; +Y up; metres",
+    "time": "seconds; fixed tick supplied by coordinator",
+    "numbers": "finite IEEE binary32; signed counters checked i32",
+    "errors": [
+      "Shape",
+      "NonFinite",
+      "Oversized",
+      "ForeignWorld",
+      "ExpiredSession",
+      "WrongKind",
+      "StaleHandle",
+      "Exhausted",
+      "Busy",
+      "Incompatible",
+      "Permission",
+      "Unsupported",
+      "StaleResult"
+    ],
+    "transactions": "Client calls operate on staged clone; coordinator publishes only on successful whole step; queries consume no state except commands explicitly classified Transaction/Job",
+    "checkpoint": "fluxr-memory-game-state-v1 full state; fluxr-memory-service-v1 counter projection; quiesce and drain; reject pending jobs; no native pointer/device serialization"
+  },
+  "unsupported": [
+    "general FFI",
+    "network",
+    "skinned rendering",
+    "production physics or audio bodies",
+    "cross-platform deterministic physics"
+  ],
+  "fixture_state": [
+    {
+      "name": "entity",
+      "type": "uint",
+      "handle": "Entity"
+    },
+    {
+      "name": "unrelated",
+      "type": "uint"
+    }
+  ],
+  "services": [
+    {
+      "name": "game_entity_create",
+      "params": [
+        {
+          "name": "counter",
+          "type": "int"
+        },
+        {
+          "name": "x",
+          "type": "float"
+        },
+        {
+          "name": "y",
+          "type": "float"
+        },
+        {
+          "name": "z",
+          "type": "float"
+        }
+      ],
+      "result": {
+        "name": "entity",
+        "type": "uint",
+        "handle": "Entity"
+      },
+      "effect": "Transaction",
+      "permission": "gameplay",
+      "behavior": "Create entity and logical counter; bound resources before allocation.",
+      "example": [
+        1,
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "name": "game_entity_snapshot",
+      "params": [
+        {
+          "name": "entity",
+          "type": "uint",
+          "handle": "Entity"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "list float",
+        "max": 3
+      },
+      "effect": "Snapshot",
+      "permission": "gameplay",
+      "behavior": "Read translation; metres; dense storage stays native.",
+      "example": [
+        "entity"
+      ]
+    },
+    {
+      "name": "game_entity_move",
+      "params": [
+        {
+          "name": "entities",
+          "type": "list uint",
+          "handle": "Entity",
+          "max": 256
+        },
+        {
+          "name": "xs",
+          "type": "list float",
+          "max": 256
+        },
+        {
+          "name": "ys",
+          "type": "list float",
+          "max": 256
+        },
+        {
+          "name": "zs",
+          "type": "list float",
+          "max": 256
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "gameplay",
+      "behavior": "Equal lengths; duplicates forbidden; validate whole batch then replace translations atomically.",
+      "example": [
+        [
+          "entity"
+        ],
+        [
+          0.5
+        ],
+        [
+          0.5
+        ],
+        [
+          0.5
+        ]
+      ]
+    },
+    {
+      "name": "game_entity_destroy",
+      "params": [
+        {
+          "name": "entity",
+          "type": "uint",
+          "handle": "Entity"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "gameplay",
+      "behavior": "Delete and advance slot incarnation; no old token revival.",
+      "example": [
+        "entity"
+      ]
+    },
+    {
+      "name": "game_counter_add",
+      "params": [
+        {
+          "name": "entity",
+          "type": "uint",
+          "handle": "Entity"
+        },
+        {
+          "name": "delta",
+          "type": "int"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "int"
+      },
+      "effect": "Transaction",
+      "permission": "gameplay",
+      "behavior": "Checked i32 addition; overflow changes nothing.",
+      "example": [
+        "entity",
+        1
+      ]
+    },
+    {
+      "name": "game_camera_set",
+      "params": [
+        {
+          "name": "x",
+          "type": "float"
+        },
+        {
+          "name": "y",
+          "type": "float"
+        },
+        {
+          "name": "z",
+          "type": "float"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "camera",
+      "behavior": "Set camera translation in metres; orientation fixed for v1.",
+      "example": [
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "name": "game_input_snapshot",
+      "params": [],
+      "result": {
+        "name": "",
+        "type": "list float",
+        "max": 4
+      },
+      "effect": "Snapshot",
+      "permission": "input",
+      "behavior": "Four authoritative input axes/buttons; immutable within staged step.",
+      "example": []
+    },
+    {
+      "name": "game_render_bind",
+      "params": [
+        {
+          "name": "entity",
+          "type": "uint",
+          "handle": "Entity"
+        },
+        {
+          "name": "asset",
+          "type": "uint",
+          "handle": "Asset"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "render",
+      "behavior": "Bind CPU asset identity; no GPU pointer exposed.",
+      "example": [
+        "entity",
+        "asset"
+      ]
+    },
+    {
+      "name": "game_audio_play",
+      "params": [
+        {
+          "name": "asset",
+          "type": "uint",
+          "handle": "Asset"
+        },
+        {
+          "name": "gain",
+          "type": "float"
+        }
+      ],
+      "result": {
+        "name": "ticket",
+        "type": "uint",
+        "handle": "Ticket"
+      },
+      "effect": "Transaction",
+      "permission": "audio",
+      "behavior": "Gain in [0,1]; enqueue logical playback ticket; native dispatch after commit.",
+      "example": [
+        "asset",
+        0.5
+      ]
+    },
+    {
+      "name": "game_random_next",
+      "params": [],
+      "result": {
+        "name": "",
+        "type": "uint"
+      },
+      "effect": "Transaction",
+      "permission": "gameplay",
+      "behavior": "Advance pinned xorshift64 state; transaction must commit to consume randomness.",
+      "example": []
+    },
+    {
+      "name": "game_physics_impulse",
+      "params": [
+        {
+          "name": "entity",
+          "type": "uint",
+          "handle": "Entity"
+        },
+        {
+          "name": "x",
+          "type": "float"
+        },
+        {
+          "name": "y",
+          "type": "float"
+        },
+        {
+          "name": "z",
+          "type": "float"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "physics",
+      "behavior": "Newton seconds; conformance records bounded velocity delta only; production FLX-021.",
+      "example": [
+        "entity",
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "name": "game_physics_query",
+      "params": [
+        {
+          "name": "x",
+          "type": "float"
+        },
+        {
+          "name": "y",
+          "type": "float"
+        },
+        {
+          "name": "z",
+          "type": "float"
+        },
+        {
+          "name": "radius",
+          "type": "float"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "list uint",
+        "handle": "Entity",
+        "max": 256
+      },
+      "effect": "Snapshot",
+      "permission": "physics",
+      "behavior": "Radius >=0 metres; bounded sphere query sorted by logical entity ID.",
+      "example": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "name": "game_asset_request",
+      "params": [
+        {
+          "name": "asset_id",
+          "type": "uint"
+        }
+      ],
+      "result": {
+        "name": "ticket",
+        "type": "uint",
+        "handle": "Ticket"
+      },
+      "effect": "Job",
+      "permission": "assets",
+      "behavior": "Logical asset ID request; cooperative ticket; reserve before launch.",
+      "example": [
+        1
+      ]
+    },
+    {
+      "name": "game_job_poll",
+      "params": [
+        {
+          "name": "ticket",
+          "type": "uint",
+          "handle": "Ticket"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "uint"
+      },
+      "effect": "Snapshot",
+      "permission": "jobs",
+      "behavior": "0 pending, 1 complete, 2 cancelled; no event consumption.",
+      "example": [
+        "ticket"
+      ]
+    },
+    {
+      "name": "game_asset_resolve",
+      "params": [
+        {
+          "name": "ticket",
+          "type": "uint",
+          "handle": "Ticket"
+        }
+      ],
+      "result": {
+        "name": "asset",
+        "type": "uint",
+        "handle": "Asset"
+      },
+      "effect": "Transaction",
+      "permission": "assets",
+      "behavior": "Completed request yields asset handle; pending is Busy; invalid/cancelled is StaleHandle.",
+      "example": [
+        "ticket"
+      ]
+    },
+    {
+      "name": "game_job_cancel",
+      "params": [
+        {
+          "name": "ticket",
+          "type": "uint",
+          "handle": "Ticket"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "jobs",
+      "behavior": "Cooperative cancellation; conformance completes immediately; production retains reservation until worker stopped.",
+      "example": [
+        "ticket"
+      ]
+    },
+    {
+      "name": "game_events_take",
+      "params": [
+        {
+          "name": "count",
+          "type": "uint"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "list uint",
+        "max": 256
+      },
+      "effect": "Transaction",
+      "permission": "gameplay",
+      "behavior": "Consume FIFO cursor transactionally; count <=256.",
+      "example": [
+        1
+      ]
+    },
+    {
+      "name": "game_diagnostic",
+      "params": [
+        {
+          "name": "code",
+          "type": "uint"
+        }
+      ],
+      "result": {
+        "name": "",
+        "type": "unit"
+      },
+      "effect": "Transaction",
+      "permission": "diagnostics",
+      "behavior": "Append bounded event; no native logging before commit.",
+      "example": [
+        1
+      ]
+    }
+  ],
+  "lifecycle": {
+    "service_id": "fluxr-memory-service",
+    "payload_version": "fluxr-memory-game-state-v1",
+    "in_flight_jobs": "quiesce_and_drain",
+    "coverage": [
+      "logical resources and exact counters",
+      "transforms and velocity",
+      "logical asset bindings",
+      "completed and cancelled tickets",
+      "event FIFO and cursor",
+      "nonzero xorshift64 RNG state",
+      "camera and authoritative input",
+      "next logical ID"
+    ],
+    "commit": "infallible ownership transfer of all staged roots by FLX-001 coordinator",
+    "cleanup": "idempotent deferred retirement after captured readers and jobs stop",
+    "counter_projection_version": "fluxr-memory-service-v1"
+  },
+  "checked_example": "fluxr 1\npub exercise 0 list float do 2 entity uint ignored unit 3\nset entity host game_entity_create uint 4 int 4 float 1f float 2f float 3f\nset ignored host game_entity_move unit 4 list uint list uint 1 local entity list float list float 1 8f list float list float 1 9f list float list float 1 10f\nret host game_entity_snapshot list float 1 uint local entity\npub trap 0 uint do 1 ignored unit 3\nset ignored host game_diagnostic unit 1 uint 77u\nset ignored host game_diagnostic unit 1 uint 88u\nret div 1u 0u\n",
+  "wire_policy": "scalar/list only; finite binary32; handles explicitly marked; atomic commands; errors use stable game_* codes"
+}
