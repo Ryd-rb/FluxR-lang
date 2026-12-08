@@ -1,0 +1,940 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fluxr:game-runtime:fixtures:v1",
+  "title": "FluxR game runtime v1 contract scenario",
+  "$defs": {
+    "Counter": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "Id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "Hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "SchemaId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}@v[1-9][0-9]{0,3}$"
+    },
+    "ModulePin": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_./:-]{1,128}$"
+        },
+        "revision": {
+          "$ref": "#/$defs/Counter"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/Hash"
+        },
+        "native_digest": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Hash"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "revision",
+        "source_sha256",
+        "native_digest"
+      ],
+      "additionalProperties": false
+    },
+    "CodeRevision": {
+      "type": "object",
+      "properties": {
+        "program_snapshot": {
+          "$ref": "#/$defs/Hash"
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModulePin"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "program_snapshot",
+        "modules"
+      ],
+      "additionalProperties": false
+    },
+    "TaskPin": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "task_generation": {
+          "$ref": "#/$defs/Counter"
+        },
+        "step_sequence": {
+          "$ref": "#/$defs/Counter"
+        }
+      },
+      "required": [
+        "task_id",
+        "task_generation",
+        "step_sequence"
+      ],
+      "additionalProperties": false
+    },
+    "StateBlob": {
+      "type": "object",
+      "properties": {
+        "schema_id": {
+          "$ref": "#/$defs/SchemaId"
+        },
+        "bytes_hex": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{2}){0,65536}$"
+        }
+      },
+      "required": [
+        "schema_id",
+        "bytes_hex"
+      ],
+      "additionalProperties": false
+    },
+    "Command": {
+      "type": "object",
+      "properties": {
+        "command_index": {
+          "$ref": "#/$defs/Counter"
+        },
+        "op": {
+          "enum": [
+            "memory_add",
+            "event_emit"
+          ]
+        },
+        "logical_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "value": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "command_index",
+        "op",
+        "logical_id",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "DependencyGuard": {
+      "type": "object",
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "revision": {
+          "$ref": "#/$defs/Hash"
+        }
+      },
+      "required": [
+        "symbol",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "Limits": {
+      "type": "object",
+      "properties": {
+        "instructions": {
+          "$ref": "#/$defs/Counter"
+        },
+        "cells": {
+          "$ref": "#/$defs/Counter"
+        },
+        "frames": {
+          "$ref": "#/$defs/Counter"
+        }
+      },
+      "required": [
+        "instructions",
+        "cells",
+        "frames"
+      ],
+      "additionalProperties": false
+    },
+    "WorldPin": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "world_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "code_revision": {
+          "$ref": "#/$defs/CodeRevision"
+        },
+        "publication_epoch": {
+          "$ref": "#/$defs/Counter"
+        },
+        "state_revision": {
+          "$ref": "#/$defs/Counter"
+        },
+        "tick": {
+          "$ref": "#/$defs/Counter"
+        },
+        "state_schema_id": {
+          "$ref": "#/$defs/SchemaId"
+        },
+        "asset_revision": {
+          "$ref": "#/$defs/Hash"
+        },
+        "resource_generation": {
+          "$ref": "#/$defs/Counter"
+        },
+        "abi_version": {
+          "const": "fluxr-game-abi-v1"
+        }
+      },
+      "required": [
+        "session_id",
+        "world_id",
+        "code_revision",
+        "publication_epoch",
+        "state_revision",
+        "tick",
+        "state_schema_id",
+        "asset_revision",
+        "resource_generation",
+        "abi_version"
+      ],
+      "additionalProperties": false
+    },
+    "Context": {
+      "type": "object",
+      "properties": {
+        "world": {
+          "$ref": "#/$defs/WorldPin"
+        },
+        "task": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/TaskPin"
+            }
+          ]
+        }
+      },
+      "required": [
+        "world",
+        "task"
+      ],
+      "additionalProperties": false
+    },
+    "StepResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "continue"
+            },
+            "next_state": {
+              "$ref": "#/$defs/StateBlob"
+            },
+            "commands": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Command"
+              },
+              "minItems": 0,
+              "maxItems": 256
+            }
+          },
+          "required": [
+            "kind",
+            "next_state",
+            "commands"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "waiting"
+            },
+            "next_state": {
+              "$ref": "#/$defs/StateBlob"
+            },
+            "event": {
+              "type": "object",
+              "properties": {
+                "selector": {
+                  "$ref": "#/$defs/Id"
+                },
+                "deadline_tick": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/Counter"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "selector",
+                "deadline_tick"
+              ],
+              "additionalProperties": false
+            },
+            "commands": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Command"
+              },
+              "minItems": 0,
+              "maxItems": 256
+            }
+          },
+          "required": [
+            "kind",
+            "next_state",
+            "event",
+            "commands"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "done"
+            },
+            "result": {
+              "$ref": "#/$defs/StateBlob"
+            },
+            "commands": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Command"
+              },
+              "minItems": 0,
+              "maxItems": 256
+            }
+          },
+          "required": [
+            "kind",
+            "result",
+            "commands"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ServiceSnapshot": {
+      "type": "object",
+      "properties": {
+        "service_id": {
+          "const": "memory"
+        },
+        "payload_version": {
+          "const": "fluxr-memory-service-v1"
+        },
+        "abi_version": {
+          "const": "fluxr-game-abi-v1"
+        },
+        "input": {
+          "$ref": "#/$defs/Context"
+        },
+        "retained_bytes": {
+          "$ref": "#/$defs/Counter"
+        },
+        "in_flight_policy": {
+          "const": "quiesce_and_drain"
+        },
+        "objects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "logical_id": {
+                "$ref": "#/$defs/Id"
+              },
+              "counter": {
+                "type": "integer",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              }
+            },
+            "required": [
+              "logical_id",
+              "counter"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "event_cursor": {
+          "$ref": "#/$defs/Counter"
+        },
+        "rng_state_hex": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        }
+      },
+      "required": [
+        "service_id",
+        "payload_version",
+        "abi_version",
+        "input",
+        "retained_bytes",
+        "in_flight_policy",
+        "objects",
+        "events",
+        "event_cursor",
+        "rng_state_hex"
+      ],
+      "additionalProperties": false
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "fluxr-game-control-v1"
+        },
+        "request_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "input": {
+          "$ref": "#/$defs/Context"
+        },
+        "operation": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "fork"
+                },
+                "new_world_id": {
+                  "$ref": "#/$defs/Id"
+                },
+                "service_snapshot": {
+                  "$ref": "#/$defs/ServiceSnapshot"
+                },
+                "candidate_id": {
+                  "$ref": "#/$defs/Id"
+                },
+                "translation": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ResourceTranslation"
+                  },
+                  "minItems": 1,
+                  "maxItems": 256
+                }
+              },
+              "required": [
+                "kind",
+                "new_world_id",
+                "service_snapshot",
+                "candidate_id",
+                "translation"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "task_submit"
+                },
+                "export": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "input_sha256": {
+                  "$ref": "#/$defs/Hash"
+                },
+                "state": {
+                  "$ref": "#/$defs/StateBlob"
+                },
+                "limits": {
+                  "$ref": "#/$defs/Limits"
+                }
+              },
+              "required": [
+                "kind",
+                "export",
+                "input_sha256",
+                "state",
+                "limits"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "task_step"
+                },
+                "export": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "input_sha256": {
+                  "$ref": "#/$defs/Hash"
+                },
+                "limits": {
+                  "$ref": "#/$defs/Limits"
+                },
+                "returned": {
+                  "$ref": "#/$defs/StepResult"
+                }
+              },
+              "required": [
+                "kind",
+                "export",
+                "input_sha256",
+                "limits",
+                "returned"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "source_prepare"
+                },
+                "candidate_id": {
+                  "$ref": "#/$defs/Id"
+                },
+                "base_snapshot": {
+                  "$ref": "#/$defs/Hash"
+                },
+                "body_guard": {
+                  "$ref": "#/$defs/Hash"
+                },
+                "dependencies": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/DependencyGuard"
+                  },
+                  "minItems": 0,
+                  "maxItems": 256
+                },
+                "candidate_code": {
+                  "$ref": "#/$defs/CodeRevision"
+                }
+              },
+              "required": [
+                "kind",
+                "candidate_id",
+                "base_snapshot",
+                "body_guard",
+                "dependencies",
+                "candidate_code"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "promote"
+                },
+                "candidate_id": {
+                  "$ref": "#/$defs/Id"
+                },
+                "experiment": {
+                  "$ref": "#/$defs/Context"
+                },
+                "migration": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/Id"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "candidate_id",
+                "experiment",
+                "migration"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "cancel"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "inspect"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "origin": {
+          "enum": [
+            "client",
+            "host_worker"
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "input",
+        "operation",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "Response": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "fluxr-game-control-v1"
+        },
+        "request_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "input": {
+          "$ref": "#/$defs/Context"
+        },
+        "observed": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Context"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "busy",
+            "conflict",
+            "stale_result",
+            "incompatible_schema",
+            "cancelled",
+            "fault"
+          ]
+        },
+        "phase": {
+          "enum": [
+            "admission",
+            "source",
+            "checking",
+            "execution",
+            "reservation",
+            "publication",
+            "migration",
+            "commit",
+            "effect_dispatch",
+            "cleanup",
+            "decoding"
+          ]
+        },
+        "logical_commit": {
+          "type": "boolean"
+        },
+        "retry": {
+          "enum": [
+            "none",
+            "after_capacity",
+            "recapture",
+            "resolve",
+            "new_execution"
+          ]
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "world"
+                },
+                "created_world_id": {
+                  "$ref": "#/$defs/Id"
+                }
+              },
+              "required": [
+                "kind",
+                "created_world_id"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "task"
+                },
+                "lifecycle": {
+                  "enum": [
+                    "queued",
+                    "runnable",
+                    "waiting",
+                    "done",
+                    "cancelled",
+                    "fault"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "lifecycle"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "step"
+                },
+                "returned": {
+                  "$ref": "#/$defs/StepResult"
+                }
+              },
+              "required": [
+                "kind",
+                "returned"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "candidate"
+                },
+                "candidate_id": {
+                  "$ref": "#/$defs/Id"
+                },
+                "code_revision": {
+                  "$ref": "#/$defs/CodeRevision"
+                }
+              },
+              "required": [
+                "kind",
+                "candidate_id",
+                "code_revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "published"
+                },
+                "candidate_id": {
+                  "$ref": "#/$defs/Id"
+                }
+              },
+              "required": [
+                "kind",
+                "candidate_id"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "failure"
+                },
+                "reason": {
+                  "enum": [
+                    "source",
+                    "dependency",
+                    "publication",
+                    "request",
+                    "state",
+                    "task",
+                    "schema",
+                    "capacity",
+                    "fuel",
+                    "cancelled",
+                    "checked",
+                    "effect_dispatch",
+                    "cleanup",
+                    "native_job",
+                    "abi",
+                    "decoding"
+                  ]
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "required": [
+                "kind",
+                "reason",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "input",
+        "observed",
+        "status",
+        "phase",
+        "logical_commit",
+        "retry",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "Exchange": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/Request"
+        },
+        "response": {
+          "$ref": "#/$defs/Response"
+        }
+      },
+      "required": [
+        "request",
+        "response"
+      ],
+      "additionalProperties": false
+    },
+    "ResourceHandle": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "world_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "resource_generation": {
+          "$ref": "#/$defs/Counter"
+        },
+        "slot": {
+          "$ref": "#/$defs/Counter"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/Counter"
+        }
+      },
+      "required": [
+        "session_id",
+        "world_id",
+        "resource_generation",
+        "slot",
+        "incarnation"
+      ],
+      "additionalProperties": false
+    },
+    "ResourceTranslation": {
+      "type": "object",
+      "properties": {
+        "logical_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "source": {
+          "$ref": "#/$defs/ResourceHandle"
+        },
+        "target": {
+          "$ref": "#/$defs/ResourceHandle"
+        }
+      },
+      "required": [
+        "logical_id",
+        "source",
+        "target"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "const": "fluxr-game-fixtures-v1"
+    },
+    "initial": {
+      "$ref": "#/$defs/Context"
+    },
+    "exchanges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Exchange"
+      },
+      "minItems": 1,
+      "maxItems": 128
+    }
+  },
+  "required": [
+    "protocol",
+    "initial",
+    "exchanges"
+  ],
+  "additionalProperties": false
+}

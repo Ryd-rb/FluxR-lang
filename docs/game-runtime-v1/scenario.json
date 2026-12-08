@@ -1,0 +1,1905 @@
+{
+  "protocol": "fluxr-game-fixtures-v1",
+  "initial": {
+    "world": {
+      "session_id": "session_one",
+      "world_id": "live",
+      "code_revision": {
+        "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "modules": [
+          {
+            "name": "game",
+            "revision": "1",
+            "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "native_digest": null
+          }
+        ]
+      },
+      "publication_epoch": "0",
+      "state_revision": "0",
+      "tick": "0",
+      "state_schema_id": "arena-state@v1",
+      "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "resource_generation": "0",
+      "abi_version": "fluxr-game-abi-v1"
+    },
+    "task": null
+  },
+  "exchanges": [
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "prepare_exp_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "source_prepare",
+          "candidate_id": "candidate_exp_a",
+          "base_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "body_guard": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dependencies": [
+            {
+              "symbol": "step",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "candidate_code": {
+            "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "modules": [
+              {
+                "name": "game",
+                "revision": "2",
+                "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "native_digest": null
+              }
+            ]
+          }
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "prepare_exp_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "status": "ok",
+        "phase": "checking",
+        "logical_commit": false,
+        "retry": "none",
+        "value": {
+          "kind": "candidate",
+          "candidate_id": "candidate_exp_a",
+          "code_revision": {
+            "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "modules": [
+              {
+                "name": "game",
+                "revision": "2",
+                "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "native_digest": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "prepare_exp_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "source_prepare",
+          "candidate_id": "candidate_exp_b",
+          "base_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "body_guard": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dependencies": [
+            {
+              "symbol": "step",
+              "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "candidate_code": {
+            "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "modules": [
+              {
+                "name": "game",
+                "revision": "3",
+                "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "native_digest": null
+              }
+            ]
+          }
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "prepare_exp_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "status": "ok",
+        "phase": "checking",
+        "logical_commit": false,
+        "retry": "none",
+        "value": {
+          "kind": "candidate",
+          "candidate_id": "candidate_exp_b",
+          "code_revision": {
+            "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "modules": [
+              {
+                "name": "game",
+                "revision": "3",
+                "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "native_digest": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "fork_exp_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "fork",
+          "new_world_id": "exp_a",
+          "service_snapshot": {
+            "service_id": "memory",
+            "payload_version": "fluxr-memory-service-v1",
+            "abi_version": "fluxr-game-abi-v1",
+            "input": {
+              "world": {
+                "session_id": "session_one",
+                "world_id": "live",
+                "code_revision": {
+                  "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "modules": [
+                    {
+                      "name": "game",
+                      "revision": "1",
+                      "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "native_digest": null
+                    }
+                  ]
+                },
+                "publication_epoch": "0",
+                "state_revision": "0",
+                "tick": "0",
+                "state_schema_id": "arena-state@v1",
+                "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "resource_generation": "0",
+                "abi_version": "fluxr-game-abi-v1"
+              },
+              "task": null
+            },
+            "retained_bytes": "64",
+            "in_flight_policy": "quiesce_and_drain",
+            "objects": [
+              {
+                "logical_id": "score",
+                "counter": 0
+              }
+            ],
+            "events": [],
+            "event_cursor": "0",
+            "rng_state_hex": "0123456789abcdef"
+          },
+          "candidate_id": "candidate_exp_a",
+          "translation": [
+            {
+              "logical_id": "score",
+              "source": {
+                "session_id": "session_one",
+                "world_id": "live",
+                "resource_generation": "0",
+                "slot": "0",
+                "incarnation": "1"
+              },
+              "target": {
+                "session_id": "session_one",
+                "world_id": "exp_a",
+                "resource_generation": "0",
+                "slot": "0",
+                "incarnation": "1"
+              }
+            }
+          ]
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "fork_exp_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "status": "ok",
+        "phase": "commit",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "world",
+          "created_world_id": "exp_a"
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "fork_exp_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "fork",
+          "new_world_id": "exp_b",
+          "service_snapshot": {
+            "service_id": "memory",
+            "payload_version": "fluxr-memory-service-v1",
+            "abi_version": "fluxr-game-abi-v1",
+            "input": {
+              "world": {
+                "session_id": "session_one",
+                "world_id": "live",
+                "code_revision": {
+                  "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "modules": [
+                    {
+                      "name": "game",
+                      "revision": "1",
+                      "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "native_digest": null
+                    }
+                  ]
+                },
+                "publication_epoch": "0",
+                "state_revision": "0",
+                "tick": "0",
+                "state_schema_id": "arena-state@v1",
+                "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "resource_generation": "0",
+                "abi_version": "fluxr-game-abi-v1"
+              },
+              "task": null
+            },
+            "retained_bytes": "64",
+            "in_flight_policy": "quiesce_and_drain",
+            "objects": [
+              {
+                "logical_id": "score",
+                "counter": 0
+              }
+            ],
+            "events": [],
+            "event_cursor": "0",
+            "rng_state_hex": "0123456789abcdef"
+          },
+          "candidate_id": "candidate_exp_b",
+          "translation": [
+            {
+              "logical_id": "score",
+              "source": {
+                "session_id": "session_one",
+                "world_id": "live",
+                "resource_generation": "0",
+                "slot": "0",
+                "incarnation": "1"
+              },
+              "target": {
+                "session_id": "session_one",
+                "world_id": "exp_b",
+                "resource_generation": "0",
+                "slot": "0",
+                "incarnation": "1"
+              }
+            }
+          ]
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "fork_exp_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "status": "ok",
+        "phase": "commit",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "world",
+          "created_world_id": "exp_b"
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "admit_exp_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "task_submit",
+          "export": "step",
+          "input_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "state": {
+            "schema_id": "arena-task@v1",
+            "bytes_hex": "00"
+          },
+          "limits": {
+            "instructions": "100000",
+            "cells": "65536",
+            "frames": "64"
+          }
+        },
+        "origin": "client"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "admit_exp_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "0"
+          }
+        },
+        "status": "ok",
+        "phase": "admission",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "task",
+          "lifecycle": "queued"
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "admit_exp_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "task_submit",
+          "export": "step",
+          "input_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "state": {
+            "schema_id": "arena-task@v1",
+            "bytes_hex": "00"
+          },
+          "limits": {
+            "instructions": "100000",
+            "cells": "65536",
+            "frames": "64"
+          }
+        },
+        "origin": "client"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "admit_exp_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_b",
+            "task_generation": "0",
+            "step_sequence": "0"
+          }
+        },
+        "status": "ok",
+        "phase": "admission",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "task",
+          "lifecycle": "queued"
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "step_exp_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "0"
+          }
+        },
+        "operation": {
+          "kind": "task_step",
+          "export": "step",
+          "input_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "limits": {
+            "instructions": "100000",
+            "cells": "65536",
+            "frames": "64"
+          },
+          "returned": {
+            "kind": "continue",
+            "next_state": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "01"
+            },
+            "commands": [
+              {
+                "command_index": "0",
+                "op": "memory_add",
+                "logical_id": "score",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "step_exp_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "0"
+          }
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "2",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "1"
+          }
+        },
+        "status": "ok",
+        "phase": "commit",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "step",
+          "returned": {
+            "kind": "continue",
+            "next_state": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "01"
+            },
+            "commands": [
+              {
+                "command_index": "0",
+                "op": "memory_add",
+                "logical_id": "score",
+                "value": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "step_exp_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_b",
+            "task_generation": "0",
+            "step_sequence": "0"
+          }
+        },
+        "operation": {
+          "kind": "task_step",
+          "export": "step",
+          "input_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "limits": {
+            "instructions": "100000",
+            "cells": "65536",
+            "frames": "64"
+          },
+          "returned": {
+            "kind": "continue",
+            "next_state": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "01"
+            },
+            "commands": [
+              {
+                "command_index": "0",
+                "op": "memory_add",
+                "logical_id": "score",
+                "value": 2
+              }
+            ]
+          }
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "step_exp_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_b",
+            "task_generation": "0",
+            "step_sequence": "0"
+          }
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "2",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_b",
+            "task_generation": "0",
+            "step_sequence": "1"
+          }
+        },
+        "status": "ok",
+        "phase": "commit",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "step",
+          "returned": {
+            "kind": "continue",
+            "next_state": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "01"
+            },
+            "commands": [
+              {
+                "command_index": "0",
+                "op": "memory_add",
+                "logical_id": "score",
+                "value": 2
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "promote_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "promote",
+          "candidate_id": "candidate_exp_a",
+          "experiment": {
+            "world": {
+              "session_id": "session_one",
+              "world_id": "exp_a",
+              "code_revision": {
+                "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "modules": [
+                  {
+                    "name": "game",
+                    "revision": "2",
+                    "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                    "native_digest": null
+                  }
+                ]
+              },
+              "publication_epoch": "0",
+              "state_revision": "2",
+              "tick": "0",
+              "state_schema_id": "arena-state@v1",
+              "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "resource_generation": "0",
+              "abi_version": "fluxr-game-abi-v1"
+            },
+            "task": {
+              "task_id": "task_exp_a",
+              "task_generation": "0",
+              "step_sequence": "1"
+            }
+          },
+          "migration": null
+        },
+        "origin": "client"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "promote_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "1",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "1",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "status": "ok",
+        "phase": "publication",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "published",
+          "candidate_id": "candidate_exp_a"
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "promote_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "promote",
+          "candidate_id": "candidate_exp_b",
+          "experiment": {
+            "world": {
+              "session_id": "session_one",
+              "world_id": "exp_b",
+              "code_revision": {
+                "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "modules": [
+                  {
+                    "name": "game",
+                    "revision": "3",
+                    "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                    "native_digest": null
+                  }
+                ]
+              },
+              "publication_epoch": "0",
+              "state_revision": "2",
+              "tick": "0",
+              "state_schema_id": "arena-state@v1",
+              "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "resource_generation": "0",
+              "abi_version": "fluxr-game-abi-v1"
+            },
+            "task": {
+              "task_id": "task_exp_b",
+              "task_generation": "0",
+              "step_sequence": "1"
+            }
+          },
+          "migration": null
+        },
+        "origin": "client"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "promote_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "1",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "1",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "status": "conflict",
+        "phase": "publication",
+        "logical_commit": false,
+        "retry": "recapture",
+        "value": {
+          "kind": "failure",
+          "reason": "publication",
+          "message": "Target code/epoch changed; recapture and revalidate."
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "promote_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "operation": {
+          "kind": "promote",
+          "candidate_id": "candidate_exp_a",
+          "experiment": {
+            "world": {
+              "session_id": "session_one",
+              "world_id": "exp_a",
+              "code_revision": {
+                "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "modules": [
+                  {
+                    "name": "game",
+                    "revision": "2",
+                    "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                    "native_digest": null
+                  }
+                ]
+              },
+              "publication_epoch": "0",
+              "state_revision": "2",
+              "tick": "0",
+              "state_schema_id": "arena-state@v1",
+              "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "resource_generation": "0",
+              "abi_version": "fluxr-game-abi-v1"
+            },
+            "task": {
+              "task_id": "task_exp_a",
+              "task_generation": "0",
+              "step_sequence": "1"
+            }
+          },
+          "migration": null
+        },
+        "origin": "client"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "promote_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "1",
+                  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "0",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "live",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "1",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "1",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": null
+        },
+        "status": "ok",
+        "phase": "publication",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "published",
+          "candidate_id": "candidate_exp_a"
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "stale_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "0"
+          }
+        },
+        "operation": {
+          "kind": "task_step",
+          "export": "step",
+          "input_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "limits": {
+            "instructions": "100000",
+            "cells": "65536",
+            "frames": "64"
+          },
+          "returned": {
+            "kind": "continue",
+            "next_state": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "01"
+            },
+            "commands": [
+              {
+                "command_index": "0",
+                "op": "memory_add",
+                "logical_id": "score",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "stale_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "1",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "0"
+          }
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "2",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "1"
+          }
+        },
+        "status": "stale_result",
+        "phase": "commit",
+        "logical_commit": false,
+        "retry": "new_execution",
+        "value": {
+          "kind": "failure",
+          "reason": "state",
+          "message": "State revision or step sequence no longer matches."
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "wait_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "2",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "1"
+          }
+        },
+        "operation": {
+          "kind": "task_step",
+          "export": "step",
+          "input_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "limits": {
+            "instructions": "100000",
+            "cells": "65536",
+            "frames": "64"
+          },
+          "returned": {
+            "kind": "waiting",
+            "next_state": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "02"
+            },
+            "event": {
+              "selector": "tick_ready",
+              "deadline_tick": "60"
+            },
+            "commands": []
+          }
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "wait_a",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "2",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "1"
+          }
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_a",
+            "code_revision": {
+              "program_snapshot": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "2",
+                  "source_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "3",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_a",
+            "task_generation": "0",
+            "step_sequence": "2"
+          }
+        },
+        "status": "ok",
+        "phase": "commit",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "step",
+          "returned": {
+            "kind": "waiting",
+            "next_state": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "02"
+            },
+            "event": {
+              "selector": "tick_ready",
+              "deadline_tick": "60"
+            },
+            "commands": []
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "done_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "2",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_b",
+            "task_generation": "0",
+            "step_sequence": "1"
+          }
+        },
+        "operation": {
+          "kind": "task_step",
+          "export": "step",
+          "input_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "limits": {
+            "instructions": "100000",
+            "cells": "65536",
+            "frames": "64"
+          },
+          "returned": {
+            "kind": "done",
+            "result": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "02"
+            },
+            "commands": []
+          }
+        },
+        "origin": "host_worker"
+      },
+      "response": {
+        "protocol": "fluxr-game-control-v1",
+        "request_id": "done_b",
+        "input": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "2",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_b",
+            "task_generation": "0",
+            "step_sequence": "1"
+          }
+        },
+        "observed": {
+          "world": {
+            "session_id": "session_one",
+            "world_id": "exp_b",
+            "code_revision": {
+              "program_snapshot": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "modules": [
+                {
+                  "name": "game",
+                  "revision": "3",
+                  "source_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "native_digest": null
+                }
+              ]
+            },
+            "publication_epoch": "0",
+            "state_revision": "3",
+            "tick": "0",
+            "state_schema_id": "arena-state@v1",
+            "asset_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "resource_generation": "0",
+            "abi_version": "fluxr-game-abi-v1"
+          },
+          "task": {
+            "task_id": "task_exp_b",
+            "task_generation": "0",
+            "step_sequence": "2"
+          }
+        },
+        "status": "ok",
+        "phase": "commit",
+        "logical_commit": true,
+        "retry": "none",
+        "value": {
+          "kind": "step",
+          "returned": {
+            "kind": "done",
+            "result": {
+              "schema_id": "arena-task@v1",
+              "bytes_hex": "02"
+            },
+            "commands": []
+          }
+        }
+      }
+    }
+  ]
+}
