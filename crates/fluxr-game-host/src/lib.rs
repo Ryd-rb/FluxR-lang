@@ -72,7 +72,7 @@ pub fn native_identity() -> String {
 }
 
 pub fn capabilities() -> serde_json::Value {
-    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities(), "experiments": experiments::capabilities()})
+    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities(), "experiments": experiments::capabilities(), "presentation": presentation::capabilities()})
 }
 
 #[derive(Clone, Debug, Serialize)]

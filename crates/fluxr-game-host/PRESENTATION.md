@@ -24,7 +24,8 @@ and audio resources use this bounded catalog in the existing asset root:
 Declare `assets.catalog` in `required_capabilities`. Declare
 `game_asset_lookup` and `game_audio_play` when the source calls those services.
 Import at most 64 unique nonzero IDs. Rigid model IDs must be below 512 and are
-the indices used by the existing Draw.Mesh placement command. Resource zero
+the indices used by the existing Draw.Mesh placement command. Placement retains
+the canvas units: position and yaw scale by 0.001, and scale by 0.000001. Resource zero
 remains the built-in primitive. Existing rigid GLB dependencies are embedded;
 this catalog does not add a format parser or change draw encodings. Independent
 image admission follows the separately qualified provider profile.

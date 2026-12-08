@@ -24,6 +24,10 @@ fn fault(code: &str, message: impl Into<String>) -> Fault {
     Fault::new(code, "presentation", message)
 }
 
+pub fn capabilities() -> serde_json::Value {
+    serde_json::json!({"catalog":"fluxr-game-assets-v1","lookup":"game_asset_lookup","cue":"game_audio_play","formats":["Glb","Audio"],"max_catalog_assets":MAX_ASSETS,"max_cues_per_tick":MAX_CUES,"device_total_bytes":128usize<<20,"device_per_asset_bytes":MAX_UPLOAD_BYTES,"uploads_per_boundary":1,"experiment_audio":"muted_recorded","replay_audio":"muted_recorded","capture_audio":"none"})
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     handle: Handle,
@@ -392,6 +396,15 @@ impl Device {
         }
         if entries.len() > MAX_ASSETS {
             return Err(fault("game_oversized", "presentation bindings bound"));
+        }
+        if entries.iter().any(|(_, _, pin)| {
+            let owner = &pin.generation().receipt.owner;
+            owner.session_id != stamp.session_id || owner.world_id != stamp.world_id
+        }) {
+            return Err(fault(
+                "game_foreign_world",
+                "presentation bindings belong to another world",
+            ));
         }
         let key = Key {
             session: stamp.session_id.clone(),
