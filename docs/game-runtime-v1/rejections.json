@@ -1,0 +1,247 @@
+{
+  "protocol": "fluxr-game-rejections-v1",
+  "cases": [
+    {
+      "id": "unknown_protocol",
+      "path": [
+        "protocol"
+      ],
+      "replacement": "fluxr-game-fixtures-v2",
+      "error": "const"
+    },
+    {
+      "id": "unknown_field",
+      "path": [
+        "initial",
+        "extra"
+      ],
+      "replacement": true,
+      "error": "fields"
+    },
+    {
+      "id": "counter_as_number",
+      "path": [
+        "initial",
+        "world",
+        "state_revision"
+      ],
+      "replacement": 0,
+      "error": "type"
+    },
+    {
+      "id": "counter_leading_zero",
+      "path": [
+        "initial",
+        "world",
+        "state_revision"
+      ],
+      "replacement": "01",
+      "error": "pattern"
+    },
+    {
+      "id": "counter_overflow",
+      "path": [
+        "initial",
+        "world",
+        "state_revision"
+      ],
+      "replacement": "18446744073709551616",
+      "error": "u64"
+    },
+    {
+      "id": "response_association",
+      "path": [
+        "exchanges",
+        0,
+        "response",
+        "request_id"
+      ],
+      "replacement": "other_request",
+      "error": "association"
+    },
+    {
+      "id": "response_input_relabelled",
+      "path": [
+        "exchanges",
+        0,
+        "response",
+        "input",
+        "world",
+        "state_revision"
+      ],
+      "replacement": "9",
+      "error": "input"
+    },
+    {
+      "id": "worker_impersonation",
+      "path": [
+        "exchanges",
+        6,
+        "request",
+        "origin"
+      ],
+      "replacement": "client",
+      "error": "origin"
+    },
+    {
+      "id": "wrong_step_sequence",
+      "path": [
+        "exchanges",
+        6,
+        "response",
+        "observed",
+        "task",
+        "step_sequence"
+      ],
+      "replacement": "4",
+      "error": "observed"
+    },
+    {
+      "id": "cross_world_result",
+      "path": [
+        "exchanges",
+        6,
+        "response",
+        "observed",
+        "world",
+        "world_id"
+      ],
+      "replacement": "exp_b",
+      "error": "observed"
+    },
+    {
+      "id": "second_proposal_wins",
+      "path": [
+        "exchanges",
+        9,
+        "response",
+        "status"
+      ],
+      "replacement": "ok",
+      "error": "publication"
+    },
+    {
+      "id": "duplicate_changes_result",
+      "path": [
+        "exchanges",
+        10,
+        "response",
+        "observed",
+        "world",
+        "state_revision"
+      ],
+      "replacement": "9",
+      "error": "duplicate"
+    },
+    {
+      "id": "unknown_step_variant",
+      "path": [
+        "exchanges",
+        6,
+        "request",
+        "operation",
+        "returned",
+        "kind"
+      ],
+      "replacement": "yield_on_fuel",
+      "error": "oneOf"
+    },
+    {
+      "id": "task_schema_mismatch",
+      "path": [
+        "exchanges",
+        6,
+        "request",
+        "operation",
+        "returned",
+        "next_state",
+        "schema_id"
+      ],
+      "replacement": "wrong-state@v1",
+      "error": "schema"
+    },
+    {
+      "id": "command_indices",
+      "path": [
+        "exchanges",
+        6,
+        "request",
+        "operation",
+        "returned",
+        "commands",
+        0,
+        "command_index"
+      ],
+      "replacement": "1",
+      "error": "command"
+    },
+    {
+      "id": "native_identity_changed",
+      "path": [
+        "exchanges",
+        0,
+        "request",
+        "operation",
+        "candidate_code",
+        "modules",
+        0,
+        "native_digest"
+      ],
+      "replacement": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "error": "native"
+    },
+    {
+      "id": "shared_mutable_handle",
+      "path": [
+        "exchanges",
+        2,
+        "request",
+        "operation",
+        "translation",
+        0,
+        "target",
+        "world_id"
+      ],
+      "replacement": "live",
+      "error": "translation"
+    },
+    {
+      "id": "unknown_service_payload",
+      "path": [
+        "exchanges",
+        2,
+        "request",
+        "operation",
+        "service_snapshot",
+        "payload_version"
+      ],
+      "replacement": "fluxr-memory-service-v2",
+      "error": "const"
+    },
+    {
+      "id": "resource_logical_id_changed",
+      "path": [
+        "exchanges",
+        2,
+        "request",
+        "operation",
+        "translation",
+        0,
+        "logical_id"
+      ],
+      "replacement": "other_score",
+      "error": "translation"
+    },
+    {
+      "id": "candidate_impersonation",
+      "path": [
+        "exchanges",
+        0,
+        "request",
+        "origin"
+      ],
+      "replacement": "client",
+      "error": "origin"
+    }
+  ]
+}

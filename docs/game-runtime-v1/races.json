@@ -1,0 +1,185 @@
+{
+  "protocol": "fluxr-game-races-v1",
+  "cases": [
+    {
+      "id": "stale_code",
+      "operation": "promote",
+      "interleaving": "Candidate captured at epoch 4; another patch commits epoch 5 before activation.",
+      "linearization": "world_root_swap",
+      "outcome": "conflict/publication",
+      "logical_commit": false,
+      "retry": "recapture"
+    },
+    {
+      "id": "changed_dependency",
+      "operation": "source_prepare",
+      "interleaving": "Body target is unchanged but a depended-on symbol revision changes before composition.",
+      "linearization": "candidate_registration",
+      "outcome": "conflict/dependency",
+      "logical_commit": false,
+      "retry": "resolve"
+    },
+    {
+      "id": "overlapping_source",
+      "operation": "source_prepare",
+      "interleaving": "Two changes replace the same guarded body from the same base.",
+      "linearization": "candidate_registration",
+      "outcome": "conflict/source",
+      "logical_commit": false,
+      "retry": "resolve"
+    },
+    {
+      "id": "disjoint_source",
+      "operation": "source_prepare",
+      "interleaving": "Bodies are disjoint; target/dependency guards still match after recapture.",
+      "linearization": "candidate_registration",
+      "outcome": "recheck_complete_candidate",
+      "logical_commit": false,
+      "retry": "recapture"
+    },
+    {
+      "id": "stale_state",
+      "operation": "task_step",
+      "interleaving": "A worker uses state revision 8; a tick commits revision 9 before its result.",
+      "linearization": "world_root_swap",
+      "outcome": "stale_result/state",
+      "logical_commit": false,
+      "retry": "new_execution"
+    },
+    {
+      "id": "cancel_before_completion",
+      "operation": "cancel",
+      "interleaving": "Cancellation flag/generation commits before running step result reaches root swap.",
+      "linearization": "cancellation_commit",
+      "outcome": "cancelled_and_result_stale",
+      "logical_commit": true,
+      "retry": "none"
+    },
+    {
+      "id": "completion_before_cancel",
+      "operation": "cancel",
+      "interleaving": "Done result commits before cancellation acquires coordinator.",
+      "linearization": "terminal_step_commit",
+      "outcome": "return_existing_done",
+      "logical_commit": false,
+      "retry": "none"
+    },
+    {
+      "id": "remove_recreate",
+      "operation": "world_remove",
+      "interleaving": "World named arena is removed and a new world gets the same human label.",
+      "linearization": "identity_tombstone",
+      "outcome": "new_world_id_old_result_stale",
+      "logical_commit": true,
+      "retry": "new_execution"
+    },
+    {
+      "id": "task_id_reuse",
+      "operation": "task_submit",
+      "interleaving": "An internal allocator or restart tries to assign a tombstoned task ID; public clients cannot choose task IDs.",
+      "linearization": "task_admission",
+      "outcome": "conflict/task_identity_never_reused",
+      "logical_commit": false,
+      "retry": "new_execution"
+    },
+    {
+      "id": "duplicate_request",
+      "operation": "any_mutation",
+      "interleaving": "Same request key and exact bytes arrive twice, including while original is running.",
+      "linearization": "request_registration",
+      "outcome": "same_receipt_one_execution",
+      "logical_commit": false,
+      "retry": "none"
+    },
+    {
+      "id": "duplicate_key_changed_bytes",
+      "operation": "any_mutation",
+      "interleaving": "An existing request key is sent with different bytes.",
+      "linearization": "request_registration",
+      "outcome": "conflict/request",
+      "logical_commit": false,
+      "retry": "resolve"
+    },
+    {
+      "id": "migration_failure",
+      "operation": "promote",
+      "interleaving": "Service B restore fails after service A has staged successfully.",
+      "linearization": "world_root_swap_not_reached",
+      "outcome": "incompatible_schema_old_roots_retained",
+      "logical_commit": false,
+      "retry": "resolve"
+    },
+    {
+      "id": "migration_state_progress",
+      "operation": "promote",
+      "interleaving": "A migration was prepared at state 6; active state advances to 7 before safe point.",
+      "linearization": "world_root_swap_not_reached",
+      "outcome": "stale_result_restage_actual_state",
+      "logical_commit": false,
+      "retry": "recapture"
+    },
+    {
+      "id": "code_aba",
+      "operation": "promote",
+      "interleaving": "Source snapshot A changes to B and back to A; publication epoch advances twice.",
+      "linearization": "world_root_swap",
+      "outcome": "conflict/publication",
+      "logical_commit": false,
+      "retry": "recapture"
+    },
+    {
+      "id": "rollback_late_job",
+      "operation": "restore",
+      "interleaving": "Checkpoint restore commits while an old-generation native job is running.",
+      "linearization": "world_root_swap",
+      "outcome": "new_incarnations_old_job_stale",
+      "logical_commit": true,
+      "retry": "none"
+    },
+    {
+      "id": "resource_delete_recreate",
+      "operation": "asset_publish",
+      "interleaving": "A resource slot is removed and reused for the same logical resource ID.",
+      "linearization": "world_root_swap",
+      "outcome": "new_handle_incarnation_old_handle_invalid",
+      "logical_commit": true,
+      "retry": "none"
+    },
+    {
+      "id": "effect_failure_after_commit",
+      "operation": "effect_dispatch",
+      "interleaving": "Logical state and outbox commit; audio or network dispatch then fails.",
+      "linearization": "world_root_swap",
+      "outcome": "fault_effect_dispatch_logical_state_retained",
+      "logical_commit": true,
+      "retry": "resolve"
+    },
+    {
+      "id": "capacity_reservation_failure",
+      "operation": "task_step",
+      "interleaving": "All commands are valid but full output/native/outbox reservation is unavailable.",
+      "linearization": "world_root_swap_not_reached",
+      "outcome": "busy_prior_state_and_queues_retained",
+      "logical_commit": false,
+      "retry": "after_capacity"
+    },
+    {
+      "id": "fuel_exhaustion",
+      "operation": "task_step",
+      "interleaving": "Checked invocation exhausts its finite fuel before successfully returning.",
+      "linearization": "terminal_fault_record",
+      "outcome": "fault_control_record_only_no_continuation_no_commands",
+      "logical_commit": true,
+      "retry": "new_execution"
+    },
+    {
+      "id": "request_ledger_full",
+      "operation": "task_submit",
+      "interleaving": "All 65,536 retained request-key slots are occupied.",
+      "linearization": "admission_not_reached",
+      "outcome": "busy_no_execution_require_new_session",
+      "logical_commit": false,
+      "retry": "after_capacity"
+    }
+  ]
+}
