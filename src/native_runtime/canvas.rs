@@ -783,6 +783,63 @@ impl Prepared<'_, '_> {
         dpi: f32,
         contacts: Option<&mut Vec<super::mesh::Contact>>,
     ) -> Result<(usize, Option<CameraReceipt>)> {
+        self.dispatch_surface(dpi, contacts, None)
+            .map(|(draws, camera, _)| (draws, camera))
+    }
+
+    pub fn dispatch_surface(
+        mut self,
+        dpi: f32,
+        contacts: Option<&mut Vec<super::mesh::Contact>>,
+        target: Option<&RenderTarget>,
+    ) -> Result<(usize, Option<CameraReceipt>, SurfaceReceipt)> {
+        // The default path is unchanged. An explicit surface is scoped to this
+        // one-use scene, including clear and overlay boundaries, then restores
+        // the surrounding host's camera/pass/depth/effective viewport.
+        struct Restore((i32, i32, i32, i32));
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                pop_camera_state(); // flush the target with its last camera
+                unsafe {
+                    get_internal_gl().quad_gl.viewport(Some(self.0));
+                }
+            }
+        }
+        let _restore = target.map(|_| {
+            let viewport = unsafe { get_internal_gl().quad_gl.get_viewport() };
+            push_camera_state();
+            Restore(viewport)
+        });
+        let overlay = target.map(|target| {
+            let mut camera = Camera2D::from_display_rect(Rect::new(
+                0.,
+                0.,
+                target.texture.width(),
+                target.texture.height(),
+            ));
+            camera.render_target = Some(target.clone());
+            camera
+        });
+        if let Some(target) = target {
+            for draw in &mut self.validated.draws {
+                if let Draw::Camera(camera) = draw {
+                    camera.aspect = Some(target.texture.width() / target.texture.height());
+                    camera.render_target = Some(target.clone());
+                }
+            }
+        }
+        let mut surface = SurfaceReceipt::default();
+        let observe = |surface: &mut SurfaceReceipt, depth: bool| {
+            if let Some(target) = target {
+                let gl = unsafe { get_internal_gl() };
+                surface.transitions += 1;
+                surface.verified_transitions += usize::from(
+                    gl.quad_gl.get_active_render_pass()
+                        == Some(target.render_pass.raw_miniquad_id())
+                        && gl.quad_gl.is_depth_test_enabled() == depth,
+                );
+            }
+        };
         let Self {
             validated,
             meshes,
@@ -801,7 +858,12 @@ impl Prepared<'_, '_> {
             mesh_draws,
             queue,
         } = validated;
-        set_default_camera();
+        if let Some(camera) = &overlay {
+            set_camera(camera);
+        } else {
+            set_default_camera();
+        }
+        observe(&mut surface, false);
         let mut eye = Vec3::ZERO;
         let mut perspective = None;
         let mut receipt = None;
@@ -809,8 +871,10 @@ impl Prepared<'_, '_> {
             submit_batch(&queue.batches[i], &draws, &extras, meshes, eye, perspective);
             match draw {
                 Draw::Clear(rgba) => {
+                    surface.clears += 1;
                     unsafe { get_internal_gl().flush() };
                     clear_background(*rgba);
+                    observe(&mut surface, perspective.is_some());
                 }
                 Draw::Rect(r, rgba) => draw_rectangle(r.x, r.y, r.w, r.h, *rgba),
                 Draw::Border(r, rgba) => draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, *rgba),
@@ -835,6 +899,7 @@ impl Prepared<'_, '_> {
                     );
                 }
                 Draw::Camera(camera) => {
+                    surface.camera_passes += 1;
                     eye = camera.position;
                     if contacts.is_some() {
                         receipt = Some(CameraReceipt {
@@ -847,11 +912,18 @@ impl Prepared<'_, '_> {
                         });
                     }
                     set_camera(camera);
+                    observe(&mut surface, true);
                     perspective = Some(camera);
                 }
                 Draw::Overlay => {
+                    surface.overlays += 1;
                     perspective = None;
-                    set_default_camera();
+                    if let Some(camera) = &overlay {
+                        set_camera(camera);
+                    } else {
+                        set_default_camera();
+                    }
+                    observe(&mut surface, false);
                 }
                 Draw::Stroke(points, width, color) => {
                     for segment in points.windows(2) {
@@ -878,8 +950,18 @@ impl Prepared<'_, '_> {
         if let Some(contacts) = contacts {
             contacts.extend(placed.into_iter().map(|placement| placement.contact));
         }
-        Ok((mesh_draws, receipt))
+        Ok((mesh_draws, receipt, surface))
     }
+}
+
+/// Bounded non-image execution observations of actual routed render boundaries.
+#[derive(Debug, Default)]
+pub struct SurfaceReceipt {
+    pub camera_passes: usize,
+    pub clears: usize,
+    pub overlays: usize,
+    pub transitions: usize,
+    pub verified_transitions: usize,
 }
 
 // Compatibility entry point; application frames prepare before committing.

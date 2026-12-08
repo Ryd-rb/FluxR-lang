@@ -916,6 +916,28 @@ impl Manager {
         effects.present_recorded(&draws)?;
         Ok(())
     }
+    pub(crate) fn capture_target(
+        &self,
+        client: &Client,
+        world: &World,
+        effects: &mut Effects,
+        width: u32,
+        height: u32,
+    ) -> Result<macroquad::texture::RenderTarget> {
+        self.authorize(client, world)?;
+        if !lock(&self.interactive)?
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|r| Arc::ptr_eq(&r, &world.0.life))
+        {
+            return Err(fault(
+                "effect_route",
+                "select the interactive world explicitly",
+            ));
+        }
+        let draws = lock(&world.0.draws)?.clone();
+        effects.render_capture_target(&draws, width, height)
+    }
     /// Qualified conformance hook for exported downstream fixtures. This API
     /// never claims to cover production physics or asset service bodies.
     pub fn conformance_step<T>(

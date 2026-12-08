@@ -14,6 +14,7 @@ fn main() {
             .nth(1)
             .expect("new external demonstration directory"),
     );
+    let supplied_manifest = std::env::args_os().nth(2).map(PathBuf::from);
     std::fs::create_dir(&root).expect("dedicated new directory");
     std::fs::create_dir(root.join("assets")).unwrap();
     std::fs::create_dir(root.join("captures")).unwrap();
@@ -55,7 +56,7 @@ fn main() {
                 .authenticate("manual", b"manual-local-process-authority")
                 .unwrap();
             let p = Project {
-                manifest: root.join("game.json"),
+                manifest: supplied_manifest.unwrap_or_else(|| root.join("game.json")),
                 checkpoint_schema: None,
                 conformance_checkpoints: false,
             };
@@ -95,17 +96,15 @@ fn main() {
                 .unwrap();
             let mut effects = Effects::rendered();
             let pin = serde_json::from_value(progress["world"].clone()).unwrap();
-            // Request the actual native surface, including the platform's DPI/window
-            // sizing policy. The product adapter rejects any dimension mismatch.
-            let (width, height) = macroquad::miniquad::window::screen_size();
+            // Explicit capture extent is independent of window/DPI dimensions.
             let submitted = tools
                 .execute(
                     &client,
                     Operation::Capture {
                         expected: pin,
                         name: "committed-scene".into(),
-                        width: width as u32,
-                        height: height as u32,
+                        width: 640,
+                        height: 480,
                     },
                     5,
                 )

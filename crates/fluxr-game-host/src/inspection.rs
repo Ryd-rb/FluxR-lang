@@ -247,6 +247,7 @@ struct Job {
     inputs: Vec<InputSnapshot>,
     capture: Option<capture::Request>,
     render_sequence: Option<u64>,
+    capture_target: Option<macroquad::texture::RenderTarget>,
     ticks: Vec<Tick>,
     fault: Option<Fault>,
     artifact: Option<Json>,
@@ -325,7 +326,8 @@ impl<'a> Tools<'a> {
         json!({"protocol":PROTOCOL,"schema":serde_json::from_str::<Json>(include_str!("../../../schemas/game-agent-tools-v1.json")).expect("tool schema"),
             "limits":{"request_bytes":MAX_BYTES,"response_bytes":MAX_BYTES,"ticks":MAX_TICKS,"results":MAX_RESULTS,"assertions":MAX_ASSERTIONS,"tickets":MAX_JOBS,"input_ticks":MAX_TICKS,"captures":4,"capture_bytes":capture::MAX_STORAGE},
             "clock":"fixed 60 Hz recorded input only; explicit resume permits tool steps and does not sample devices",
-            "capture_available":self.rendering && self.render_ready,"capture_dimensions":"current framebuffer only; maximum 1920x1080",
+            "capture_available":self.rendering && self.render_ready,"capture_dimensions":"bounded offscreen OpenGL target; maximum 1920x1080; native ticket byte quotas apply",
+            "capture_reservation":{"fixed_bytes":JOB_BYTES,"bytes_per_pixel":20},
             "isolation":"authenticated same-process logical worlds; cooperative owner lane",
             "fork":"inherits FLX-019 provider qualification; unsupported providers remain unsupported",
             "legacy_app_frame":"unchanged next-frame adapter; not deterministic tools",
@@ -763,6 +765,16 @@ impl<'a> Tools<'a> {
             }
             Operation::Release { ticket } => {
                 self.job_owner(client, ticket)?;
+                if self.jobs[&ticket].capture.is_some()
+                    && self.jobs[&ticket]
+                        .render_sequence
+                        .is_some_and(|sequence| self.presentation_sequence <= sequence)
+                {
+                    return Err(error(
+                        "capacity",
+                        "capture device retirement awaits the native frame boundary",
+                    ));
+                }
                 self.tickets
                     .release(client.principal(), ticket)
                     .map_err(|e| error(e, "ticket release"))?;
@@ -836,6 +848,11 @@ impl<'a> Tools<'a> {
         let deadline = now
             .checked_add(60_000_000_000)
             .ok_or_else(|| error("invalid_argument", "deadline overflow"))?;
+        // Includes retained GPU color/depth, CPU readback and encoder workspace.
+        // Terminal tickets conservatively retain this charge until release.
+        let reservation = capture.as_ref().map_or(JOB_BYTES, |r| {
+            JOB_BYTES + r.width as usize * r.height as usize * 20
+        });
         let ticket = self
             .tickets
             .start(
@@ -843,7 +860,7 @@ impl<'a> Tools<'a> {
                 context.clone(),
                 now,
                 deadline,
-                JOB_BYTES,
+                reservation,
                 tickets::Cancellation::Cooperative,
                 if capture.is_some() {
                     tickets::Effect::NonIdempotent
@@ -865,6 +882,7 @@ impl<'a> Tools<'a> {
                 inputs,
                 capture,
                 render_sequence: None,
+                capture_target: None,
                 ticks: vec![],
                 fault: None,
                 artifact: None,
@@ -894,7 +912,8 @@ impl<'a> Tools<'a> {
             &json!({"ticket":id,"status":format!("{:?}",t.state).to_lowercase(),"requested_ticks":j.inputs.len(),
             "completed_ticks":j.ticks.len(),"start_tick_exclusive":j.start.to_string(),"last_committed_tick":j.expected.tick,
             "world":j.expected,"ticks":j.ticks,"fault":j.fault,"artifact":j.artifact,
-            "awaiting_presentation_boundary":t.state == tickets::State::Pending && j.render_sequence.is_some() && j.artifact.is_none() && j.fault.is_none()}),
+            "awaiting_presentation_boundary":t.state == tickets::State::Pending && j.render_sequence.is_some() && j.artifact.is_none() && j.fault.is_none(),
+            "gpu_retirement_pending":j.capture.is_some() && j.render_sequence.is_some_and(|sequence| self.presentation_sequence <= sequence)}),
         )
     }
     /// Trusted owner pump: one bounded native quantum, then return to ingress.
@@ -925,6 +944,11 @@ impl<'a> Tools<'a> {
             || j.artifact.is_some()
             || (j.capture.is_none() && j.ticks.len() == j.inputs.len());
         if finished {
+            if j.render_sequence
+                .is_none_or(|sequence| self.presentation_sequence > sequence)
+            {
+                j.capture_target = None;
+            }
             let _ = self.tickets.complete(
                 j.client.principal(),
                 id,
@@ -962,21 +986,29 @@ impl<'a> Tools<'a> {
             if j.render_sequence.is_none() {
                 self.captures.as_ref().unwrap().admit(request)?;
                 self.manager.select_interactive(&owner, &world)?;
-                self.manager.present(&owner, &world, effects)?;
                 j.render_sequence = Some(self.presentation_sequence);
+                j.capture_target = Some(self.manager.capture_target(
+                    &owner,
+                    &world,
+                    effects,
+                    request.width,
+                    request.height,
+                )?);
                 return Ok(());
             }
-            // Hold the generation guard across presentation and capture, so the
-            // artifact can only describe the exact requested committed state.
-            let manager = self.manager;
-            let artifact = self
-                .captures
-                .as_mut()
-                .unwrap()
-                .capture(request, &j.expected, || {
-                    manager.select_interactive(&owner, &world)?;
-                    manager.present(&owner, &world, effects)
-                })?;
+            // Hold the exact generation guard across readback. The target was
+            // rendered before the acknowledged frame; do not re-present here.
+            let target = j
+                .capture_target
+                .as_ref()
+                .ok_or_else(|| error("unsupported", "capture target unavailable"))?;
+            let artifact =
+                self.captures
+                    .as_mut()
+                    .unwrap()
+                    .capture(request, &j.expected, |_, _| {
+                        effects.read_capture_target(target)
+                    })?;
             j.artifact = Some(artifact);
             return Ok(());
         }

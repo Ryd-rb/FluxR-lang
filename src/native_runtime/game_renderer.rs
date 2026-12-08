@@ -5,6 +5,7 @@ use crate::structured::Value;
 use std::{any::Any, collections::BTreeMap, error::Error, rc::Rc};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub use super::canvas::SurfaceReceipt;
 
 pub struct Renderer {
     catalog: Catalog,
@@ -101,6 +102,25 @@ impl Renderer {
 }
 
 impl PreparedScene<'_> {
+    /// Same validated scene and canvas; all cameras, overlays and clears route
+    /// to this caller-owned color/depth target rather than the window surface.
+    pub fn dispatch_to_target(
+        mut self,
+        target: &macroquad::texture::RenderTarget,
+    ) -> Result<(SceneReceipt, SurfaceReceipt)> {
+        self.0.publish();
+        let mut contacts = Vec::new();
+        let (mesh_draws, camera, surface) =
+            self.0
+                .dispatch_surface(1.0, Some(&mut contacts), Some(target))?;
+        Ok((
+            SceneReceipt {
+                camera: camera.is_some(),
+                mesh_draws,
+            },
+            surface,
+        ))
+    }
     /// Call only after publishing the candidate world. Backend failures after
     /// publication are terminal dispatch failures, never reasons to replay it.
     pub fn dispatch(mut self) -> Result<SceneReceipt> {

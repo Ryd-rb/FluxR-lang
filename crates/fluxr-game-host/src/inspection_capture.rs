@@ -111,17 +111,10 @@ impl CaptureStore {
         &mut self,
         request: &Request,
         pin: &WorldPin,
-        present: impl FnOnce() -> Result<()>,
+        render: impl FnOnce(u32, u32) -> Result<macroquad::texture::Image>,
     ) -> Result<Json> {
         self.admit(request)?;
-        let (width, height) = macroquad::miniquad::window::screen_size();
-        let (width, height) = (width as u32, height as u32);
-        if width != request.width || height != request.height {
-            return Err(error(
-                "invalid_argument",
-                "capture dimensions must equal current framebuffer",
-            ));
-        }
+        let (width, height) = (request.width, request.height);
         let path = self.root.join(format!("{}.png", request.name));
         // Exclusive creation handles collision races and links without replacing
         // an existing artifact. All fallible file setup precedes rendering.
@@ -131,8 +124,7 @@ impl CaptureStore {
             .open(&path)
             .map_err(|e| error("capture_failed", e.to_string()))?;
         let result = (|| {
-            present()?;
-            let image = macroquad::prelude::get_screen_data();
+            let image = render(width, height)?;
             // Same vertical orientation as the existing app_frame export.
             let stride = width as usize * 4;
             let mut rows = image.bytes;

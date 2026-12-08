@@ -89,6 +89,7 @@ pub fn native_identity() -> String {
         include_bytes!("retention.rs").as_slice(),
         include_bytes!("replay.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/game_renderer.rs").as_slice(),
+        include_bytes!("../../../src/native_runtime/canvas.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/asset_data.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/asset_audio.rs").as_slice(),
         include_bytes!("../../../src/native_runtime/mesh.rs").as_slice(),

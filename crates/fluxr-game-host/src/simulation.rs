@@ -56,6 +56,62 @@ pub struct Effects {
     camera: Option<bool>,
 }
 impl Effects {
+    pub(crate) fn render_capture_target(
+        &mut self,
+        draws: &[Value],
+        width: u32,
+        height: u32,
+    ) -> Result<macroquad::texture::RenderTarget> {
+        if !self.rendered {
+            return Err(Fault::new("unsupported", "capture", "headless renderer"));
+        }
+        if width == 0 || height == 0 || width > 1920 || height > 1080 {
+            return Err(Fault::new(
+                "invalid_argument",
+                "capture",
+                "bounded target dimensions required",
+            ));
+        }
+        if !matches!(
+            unsafe {
+                macroquad::window::get_internal_gl()
+                    .quad_context
+                    .info()
+                    .backend
+            },
+            macroquad::miniquad::Backend::OpenGl
+        ) {
+            return Err(Fault::new(
+                "unsupported",
+                "capture",
+                "offscreen readback requires the OpenGL backend",
+            ));
+        }
+        // Complete admission before allocating a device surface. The ticket has
+        // already reserved the bounded color/depth/readback/encoder allowance.
+        let scene = self
+            .renderer
+            .prepare(draws)
+            .map_err(|e| Fault::new("capture_failed", "render_prepare", e.to_string()))?;
+        let target = macroquad::texture::render_target_ex(
+            width,
+            height,
+            macroquad::texture::RenderTargetParams {
+                sample_count: 1,
+                depth: true,
+            },
+        );
+        scene
+            .dispatch_to_target(&target)
+            .map_err(|e| Fault::new("capture_failed", "render_target", e.to_string()))?;
+        Ok(target)
+    }
+    pub(crate) fn read_capture_target(
+        &mut self,
+        target: &macroquad::texture::RenderTarget,
+    ) -> Result<macroquad::texture::Image> {
+        Ok(target.texture.get_texture_data())
+    }
     pub fn is_rendered(&self) -> bool {
         self.rendered
     }

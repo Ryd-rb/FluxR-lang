@@ -1,14 +1,17 @@
 # Deterministic game agent tools v1 â€” FLX-024
 
 **Candidate status: blocked on rendered capture qualification.** Headless/control
-validation passes, but manual Windows OpenGL captures intermittently omit the
-submitted box. One source-bound probe showed the box; repeated two-phase capture
-runs remained blank. CDB confirmed actual cube submission and readback calls.
-The cause is unresolved; first-frame timing was investigated and is not an
-established fix. This candidate is not accepted for FLX-027. Retained evidence is
-under the assignment's external `flx-work/evidence/FLX-024` directory. The capture
-adapter and trusted readiness hooks below are implemented candidate contracts,
-not claims of successful visual qualification.
+validation passes, but repeated manual Windows OpenGL captures sometimes omit an
+isolated perspective box. Bounded CDB probes observed actual geometry, attribute
+layouts, uniforms, sampler/blend/raster state and the color attachment at draw
+and readback; sampled state matched a visible and a blank run. The same failure
+reproduced through an explicit color/depth target, retained texture, color copy,
+textured copy and multisample resolve paths. A debugger experiment also confirmed
+a blank draw with depth testing disabled. No root cause or driver defect is
+established. This candidate is not accepted for FLX-027. All unsuccessful attempts,
+actual artifacts and manual observations remain under external
+`flx-work/evidence/FLX-024`. The interfaces below are implemented candidate
+contracts, not claims of successful visual qualification.
 
 `fluxr-game-host --agent-tools GAME.json [STATE_SCHEMA.json]` exposes bounded
 JSON lines from the existing executable. It allowlists that manifest as `game`.
@@ -124,22 +127,36 @@ and a dedicated `CaptureStore`. After the first completed real presentation, the
 trusted native owner calls `acknowledge_render_boundary`; the wire cannot enable
 this capability. An unready surface returns `unsupported` and
 `capture_available:false`. The bounded capture queue has two phases. First it
-checks the exact pin under the generation guard and presents that scene through
-Manager and the existing Renderer. It waits for the native owner's next
-`acknowledge_render_boundary` after `next_frame().await`; repeated tool pumps
-cannot substitute for that acknowledgement. The second phase checks the same pin
-again, re-presents it and captures the framebuffer into an exclusive PNG artifact and
-returns the same pin with its artifact path. Capture requires a committed scene
-(step first), a simple non-reserved filename stem, current-framebuffer dimensions
-no larger than 1920Ã—1080, and available retained storage (four files, 64 MiB total,
-16 MiB per file). It does not resize, synthesize images or overwrite collisions.
-Failures remove only the newly created partial artifact and report a failure.
-Artifacts survive ticket release/shutdown; a restarted store charges existing
-files. External removal/retention is owned by the embedding host. Headless tools
-return structured scene/state data and an explicit screenshot-unavailable fault.
-Poll reports `awaiting_presentation_boundary` while phase one is pending. A code,
-asset or state publication before phase two returns `stale` instead of attributing
-a newer scene to the old request. Presentation performs no gameplay/RNG step.
+checks the exact pin under the generation guard and renders that scene through
+Manager and the existing Renderer into one owned color/depth target. All cameras,
+clears and overlays use that target; the surrounding camera, render pass, depth
+mode and effective viewport are restored. Application rendering without a target
+keeps its existing path. The request reserves 1 MiB plus 20 bytes per requested
+pixel before allocation, covering retained attachments, CPU readback and encoder
+workspace; existing native world/owner/global ticket quotas still apply.
+
+The queue waits for the native owner's next `acknowledge_render_boundary` after
+`next_frame().await`; repeated tool pumps cannot substitute for acknowledgement.
+Phase two checks the same pin again and reads the retained target texture,
+without re-rendering the scene or reading the default framebuffer. It writes an
+exclusive bounded PNG artifact with that pin. Capture requires a committed scene
+(step first), a simple non-reserved filename stem, offscreen dimensions no larger
+than 1920 by 1080 that also fit the native byte quota, and retained storage (four
+files, 64 MiB total, 16 MiB per file). It never overwrites collisions. Failures
+remove only the newly created partial artifact. Artifacts survive ticket release
+and shutdown; a restarted store charges existing files. External retention is
+owned by the embedding host. Headless tools return structured scene/state data
+and an explicit screenshot-unavailable fault.
+
+Poll reports `awaiting_presentation_boundary` during the wait and
+`gpu_retirement_pending` until the native owner acknowledges retirement. Even a
+cancelled render ticket retains its target and charge until that boundary;
+release returns `capacity` while retirement is pending. A code, asset or state
+publication before phase two returns `stale` instead of attributing a newer scene
+to the old request. Presentation performs no gameplay/RNG step. Automated target
+checks exercise real camera/clear/overlay/pass/depth transitions and cancelled
+capture lifecycle without readback, image objects or encoding. They do not prove
+visual correctness. Manual native checks must run hidden from the owner's desktop.
 
 Fork inherits FLX-019/020's production physics/assets qualification gate. Configure
 explicit checkpoint schemas through the trusted Project/Manager; conformance
