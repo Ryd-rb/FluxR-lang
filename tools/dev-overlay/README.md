@@ -51,8 +51,74 @@ The client treats a successful callback without valid resulting code evidence as
 `unknown`, retains that outcome and does not attempt another application.
 
 The internal `BrowserPreviewSession` transport is not a second public overlay
-controller. `attachOverlay` retains its existing entry-point shape; lifecycle
-disposal and concurrent bridge handling remain separate work.
+controller. `await attachOverlay(options)` returns the lifecycle controller
+below; callers that only await attachment and ignore its value remain compatible.
+
+## Attachment ownership and lifecycle
+
+One attachment, including pending initialization or disposal, owns a document at
+a time. Another attachment rejects until that owner has completely quiesced.
+This prevents hot reload/remounts from overlapping old application callbacks
+with a new host. The returned controller exposes:
+
+| Operation | Behavior |
+| --- | --- |
+| `open()` | Open annotation and acquire its pause ownership; returns false if already open, sending, or disposed |
+| `close()` | Close annotation, release pointer capture and its pause lease, and restore still-connected focus; keeps the session and polling alive |
+| `status()` | Return a detached status snapshot with state, protocol, session, transport activity, pending outcome and resource counts; does not access freed WASM |
+| `dispose()` | Idempotently stop attachment ownership; return the same promise on repeated calls, resolving to terminal status and any pending outcome |
+
+Pass an optional `signal: AbortSignal` to cancel configuration/session loading
+before the attachment promise resolves. A rejected initialization includes its
+terminal cleanup result as `error.disposal`. Late startup session responses are
+not adopted as a new attachment; their issued session is closed best-effort.
+
+For host pause ownership, supply synchronous `getPaused()` to capture the host
+baseline at each open. A host already paused is left paused after close or
+cleanup. The legacy `setPaused`-only contract delegates exclusive clock control
+to the overlay and assumes an unpaused baseline; hosts with independent pause
+reasons must provide `getPaused` or a token-aware `acquirePause()` callback.
+`acquirePause()` returns a synchronous release function for exactly its own token
+and takes precedence over `setPaused`/`getPaused`. The included development clock
+provides its actual baseline getter. Do not model independent pause owners as
+one last-writer-wins boolean.
+
+Disposal immediately disables entry points, removes its document listeners and
+dialog, cancels its scheduled poll, aborts in-flight fetches, releases pointer
+capture and its pause lease, and restores focus only when the old target is still
+connected. Application/report/poll continuations retain the old owner's lease
+until they settle; they cannot reopen UI, start another apply, schedule another
+poll or attach a replacement host. WASM is freed exactly once after those users
+have quiesced. A callback that ignores cancellation and never settles can keep
+disposal pending; freeing memory underneath it would be unsafe.
+
+`apply` receives a third `{signal}` argument. Asynchronous custom adapters must
+check it before their final compare-and-publish operation after preparation.
+The included scene adapter does so. Disposal cannot undo an application already
+committed or forcibly stop arbitrary noncooperative JavaScript. If an in-flight
+callback returns valid activation evidence after disposal began, cleanup retains
+that activation, skips new presentation/inspection work and never reapplies it.
+
+After quiescence, disposal attempts delivery of an existing terminal receipt
+once, then closes each known owned bridge session. Every terminal network attempt
+has a timeout, default 250 ms, configured by `disposeTimeoutMs` within 1–1000.
+It uses the v1/v2 `POST <session>/close` endpoint when available; the T18 bridge
+preserves report/receipt files while releasing registry slots. Receipt delivery
+remains idempotent under T14.
+
+If acknowledgement fails or times out, `dispose()` returns the original
+`pendingReceipt` unchanged, with the session, draft and delivery result. An
+accepted receipt stays accepted. The owner can retain this evidence and complete
+delivery explicitly; cleanup never relabels it as rejection or opens another
+session to replay it. HTTP 409 on close is surfaced in `sessions` when the server
+still has a pending outcome, including an aborted preview retrieval whose body
+was never adopted by the client. HTTP 410 means that old server session is no
+longer live; it does not prove that the candidate never activated. Missing legacy
+close endpoints are also surfaced rather than preventing local cleanup.
+
+The development playback retains and returns the same controller, stops its own
+animation scheduling when that controller is disposed, and aborts attachment on
+`pagehide`. Ordinary release playback remains free of lifecycle/protocol code.
 
 ## Included scene adapter and identity mapping
 
@@ -146,6 +212,14 @@ outside the checkout with `wasm-bindgen --target nodejs --out-dir <external-dir>
 <external-target>/wasm32-unknown-unknown/debug/fluxr.wasm`, then set
 `FLUXR_OVERLAY_WASM_MODULE` to that directory's absolute `fluxr.js` path and run
 `node --test tools/tests/overlay_v2.cjs`.
+
+With the same bindings/environment, run
+`node --test tools/tests/overlay_lifecycle.cjs` for actual attachment lifecycle
+checks with fake timers, DOM doubles and delayed promises. They inspect listener,
+timer, node, pointer, application and actual WASM-free contracts, including
+noncooperative late responses; they do not guess lifecycle correctness from heap
+size. Manual real-browser mount/focus/pointer/delayed-request validation remains
+with T23 under the owner's UI automation restriction.
 
 That suite runs real protocol and Scene WASM with Node/DOM/network doubles. It
 checks T12 fixtures, stale manual edits, release initialization without crypto,
