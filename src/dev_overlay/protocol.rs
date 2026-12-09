@@ -79,6 +79,53 @@ pub struct Report {
     pub annotation: Value,
 }
 
+impl Request {
+    /// Compare client assertions with a retained host report and the live
+    /// owner's pins. This check grants no authority to install a candidate.
+    pub fn check_base(
+        &self,
+        report: &Report,
+        live: &CodePin,
+        state_revision: Option<&str>,
+    ) -> Result<(), Problem> {
+        if self.session != report.session
+            || self.report != report.report
+            || self.module != report.module
+        {
+            return Err(Problem::new(
+                ErrorCode::Conflict,
+                "Request does not identify the retained report and module",
+            ));
+        }
+        if self.expected_code != report.code || self.expected_code != *live {
+            return Err(Problem::new(
+                ErrorCode::StaleCode,
+                "Report code revision is no longer current",
+            ));
+        }
+        if let StatePolicy::ExactState {
+            state_revision: expected,
+        } = &self.state
+        {
+            if report.state_revision.is_none() {
+                return Err(Problem::new(
+                    ErrorCode::Unsupported,
+                    "Host has no exact state revision for this report",
+                ));
+            }
+            if report.state_revision.as_ref() != Some(expected)
+                || state_revision != Some(expected.as_str())
+            {
+                return Err(Problem::new(
+                    ErrorCode::StaleState,
+                    "Report state revision is no longer current",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {

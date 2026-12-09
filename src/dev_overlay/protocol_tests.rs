@@ -144,3 +144,37 @@ fn v2_output_bound_applies_to_extensible_legacy_annotation() {
     };
     assert!(Message::Report(report).encode().is_err());
 }
+
+#[test]
+fn v2_base_checks_require_host_report_and_live_owner_pins() {
+    let mut r = request();
+    let mut live = r.expected_code.clone();
+    let report = Report {
+        session: r.session.clone(),
+        report: r.report,
+        host: "test".into(),
+        module: r.module.clone(),
+        code: live.clone(),
+        state_revision: Some("s1".into()),
+        presentation: None,
+        annotation: Value::Null,
+    };
+    assert!(r.check_base(&report, &live, Some("s2")).is_ok());
+    r.state = StatePolicy::ExactState {
+        state_revision: "s1".into(),
+    };
+    assert_eq!(
+        r.check_base(&report, &live, Some("s2")).unwrap_err().code,
+        ErrorCode::StaleState
+    );
+    live.generation += 1;
+    assert_eq!(
+        r.check_base(&report, &live, Some("s1")).unwrap_err().code,
+        ErrorCode::StaleCode
+    );
+    r.expected_code = live.clone();
+    assert_eq!(
+        r.check_base(&report, &live, Some("s1")).unwrap_err().code,
+        ErrorCode::StaleCode
+    );
+}
