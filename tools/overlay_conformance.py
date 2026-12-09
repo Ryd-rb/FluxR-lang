@@ -193,7 +193,7 @@ def browser(tmp):
         observed=json.loads(result.stdout.splitlines()[-1])
         session=tmp/"reports"/observed["session"]
         from tools.overlay_protocol import decode,validate
-        for name,kind in [("report-1.json","report"),("receipt-1.json","receipt"),("receipt-2.json","receipt")]:
+        for name,kind in [("report-1.json","report"),("receipt-1.json","receipt"),("receipt-2.json","receipt"),("receipt-3.json","receipt")]:
             raw=(session/name).read_bytes()
             value=decode(raw)
             validate(value,kind)

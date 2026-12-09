@@ -86,7 +86,7 @@ async function main() {
             while (Date.now()<deadline) {
                 if (id==='accepted' && acknowledged.some(r=>r.attempt===request.attempt && !r.accepted)) throw Error(JSON.stringify(acknowledged.at(-1)));
                 if (acknowledged.some(r=>r.attempt===request.attempt &&
-                    (id==='rejected' ? !r.accepted : r.duplicate===true))) return request.attempt;
+                    (id==='accepted' ? r.duplicate===true : !r.accepted))) return request.attempt;
                 await new Promise(resolve=>setTimeout(resolve,30));
             }
             throw Error('Incomplete '+id+' receipt: '+JSON.stringify(acknowledged));
@@ -96,6 +96,9 @@ async function main() {
         const revised=source.replace(/0:(-?\d+)/, (_, n)=>'0:'+(Number(n)-13));
         assert.notEqual(source,revised);
         const accepted=await preview('accepted',revised);
+        const stale=await preview('stale',source);
+        const staleReceipt=acknowledged.find(r=>r.attempt===stale);
+        assert.equal(staleReceipt.error.code,'stale_code');
         const after=await page.evaluate(()=>window.sceneEditor.inspect());
         assert.equal(after.revision,before.revision+1);
         assert.equal(after.presented,after.revision);
@@ -134,7 +137,7 @@ async function main() {
         assert.deepEqual(errors,[]);
         console.log(JSON.stringify({browser:browser.version(),engine:'Chromium',headless:true,
             report:report.report,session:activity.session,selection:report.annotation.components.map(c=>c.id),
-            afterSend:'dialog closed and scene resumed',rejected,accepted,phase:retries[0].phase,
+            afterSend:'dialog closed and scene resumed',rejected,accepted,stale,staleCode:staleReceipt.error.code,phase:retries[0].phase,
             receiptTransmissions:retries.length,revisionBefore:before.revision,revisionAfter:after.revision,
             presented:after.presented,retainedDraft:true,reattachedDialogs:1,closedStatus,unloadObserver:unload,pageErrors:errors}));
     } finally {await browser.close();}

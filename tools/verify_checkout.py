@@ -133,6 +133,7 @@ class Check:
     inventory_prefix: str | None = None
     executed_prefix: str | None = None
     required_marker: str | None = None
+    require_rust_test_count: bool = False
 
 
 def profile_checks(repository, profile):
@@ -166,7 +167,7 @@ def profile_checks(repository, profile):
         checks.append(Check("native-render-inventory", (*smoke, "--list"), "test_inventory_only",
                             ("cargo-target",), inventory_prefix=SMOKE_TEST))
         checks.append(Check("native-render-smoke", (*smoke, "--nocapture"), "window_render_execution",
-                            ("cargo-target",), required_marker=SMOKE_MARKER))
+                            ("cargo-target",), required_marker=SMOKE_MARKER, require_rust_test_count=True))
     if profile in ("debug", "python", "full"):
         suites = [
             ("verification-driver", "tests", "test_verify_checkout.py", False),
@@ -397,8 +398,8 @@ def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cance
                 contract_errors.append("no required native tests completed successfully")
         if check.required_marker:
             if check.required_marker not in output_text.splitlines():
-                contract_errors.append("required render completion marker absent")
-            if not re.search(r"test result: ok\. [1-9][0-9]* passed;", output_text):
+                contract_errors.append("required completion marker absent")
+            if check.require_rust_test_count and not re.search(r"test result: ok\. [1-9][0-9]* passed;", output_text):
                 contract_errors.append("no smoke test completed successfully")
         if contract_errors and terminal == "passed":
             terminal = "failed"

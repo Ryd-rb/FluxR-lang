@@ -226,6 +226,13 @@ jobs:
         env:
           GALLIUM_DRIVER: llvmpipe
         run: python tools/verify_checkout.py --profile native-runtime-render --timeout-seconds 180 --output "${{ runner.temp }}/fluxr-render-evidence"
+      - name: Run integrated overlay host checks on Linux
+        if: runner.os == 'Linux' && github.event_name == 'push'
+        env:
+          FLUXR_GAME_TEST_ROOT: ${{ runner.temp }}/fluxr-overlay-game
+        run: |
+          mkdir -p "$FLUXR_GAME_TEST_ROOT"
+          xvfb-run -a python tools/verify_checkout.py --profile overlay-hosts --output "${{ runner.temp }}/fluxr-overlay-evidence"
       - name: Install overlay gate tools for requested qualification
         if: github.event_name == 'workflow_dispatch'
         shell: bash

@@ -22,7 +22,9 @@ class VerificationTests(unittest.TestCase):
         plan, skipped = driver.profile_checks(Path.cwd(), "overlay")
         self.assertEqual(skipped, [])
         self.assertEqual([c.name for c in plan], ["overlay-hosts", "overlay-artifacts", "overlay-browser"])
+        self.assertTrue(driver.profile_checks(Path.cwd(), "native-runtime-render")[0][-1].require_rust_test_count)
         for check in plan:
+            self.assertFalse(check.require_rust_test_count)
             self.assertEqual(check.required_marker, "FLUXR_OVERLAY_GATE_COMPLETE " + check.argv[-1])
             self.assertEqual(check.resources, ("cargo-target",))
             self.assertEqual(driver.profile_checks(Path.cwd(), check.name)[0], [check])
