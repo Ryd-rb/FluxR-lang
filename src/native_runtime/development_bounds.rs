@@ -27,8 +27,11 @@ pub(in crate::native_runtime) fn components(
     draws: &[Value],
     labels: &[String],
     font: Option<&Font>,
+    size: Vec2,
 ) -> Vec<Component> {
-    let size = vec2(screen_width(), screen_height());
+    if !size.is_finite() || size.min_element() <= 0. {
+        return vec![];
+    }
     let viewport = Region {
         x: 0.,
         y: 0.,
@@ -49,7 +52,12 @@ pub(in crate::native_runtime) fn components(
         };
         let (kind, area) = match draw {
             Draw::Camera(c) => {
-                camera = Some(c.matrix());
+                // Draw::decode admits perspective cameras. Match Macroquad's
+                // right-handed GL projection using logical client dimensions.
+                camera = Some(
+                    Mat4::perspective_rh_gl(c.fovy, size.x / size.y, c.z_near, c.z_far)
+                        * Mat4::look_at_rh(c.position, c.target, c.up),
+                );
                 continue;
             }
             Draw::Overlay => {

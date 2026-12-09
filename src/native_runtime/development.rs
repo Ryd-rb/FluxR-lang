@@ -27,6 +27,27 @@ pub struct Panel {
     status: String,
     overlay_target: bool,
     components: Vec<Component>,
+    geometry: Option<InspectionGeometry>,
+    presentation_generation: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct InspectionGeometry {
+    size: Vec2,
+    dpi: f32,
+    tick: u64,
+    generation: u64,
+}
+
+impl InspectionGeometry {
+    fn current(tick: u64, generation: u64) -> Self {
+        Self {
+            size: vec2(screen_width(), screen_height()),
+            dpi: screen_dpi_scale(),
+            tick,
+            generation,
+        }
+    }
 }
 fn rect(r: Rect) -> Region {
     Region {
@@ -67,6 +88,8 @@ impl Panel {
             status: String::new(),
             overlay_target: false,
             components: vec![],
+            geometry: None,
+            presentation_generation: 0,
         })
     }
     fn controls(&self) -> [Rect; 4] {
@@ -143,12 +166,46 @@ impl Panel {
         font: Option<&Font>,
         tick: u64,
     ) {
+        // A newly accepted presentation can retain the same simulation tick.
+        self.presentation_generation = self.presentation_generation.wrapping_add(1);
         if self.open {
-            self.components = super::canvas::components(draws, labels, font);
-            for c in &mut self.components {
-                c.kind.push_str(&format!(" at frame {tick}"));
-            }
+            self.refresh_geometry(
+                draws,
+                labels,
+                font,
+                InspectionGeometry::current(tick, self.presentation_generation),
+            );
         }
+    }
+
+    fn refresh_geometry(
+        &mut self,
+        draws: &[Value],
+        labels: &[String],
+        font: Option<&Font>,
+        key: InspectionGeometry,
+    ) {
+        if self.geometry == Some(key) {
+            return;
+        }
+        if self
+            .geometry
+            .is_some_and(|prior| prior.size != key.size || prior.dpi != key.dpi)
+            && (self.start.is_some() || self.area.is_some())
+        {
+            self.start = None;
+            self.area = None;
+            #[cfg(windows)]
+            if let Some(composer) = self.composer.take() {
+                self.note = composer.value();
+            }
+            self.status = "Viewport changed. Select the region again.".into();
+        }
+        self.components = super::canvas::components(draws, labels, font, key.size);
+        for c in &mut self.components {
+            c.kind.push_str(&format!(" at frame {}", key.tick));
+        }
+        self.geometry = Some(key);
     }
     /// True consumes the entire frame, including the key used to resume.
     pub fn input(
@@ -158,7 +215,14 @@ impl Panel {
         font: Option<&Font>,
         tick: u64,
     ) -> bool {
-        if !self.open {
+        if self.open {
+            self.refresh_geometry(
+                draws,
+                labels,
+                font,
+                InspectionGeometry::current(tick, self.presentation_generation),
+            );
+        } else {
             self.activity.observe(&mut self.session, draws, tick);
         }
         let pressed = is_mouse_button_pressed(MouseButton::Left);
@@ -191,7 +255,13 @@ impl Panel {
                 self.area = None;
                 self.overlay_target = false;
                 self.status.clear();
-                self.update_components(draws, labels, font, tick);
+                self.geometry = None;
+                self.refresh_geometry(
+                    draws,
+                    labels,
+                    font,
+                    InspectionGeometry::current(tick, self.presentation_generation),
+                );
             } else {
                 self.components.clear();
                 #[cfg(windows)]
@@ -212,9 +282,14 @@ impl Panel {
                     width: 1.,
                     height: 1.,
                 };
-                for c in super::canvas::components(draws, labels, font)
-                    .iter()
-                    .filter(|c| c.bounds.intersects(p))
+                for c in super::canvas::components(
+                    draws,
+                    labels,
+                    font,
+                    vec2(screen_width(), screen_height()),
+                )
+                .iter()
+                .filter(|c| c.bounds.intersects(p))
                 {
                     self.session
                         .event(&c.id, &format!("pointer pressed at frame {tick}"));
@@ -418,5 +493,76 @@ impl Panel {
             Ok(()) => "Preview applied".into(),
             Err(e) => format!("Preview rejected: {e}"),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Value::{F32, I64, Record, Variant};
+
+    #[test]
+    fn inspection_geometry_tracks_resize_dpi_and_presentation_without_ticking() {
+        let point = |x, y, z| Record(vec![I64(x), I64(y), I64(z)].into());
+        let command = |tag, v: Value| Variant(tag, Some(v.into()));
+        let draws = [
+            command(0, I64(0)),
+            command(
+                4,
+                Record(
+                    vec![
+                        point(0, 0, 6),
+                        point(0, 0, 0),
+                        point(0, 1, 0),
+                        F32(1f32.to_bits()),
+                        F32(0.1f32.to_bits()),
+                        F32(100f32.to_bits()),
+                    ]
+                    .into(),
+                ),
+            ),
+            command(
+                5,
+                Record(vec![point(0, 0, 0), point(1, 1, 1), I64(0)].into()),
+            ),
+        ];
+        let mut panel = Panel::new("test".into(), "test", "".into()).unwrap();
+        let mut key = InspectionGeometry {
+            size: Vec2::splat(800.),
+            dpi: 1.,
+            tick: 23,
+            generation: 1,
+        };
+        panel.refresh_geometry(&draws, &[], None, key);
+        let center = |p| Region {
+            x: p,
+            y: p,
+            width: 1.,
+            height: 1.,
+        };
+        assert!(panel.components[1].bounds.intersects(center(400.)));
+        panel.start = Some((400., 400.));
+        panel.area = Some(center(400.));
+        panel.note = "keep draft".into();
+        panel.overlay_target = true;
+        key.size = Vec2::splat(400.);
+        panel.refresh_geometry(&draws, &[], None, key);
+        assert!(panel.components[1].bounds.intersects(center(200.)));
+        assert!(!panel.components[1].bounds.intersects(center(400.)));
+        assert_eq!(panel.components[0].bounds.width, 400.);
+        assert!(panel.start.is_none() && panel.area.is_none());
+        assert!(panel.overlay_target);
+        assert_eq!(panel.note, "keep draft");
+        panel.refresh_geometry(&[], &[], None, key);
+        assert_eq!(panel.components.len(), 2); // same key reuses retained geometry
+        key.dpi = 2.;
+        panel.refresh_geometry(&[], &[], None, key);
+        assert!(panel.components.is_empty());
+        key.size = Vec2::splat(800.);
+        panel.refresh_geometry(&draws, &[], None, key);
+        assert!(panel.components[1].bounds.intersects(center(400.)));
+        key.generation += 1;
+        panel.refresh_geometry(&[], &[], None, key);
+        assert!(panel.components.is_empty());
     }
 }
