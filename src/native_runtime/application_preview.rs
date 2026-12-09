@@ -10,16 +10,30 @@ pub(super) struct PreviewFrame<'a> {
     pub meshes: &'a mut mesh::Catalog,
     pub geometry_key: &'a mut super::super::frame_plan::GeometryKey,
 }
+pub(super) fn compile(base: &Module, source: &str) -> Result<Module> {
+    let candidate = Module::compile_compact(source)?;
+    if !base.same_interface(&candidate)
+        || candidate.host_requirements()? != base.host_requirements()?
+    {
+        return Err("preview changes the checked module interface".into());
+    }
+    Ok(candidate)
+}
 impl PreviewFrame<'_> {
+    #[cfg(test)]
     pub fn apply(&mut self, source: &str, input: Option<&Value>) -> Result<Arc<Vec<Value>>> {
+        let candidate = compile(&self.program.module, source)?;
+        self.admit(candidate, input, &Default::default())
+    }
+    pub fn admit(
+        &mut self,
+        candidate: Module,
+        input: Option<&Value>,
+        fence: &crate::native_preview_worker::Fence,
+    ) -> Result<Arc<Vec<Value>>> {
+        fence.check().map_err(|p| p.message)?;
         let program = &mut self.program;
         let state = self.state;
-        let candidate = Module::compile_compact(source)?;
-        if !program.module.same_interface(&candidate)
-            || candidate.host_requirements()? != program.module.host_requirements()?
-        {
-            return Err("preview changes the checked module interface".into());
-        }
         let input = input.ok_or("waiting for first committed frame")?;
         let next = candidate.run(Invocation {
             export: "app_frame",
@@ -56,6 +70,7 @@ impl PreviewFrame<'_> {
         audio::prepare(self.mixer.as_deref_mut(), Mix::from_value(mix)?)?;
         let mut presentation =
             canvas::prepare(draws, self.labels, self.font, self.meshes, geometry)?;
+        fence.commit().map_err(|p| p.message)?;
         presentation.publish();
         let draws = draws.clone();
         program.module = candidate;
@@ -97,6 +112,10 @@ mod tests {
             meshes: &mut meshes,
             geometry_key: &mut key,
         };
+        let cancelled = crate::native_preview_worker::Fence::default();
+        cancelled.cancel();
+        let same = compile(&preview.program.module, source).unwrap();
+        assert!(preview.admit(same, Some(&input), &cancelled).is_err());
         let good = source.replace("(+ s 1)", "(+ s 2)");
         assert!(preview.apply(&good, Some(&input)).unwrap().is_empty());
         let newer = source.replace("(+ s 1)", "(+ s 3)");

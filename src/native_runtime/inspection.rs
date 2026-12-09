@@ -144,6 +144,37 @@ pub(super) fn result(id: Value, value: Value) -> io::Result<()> {
     )
 }
 
+#[cfg(fluxr_dev_overlay)]
+pub(super) fn service_paused(
+    request: Request,
+    tick: u64,
+    mut send: impl FnMut(Value, &str, Value) -> io::Result<()>,
+) -> io::Result<bool> {
+    match request {
+        Request::Frame(id, _) => {
+            send(
+                id,
+                "error",
+                json!({"code":-32001,"message":"Application paused","data":{"kind":"paused","committed_tick":tick}}),
+            )?;
+            Ok(false)
+        }
+        Request::Close(id) => {
+            let result = json!({"closed":true});
+            send(
+                id,
+                "result",
+                json!({"content":[{"type":"text","text":result.to_string()}],"structuredContent":result}),
+            )?;
+            Ok(true)
+        }
+        Request::TransportFailed(e) => Err(e),
+    }
+}
+#[cfg(fluxr_dev_overlay)]
+pub(super) fn paused(request: Request, tick: u64) -> io::Result<bool> {
+    service_paused(request, tick, reply)
+}
 pub(super) fn fail(id: Value, error: impl std::fmt::Display) -> io::Result<()> {
     reply(
         id,
@@ -272,6 +303,25 @@ impl Inspection {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
+    fn paused_owner_rejects_advances_and_answers_close_at_the_same_tick() {
+        let mut replies = vec![];
+        let mut record = |id, key: &str, value| {
+            replies.push((id, key.to_owned(), value));
+            Ok(())
+        };
+        assert!(
+            !service_paused(Request::Frame(json!(1), Frame::default()), 17, &mut record).unwrap()
+        );
+        assert!(service_paused(Request::Close(json!(2)), 17, &mut record).unwrap());
+        assert_eq!(
+            replies[0].2["data"],
+            json!({"kind":"paused","committed_tick":17})
+        );
+        assert_eq!(replies[1].2["structuredContent"]["closed"], true);
+    }
+
     use super::*;
 
     #[test]

@@ -815,7 +815,18 @@ impl State {
     }
     fn apply(&mut self, f: Frame) -> Result<()> {
         let _guard = UpdateGuard::enter();
-        self.apply_inner(f)
+        #[cfg(fluxr_dev_overlay)]
+        let generation = f.dev_overlay["present_generation"]
+            .as_u64()
+            .filter(|_| !f.close);
+        self.apply_inner(f)?;
+        #[cfg(fluxr_dev_overlay)]
+        if let Some(generation) = generation {
+            let _ = self
+                .outgoing
+                .send(json!({"type":"dev_presented","generation":generation}));
+        }
+        Ok(())
     }
     fn apply_inner(&mut self, f: Frame) -> Result<()> {
         #[cfg(fluxr_dev_overlay)]
@@ -3141,6 +3152,25 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
+    fn presentation_ack_follows_successful_control_frame_application() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = window(
+            "Development frame admission",
+            tx,
+            Arc::new(Mutex::new(Pending::default())),
+        )
+        .unwrap();
+        let frame=parse(json!({"controls":[{"id":"draft","kind":"input","value":"checked"}],"dev_overlay":{"present_generation":3}})).unwrap();
+        s.apply(frame).unwrap();
+        assert_eq!(text(s.widgets["draft"].hwnd), "checked");
+        assert!(
+            rx.try_iter()
+                .any(|e| e == json!({"type":"dev_presented","generation":3}))
+        );
+        destroy(s);
+    }
     #[cfg(fluxr_dev_overlay)]
     #[test]
     fn coalesced_application_frame_preserves_overlay_resume_receipt() {

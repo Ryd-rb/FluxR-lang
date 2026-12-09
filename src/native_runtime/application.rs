@@ -621,6 +621,9 @@ async fn run_frames(
         None
     };
     #[cfg(fluxr_dev_overlay)]
+    let mut prep =
+        crate::native_preview_worker::Worker::<crate::dev_overlay::Delivery, Module>::default();
+    #[cfg(fluxr_dev_overlay)]
     let mut last_input = None;
     #[cfg(fluxr_dev_overlay)]
     let mut last_draws = Arc::new(Vec::new());
@@ -633,48 +636,103 @@ async fn run_frames(
                 snapshot.state_revision = Some(index.to_string());
                 panel.session.bind_report(snapshot.clone());
             }
-            let live = snapshot.clone();
-            let result = panel.session.patch_ready().then(|| {
-                panel.session.apply_candidate(
-                    |_| live.ok_or_else(|| "Missing application identity".into()),
-                    |source, _| {
-                        let next = snapshot
-                            .as_ref()
-                            .map(|s| crate::dev_overlay::protocol::next_counter(s.code.generation))
-                            .transpose()?;
-                        let mut frame = preview::PreviewFrame {
-                            program: &mut program,
-                            state: &state,
-                            labels,
-                            font,
-                            mixer: mixer.as_deref_mut(),
-                            meshes,
-                            geometry_key: &mut geometry_key,
-                        };
-                        frame
-                            .apply(source, last_input.as_ref())
-                            .map(|draws| last_draws = draws)
-                            .map_err(|e| e.to_string())?;
-                        if let (Some(s), Some(next)) = (&mut snapshot, next) {
-                            s.code.generation = next;
-                            s.code.source_sha256 =
-                                crate::dev_overlay::protocol::sha256(source.as_bytes());
-                            s.presentation = None;
-                        }
-                        Ok(snapshot.as_ref().map(|s| s.code.clone()))
-                    },
-                )
-            });
-            if let Some(s) = &snapshot {
-                panel.session.bind_report(s.clone());
+            use crate::dev_overlay::protocol::{ErrorCode, Problem, next_counter};
+            if prep.pending()
+                && is_key_pressed(KeyCode::F9)
+                && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl))
+            {
+                prep.fence().cancel();
             }
-            if let Some(result) = result {
-                if result.is_ok() {
+            if let Some((delivery, compiled)) = prep.take() {
+                let outcome = (|| {
+                    let candidate = compiled?;
+                    let next = if let Some(s) = &snapshot {
+                        delivery.recheck(s)?;
+                        Some(
+                            next_counter(s.code.generation)
+                                .map_err(|e| Problem::new(ErrorCode::ResourceLimit, &e))?,
+                        )
+                    } else {
+                        None
+                    };
+                    delivery
+                        .mark_prepared()
+                        .map_err(|e| Problem::new(ErrorCode::Delivery, &e))?;
+                    let mut frame = preview::PreviewFrame {
+                        program: &mut program,
+                        state: &state,
+                        labels,
+                        font,
+                        mixer: mixer.as_deref_mut(),
+                        meshes,
+                        geometry_key: &mut geometry_key,
+                    };
+                    let fence = prep.fence();
+                    fence.check()?;
+                    last_draws = frame
+                        .admit(candidate, last_input.as_ref(), &fence)
+                        .map_err(|e| Problem::new(ErrorCode::Validation, &e.to_string()))?;
+                    if let (Some(s), Some(next)) = (&mut snapshot, next) {
+                        s.code.generation = next;
+                        s.code.source_sha256 =
+                            crate::dev_overlay::protocol::sha256(delivery.payload().as_bytes());
+                        s.presentation = None;
+                    }
+                    Ok(snapshot.as_ref().map(|s| s.code.clone()))
+                })();
+                prep.settle();
+                let activated = outcome.is_ok();
+                let result = panel.session.finish_candidate(delivery, outcome);
+                if activated {
                     panel.update_components(&last_draws, labels, font, index);
                 }
+                if let Some(s) = &snapshot {
+                    panel.session.bind_report(s.clone());
+                }
                 panel.feedback(result);
+            } else if !prep.pending() && panel.session.patch_ready() {
+                match panel.session.begin_candidate(|_| {
+                    snapshot
+                        .clone()
+                        .ok_or_else(|| "Missing application identity".into())
+                }) {
+                    Ok(Some(delivery)) => {
+                        let source = delivery.payload().to_owned();
+                        let base = program.module.clone();
+                        if let Err((d, error)) = prep.start(delivery, move |_| {
+                            preview::compile(&base, &source)
+                                .map_err(|e| Problem::new(ErrorCode::Validation, &e.to_string()))
+                        }) {
+                            let result = panel.session.finish_candidate(d, Err(error));
+                            panel.feedback(result);
+                        } else {
+                            panel.progress(
+                                "Preparing application preview",
+                                "Ctrl+F9 cancels this attempt",
+                            );
+                        }
+                    }
+                    Ok(None) => {
+                        panel.progress("Preview receipt replayed", "Existing outcome delivered")
+                    }
+                    Err(e) => panel.feedback(Err(e)),
+                }
             }
             if panel.input(&last_draws, labels, font, index) {
+                if let Some(request) = inspector
+                    .as_ref()
+                    .and_then(|ctl| ctl.requests.try_recv().ok())
+                {
+                    if inspection::paused(request, index)? {
+                        if let Some(d) = prep.close() {
+                            let _ = panel.session.finish_candidate(
+                                d,
+                                Err(Problem::new(ErrorCode::Cancelled, "Application closed")),
+                            );
+                        }
+                        return Ok(());
+                    }
+                }
                 previous_mouse = mouse_position();
                 paused_seconds += f64::from(get_frame_time());
                 if !last_draws.is_empty() {
@@ -704,6 +762,14 @@ async fn run_frames(
         let (id, frame) = match request {
             Some(inspection::Request::Frame(id, frame)) => (Some(id), frame),
             Some(inspection::Request::Close(_)) => {
+                #[cfg(fluxr_dev_overlay)]
+                if let Some(d) = prep.close() {
+                    use crate::dev_overlay::protocol::*;
+                    let _ = panel.session.finish_candidate(
+                        d,
+                        Err(Problem::new(ErrorCode::Cancelled, "Application closed")),
+                    );
+                }
                 context.borrow_mut().stage("inspection_reply");
                 context
                     .borrow_mut()

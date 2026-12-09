@@ -11,6 +11,8 @@ pub mod cpu_compute;
 pub mod dev_overlay;
 pub mod game_api;
 mod gate;
+#[cfg(all(fluxr_dev_overlay, not(target_arch = "wasm32")))]
+pub mod native_preview_worker;
 pub mod offline_audio;
 #[cfg(all(feature = "vulkan", not(target_arch = "wasm32")))]
 pub mod vulkan;

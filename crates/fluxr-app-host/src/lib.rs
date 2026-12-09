@@ -373,6 +373,18 @@ struct Program {
     bundle: PathBuf,
 }
 impl Program {
+    #[cfg(fluxr_dev_overlay)]
+    fn source(&self, module: &str) -> Result<&str> {
+        let modules = self.config["modules"]
+            .as_array()
+            .context("Missing modules")?;
+        let index = modules
+            .iter()
+            .position(|m| m.as_str() == Some(module))
+            .context("Unknown bundle module")?;
+        let offset = self.sources.len() - modules.len();
+        Ok(&self.sources[offset + index])
+    }
     fn load(bundle: &Path) -> Result<std::sync::Arc<Self>> {
         let bundle = bundle.canonicalize()?;
         let config: Value = serde_json::from_slice(&read(&bundle.join("app.json"))?)?;
@@ -389,6 +401,75 @@ impl Program {
             config,
             bundle,
         }))
+    }
+}
+#[cfg(fluxr_dev_overlay)]
+pub struct DevCapture {
+    base: std::sync::Arc<Program>,
+}
+#[cfg(fluxr_dev_overlay)]
+pub struct DevPrepared {
+    base: std::sync::Arc<Program>,
+    candidate: std::sync::Arc<Program>,
+}
+#[cfg(fluxr_dev_overlay)]
+impl DevPrepared {
+    pub fn source(&self, module: &str) -> Result<&str> {
+        self.candidate.source(module)
+    }
+}
+#[cfg(fluxr_dev_overlay)]
+impl DevCapture {
+    pub fn prepare(self, module: &str, source: Option<&str>) -> Result<DevPrepared> {
+        let candidate = if let Some(source) = source {
+            ensure!(source.len() <= LIMIT, "Source exceeds limit");
+            let modules = self.base.config["modules"]
+                .as_array()
+                .context("Missing modules")?;
+            let index = modules
+                .iter()
+                .position(|m| m.as_str() == Some(module))
+                .context("Unknown bundle module")?;
+            let mut sources = self.base.sources.clone();
+            let offset = sources.len() - modules.len();
+            sources[offset + index] = application::checked_text(source.as_bytes().to_vec())?;
+            std::sync::Arc::new(Program {
+                modules: SourceDocument::compile_entry_modules(sources.iter().map(String::as_str))?,
+                config: self.base.config.clone(),
+                assets: self.base.assets.clone(),
+                bundle: self.base.bundle.clone(),
+                sources,
+            })
+        } else {
+            let candidate = Program::load(&self.base.bundle)?;
+            ensure!(
+                candidate.config == self.base.config,
+                "Reload requires unchanged app.json; restart for manifest changes"
+            );
+            candidate
+        };
+        ensure!(
+            self.base.modules.keys().eq(candidate.modules.keys()),
+            "Preview must preserve the exact application export set"
+        );
+        for (name, old) in &self.base.modules {
+            let next = &candidate.modules[name];
+            ensure!(
+                old.same_interface(next),
+                "Preview changes export signature for {name}"
+            );
+            let allowed = old.host_requirements()?;
+            ensure!(
+                next.host_requirements()?
+                    .iter()
+                    .all(|(service, signature)| allowed.get(service) == Some(signature)),
+                "Preview widens host services for {name}"
+            );
+        }
+        Ok(DevPrepared {
+            base: self.base,
+            candidate,
+        })
     }
 }
 pub struct App {
@@ -507,15 +588,7 @@ impl App {
     /// Return the immutable source snapshot used by this running program.
     #[cfg(fluxr_dev_overlay)]
     pub fn dev_source(&self, module: &str) -> Result<String> {
-        let modules = self.program.config["modules"]
-            .as_array()
-            .context("Missing modules")?;
-        let index = modules
-            .iter()
-            .position(|m| m.as_str() == Some(module))
-            .context("Unknown bundle module")?;
-        let offset = self.program.sources.len() - modules.len();
-        Ok(self.program.sources[offset + index].clone())
+        self.program.source(module).map(str::to_owned)
     }
 
     /// Check the entire candidate graph, then validate its frame inside an outer
@@ -552,51 +625,41 @@ impl App {
         render: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         let registration = self.preview_control.begin(work, deadline)?;
-        let candidate = if let Some(source) = source {
-            ensure!(source.len() <= LIMIT, "Source exceeds limit");
-            let modules = self.program.config["modules"]
-                .as_array()
-                .context("Missing modules")?;
-            let index = modules
-                .iter()
-                .position(|m| m.as_str() == Some(module))
-                .context("Unknown bundle module")?;
-            let mut sources = self.program.sources.clone();
-            let offset = sources.len() - modules.len();
-            sources[offset + index] = application::checked_text(source.as_bytes().to_vec())?;
-            std::sync::Arc::new(Program {
-                modules: SourceDocument::compile_entry_modules(sources.iter().map(String::as_str))?,
-                config: self.program.config.clone(),
-                assets: self.program.assets.clone(),
-                bundle: self.bundle.clone(),
-                sources,
-            })
-        } else {
-            let candidate = Program::load(&self.bundle)?;
-            ensure!(
-                candidate.config == self.program.config,
-                "Reload requires unchanged app.json; restart for manifest changes"
-            );
-            candidate
-        };
-        ensure!(
-            self.program.modules.keys().eq(candidate.modules.keys()),
-            "Preview must preserve the exact application export set"
-        );
-        for (name, old) in &self.program.modules {
-            let next = &candidate.modules[name];
-            ensure!(
-                old.same_interface(next),
-                "Preview changes export signature for {name}"
-            );
-            let allowed = old.host_requirements()?;
-            ensure!(
-                next.host_requirements()?
-                    .iter()
-                    .all(|(service, signature)| allowed.get(service) == Some(signature)),
-                "Preview widens host services for {name}"
-            );
+        let prepared = self.dev_capture().prepare(module, source)?;
+        self.dev_admit_registered(prepared, registration, &Default::default(), render)
+    }
+    #[cfg(fluxr_dev_overlay)]
+    pub fn dev_capture(&self) -> DevCapture {
+        DevCapture {
+            base: self.program.clone(),
         }
+    }
+    #[cfg(fluxr_dev_overlay)]
+    pub fn dev_admit<T>(
+        &mut self,
+        prepared: DevPrepared,
+        fence: &fluxr::native_preview_worker::Fence,
+        render: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let registration = self
+            .preview_control
+            .begin(preview_sql::DEFAULT_WORK, preview_sql::DEFAULT_DEADLINE)?;
+        self.dev_admit_registered(prepared, registration, fence, render)
+    }
+    #[cfg(fluxr_dev_overlay)]
+    fn dev_admit_registered<T>(
+        &mut self,
+        prepared: DevPrepared,
+        registration: preview_sql::Registration,
+        fence: &fluxr::native_preview_worker::Fence,
+        render: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let DevPrepared { base, candidate } = prepared;
+        fence.check().map_err(|p| anyhow::anyhow!(p.message))?;
+        ensure!(
+            std::sync::Arc::ptr_eq(&base, &self.program),
+            "stale_code: running program changed during preparation"
+        );
         registration.attempt.check()?;
         self.db.execute_batch("SAVEPOINT fluxr_overlay_preview")?;
         let previous = std::mem::replace(&mut self.program, candidate);
@@ -608,7 +671,10 @@ impl App {
         let rollback = self
             .db
             .execute_batch("ROLLBACK TO fluxr_overlay_preview; RELEASE fluxr_overlay_preview");
-        let admission = registration.attempt.finish();
+        let admission = registration
+            .attempt
+            .finish()
+            .and_then(|_| fence.commit().map_err(|p| anyhow::anyhow!(p.message)));
         if result.is_err() || rollback.is_err() || admission.is_err() {
             self.program = previous;
         }

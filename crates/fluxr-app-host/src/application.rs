@@ -196,6 +196,81 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
 
     #[cfg(fluxr_dev_overlay)]
     #[test]
+    fn staged_preview_keeps_app_accessible_and_rechecks_original_generation() -> Result<()> {
+        use fluxr::dev_overlay::protocol::{ErrorCode, Problem};
+        use fluxr::native_preview_worker::{Fence, Worker};
+        use std::{
+            sync::{Arc, Mutex, mpsc::sync_channel},
+            time::Duration,
+        };
+        let (_temp, app, source) = preview_sql_fixture()?;
+        app.db
+            .execute_batch("CREATE TABLE normal(value INTEGER); INSERT INTO normal VALUES(1)")?;
+        let app = Arc::new(Mutex::new(app));
+        let capture = app.lock().unwrap().dev_capture();
+        let mut worker = Worker::default();
+        let (entered, started) = sync_channel(0);
+        let (release, gate) = sync_channel(0);
+        let text = source;
+        worker
+            .start(1_u64, move |_| {
+                entered.send(()).unwrap();
+                gate.recv().unwrap();
+                capture
+                    .prepare("sample.fluxr", Some(&text))
+                    .map_err(|e| Problem::new(ErrorCode::Validation, &e.to_string()))
+            })
+            .map_err(|(_, p)| anyhow::anyhow!(p.message))?;
+        started.recv_timeout(Duration::from_secs(3))?;
+        {
+            let mut active = app
+                .try_lock()
+                .expect("preparation cannot own the App mutex");
+            let newer = format!("{source}\n");
+            active.dev_replace("sample.fluxr", Some(&newer), |_| Ok(()))?;
+            assert_eq!(active.dev_source("sample.fluxr")?, newer);
+        }
+        release.send(())?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let candidate = loop {
+            if let Some((id, result)) = worker.take() {
+                assert_eq!(id, 1);
+                break result.map_err(|p| anyhow::anyhow!(p.message))?;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        let mut live = app.lock().unwrap();
+        assert!(
+            live.dev_admit(candidate, &Fence::default(), |_| -> Result<()> {
+                panic!("stale candidate reached SQL")
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("stale_code")
+        );
+        let candidate = live.dev_capture().prepare("sample.fluxr", Some(&source))?;
+        let fence = Fence::default();
+        let old = live.dev_source("sample.fluxr")?;
+        assert!(
+            live.dev_admit(candidate, &fence, |app| {
+                app.db.execute("UPDATE normal SET value=9", [])?;
+                fence.cancel();
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(live.dev_source("sample.fluxr")?, old);
+        assert_eq!(
+            live.db
+                .query_row("SELECT value FROM normal", [], |row| row.get::<_, i64>(0))?,
+            1
+        );
+        Ok(())
+    }
+
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
     fn preview_sql_work_is_cumulative_and_cancel_is_pinned() -> Result<()> {
         use std::{sync::mpsc, time::Duration};
         let (_temp, mut app, source) = preview_sql_fixture()?;

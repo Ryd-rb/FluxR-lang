@@ -167,6 +167,17 @@ impl Desktop {
     fn process(&mut self, mut input: Value) -> Result<Option<Value>> {
         #[cfg(fluxr_dev_overlay)]
         {
+            if input["type"] == "dev_presented" {
+                if input["generation"].as_u64() == Some(self.development.generation) {
+                    let id = format!("controls-applied-{}", self.development.generation);
+                    self.development.presented = Some((self.development.generation, id.clone()));
+                    if let Some(mut snapshot) = self.development.observation.take() {
+                        snapshot.presentation = Some(id);
+                        self.development.session.bind_report(snapshot);
+                    }
+                }
+                return Ok(None);
+            }
             if input["type"] == "dev_overlay" {
                 return self.development_event(&input).map(Some);
             }
@@ -349,10 +360,16 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
     ));
     let closed = Arc::new(AtomicBool::new(false));
     let closing = closed.clone();
-    std::thread::Builder::new()
+    #[cfg(fluxr_dev_overlay)]
+    let prep_control = desktop.development.prep.control();
+    let controller = std::thread::Builder::new()
         .name("FluxR desktop controller".into())
         .spawn(move || {
             loop {
+                #[cfg(fluxr_dev_overlay)]
+                if closing.load(Ordering::Acquire) {
+                    break;
+                }
                 #[cfg(fluxr_dev_overlay)]
                 if let Some(frame) = desktop.development_poll()
                     && frames.send(frame).is_err()
@@ -386,23 +403,59 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
                     break;
                 }
             }
+            #[cfg(fluxr_dev_overlay)]
+            desktop.close_previews();
         })?;
     #[cfg(fluxr_dev_overlay)]
     let result = fluxr_win32::run_with_preview_cancel(&title, initial, events, rx_frames, || {
-        preview_control
-            .active()
-            .is_some_and(|attempt| attempt.cancel())
+        prep_control.cancel()
+            | preview_control
+                .active()
+                .is_some_and(|attempt| attempt.cancel())
     });
     #[cfg(not(fluxr_dev_overlay))]
     let result = fluxr_win32::run(&title, initial, events, rx_frames);
     closed.store(true, Ordering::Release);
+    #[cfg(fluxr_dev_overlay)]
+    {
+        prep_control.cancel();
+        if let Some(active) = preview_control.active() {
+            active.cancel();
+        }
+    }
     worker.abort();
     let _ = ending.send(json!({"type":"shutdown"}));
+    #[cfg(fluxr_dev_overlay)]
+    let _ = controller.join();
+    #[cfg(not(fluxr_dev_overlay))]
+    drop(controller);
     result
 }
 
 #[cfg(fluxr_dev_overlay)]
+enum PreviewOrigin {
+    Inbox(fluxr::dev_overlay::Delivery),
+    Editor { previous: String },
+    Reload { request: u64 },
+}
+#[cfg(fluxr_dev_overlay)]
+struct PreviewJob {
+    origin: PreviewOrigin,
+    path: String,
+    generation: u64,
+}
+#[cfg(fluxr_dev_overlay)]
+struct Linked {
+    program: fluxr_app_host::DevPrepared,
+    source: String,
+    digest: String,
+    native_digest: String,
+}
+#[cfg(fluxr_dev_overlay)]
 struct Development {
+    prep: fluxr::native_preview_worker::Worker<PreviewJob, Linked>,
+    observation: Option<fluxr::dev_overlay::HostSnapshot>,
+    presented: Option<(u64, String)>,
     watching: bool,
     session: fluxr::dev_overlay::Session,
     source_path: String,
@@ -429,6 +482,9 @@ impl Development {
             instructions,
         );
         Ok(Self {
+            prep: Default::default(),
+            observation: None,
+            presented: None,
             watching: false,
             generation: 1,
             session,
@@ -497,25 +553,14 @@ impl Desktop {
         frame["dev_overlay"] = self.development_data(status)?;
         Ok(frame)
     }
-    fn development_replace_module(
-        &mut self,
-        module: &str,
-        source: Option<&str>,
-        expected_revision: Option<&str>,
-    ) -> Result<()> {
+    fn admit_linked(&mut self, program: fluxr_app_host::DevPrepared) -> Result<()> {
         let exports = self.exports.clone();
         let state = self.state.clone();
         let serial = self.serial;
         let mut app = self.app.lock().unwrap();
-        if let Some(expected) = expected_revision {
-            ensure!(
-                source_revision(&app.dev_source(module)?) == expected,
-                "Loaded source is stale; Load selected module before previewing again"
-            );
-        }
         let next = fluxr::dev_overlay::protocol::next_counter(self.development.generation)
             .map_err(anyhow::Error::msg)?;
-        let (view, frame) = app.dev_replace(module, source, |app| {
+        let (view, frame) = app.dev_admit(program, &self.development.prep.fence(), |app| {
             let view = app.invoke(
                 exports["view"].as_str().context("Missing view export")?,
                 state["nav"].clone(),
@@ -533,6 +578,7 @@ impl Desktop {
             Ok((view, frame))
         })?;
         self.development.generation = next;
+        self.development.presented = None;
         self.view = view;
         self.frame = frame;
         Ok(())
@@ -555,7 +601,7 @@ impl Desktop {
                 "request":input["load_request"], "path":input["source_path"]
             })
         });
-        let mut accepted_reply = None;
+
         let outcome = (|| -> Result<String> {
             match action {
                 "open" | "pause" | "capture" => {
@@ -575,7 +621,15 @@ impl Desktop {
                         .context("Missing source module")?;
                     self.development_module(path)?;
                     if action == "reload" {
-                        self.development_replace_module(path, None, None)?;
+                        self.development.source_path = path.to_owned();
+                        let request = input["load_request"].as_u64().unwrap();
+                        self.start_preview(
+                            path.to_owned(),
+                            None,
+                            PreviewOrigin::Reload { request },
+                        )?;
+                        source_reply = None;
+                        return Ok("Preparing bundle reload".into());
                     }
                     let (source, revision) = self
                         .development
@@ -610,11 +664,17 @@ impl Desktop {
                             &self.development.source_path,
                         ));
                     if self.development.session.config.preview_protocol == 2 {
-                        let snapshot = Development::snapshot(
+                        let mut snapshot = Development::snapshot(
                             &self.app.lock().unwrap(),
                             &self.development.source_path,
                             self.development.generation,
                         )?;
+                        snapshot.presentation = self
+                            .development
+                            .presented
+                            .as_ref()
+                            .filter(|(g, _)| *g == snapshot.code.generation)
+                            .map(|(_, id)| id.clone());
                         self.development.session.bind_report(snapshot);
                     }
                     let report = self
@@ -643,13 +703,18 @@ impl Desktop {
                         "Preview does not match the loaded module identity; Load selected module first"
                     );
                     let source = input["source"].as_str().context("Missing FluxR source")?;
-                    self.development_replace_module(&path, Some(source), Some(revision))?;
-                    let (admitted, next_revision) = self
-                        .development
-                        .load_source(&self.app.lock().unwrap(), &path)?;
-                    accepted_reply = Some(json!({"path":path,"previous_revision":revision,
-                        "revision":next_revision,"source":admitted}));
-                    Ok("Checked preview applied; application state retained".into())
+                    ensure!(
+                        source_revision(&self.app.lock().unwrap().dev_source(&path)?) == revision,
+                        "Loaded source is stale"
+                    );
+                    self.start_preview(
+                        path,
+                        Some(source.to_owned()),
+                        PreviewOrigin::Editor {
+                            previous: revision.to_owned(),
+                        },
+                    )?;
+                    Ok("Preparing checked preview".into())
                 }
                 _ => bail!("Unknown development overlay operation"),
             }
@@ -666,72 +731,219 @@ impl Desktop {
         if let Some(reply) = source_reply {
             frame["dev_overlay"]["source_load"] = reply;
         }
-        if let Some(reply) = accepted_reply {
-            frame["dev_overlay"]["source_accepted"] = reply;
-        }
         frame["dev_overlay"]["resume"] = json!(resume);
         Ok(frame)
     }
+    fn start_preview(
+        &mut self,
+        path: String,
+        source: Option<String>,
+        origin: PreviewOrigin,
+    ) -> Result<()> {
+        use fluxr::dev_overlay::protocol::{ErrorCode, Problem};
+        let capture = self.app.lock().unwrap().dev_capture();
+        let job = PreviewJob {
+            origin,
+            path: path.clone(),
+            generation: self.development.generation,
+        };
+        let result = self.development.prep.start(job, move |_| {
+            let run = (|| -> Result<Linked> {
+                let program = capture.prepare(&path, source.as_deref())?;
+                let source = program.source(&path)?.to_owned();
+                let digest = source_revision(&source);
+                let native_digest =
+                    fluxr::structured::SourceDocument::parse(&source)?.native_digest;
+                Ok(Linked {
+                    program,
+                    source,
+                    digest,
+                    native_digest,
+                })
+            })();
+            run.map_err(|e| Problem::new(ErrorCode::Validation, &format!("{e:#}")))
+        });
+        if let Err((job, error)) = result {
+            let message = error.message.clone();
+            if let PreviewOrigin::Inbox(d) = job.origin {
+                let _ = self.development.session.finish_candidate(d, Err(error));
+            }
+            bail!(message)
+        }
+        self.development.watching = true;
+        Ok(())
+    }
+
+    fn finish_preview(
+        &mut self,
+        job: PreviewJob,
+        linked: std::result::Result<Linked, fluxr::dev_overlay::protocol::Problem>,
+    ) -> Option<Value> {
+        use fluxr::dev_overlay::{HostSnapshot, protocol::*};
+        let mut load = None;
+        let mut accepted = None;
+        let mut token = None;
+        let result = (|| {
+            let linked = linked?;
+            if self.development.generation != job.generation {
+                return Err(Problem::new(
+                    ErrorCode::StaleCode,
+                    "Code changed during preview preparation",
+                ));
+            }
+            let mut pin = None;
+            if let PreviewOrigin::Inbox(d) = &job.origin {
+                if d.request().is_some() {
+                    let live = Development::snapshot(
+                        &self.app.lock().unwrap(),
+                        &job.path,
+                        self.development.generation,
+                    )
+                    .map_err(|e| Problem::new(ErrorCode::Unsupported, &e.to_string()))?;
+                    d.recheck(&live)?;
+                    pin = Some(CodePin {
+                        generation: next_counter(live.code.generation)
+                            .map_err(|e| Problem::new(ErrorCode::ResourceLimit, &e))?,
+                        source_sha256: linked.digest.clone(),
+                        native_digest: linked.native_digest,
+                        compiler_sha256: live.code.compiler_sha256,
+                    });
+                }
+                d.mark_prepared()
+                    .map_err(|e| Problem::new(ErrorCode::Delivery, &e))?;
+            }
+            self.development.prep.fence().check()?;
+            self.admit_linked(linked.program).map_err(|e| {
+                let s = e.to_string();
+                let kind = if s.starts_with("stale_code") {
+                    ErrorCode::StaleCode
+                } else if s.contains("cancelled") {
+                    ErrorCode::Cancelled
+                } else if s.contains("resource_limit") {
+                    ErrorCode::ResourceLimit
+                } else {
+                    ErrorCode::Validation
+                };
+                Problem::new(kind, &s)
+            })?;
+            match &job.origin {
+                PreviewOrigin::Editor { previous } => {
+                    if self.development.loaded_source.as_ref()
+                        == Some(&(job.path.clone(), previous.clone()))
+                    {
+                        self.development.loaded_source =
+                            Some((job.path.clone(), linked.digest.clone()));
+                    }
+                    accepted = Some(
+                        json!({"path":job.path,"previous_revision":previous,"revision":linked.digest,"source":linked.source}),
+                    );
+                }
+                PreviewOrigin::Reload { request } => {
+                    if self.development.source_path == job.path {
+                        self.development.loaded_source =
+                            Some((job.path.clone(), linked.digest.clone()));
+                    }
+                    load = Some(
+                        json!({"request":request,"path":job.path,"revision":linked.digest,"source":linked.source}),
+                    );
+                }
+                PreviewOrigin::Inbox(_) => {}
+            }
+            token = Some(self.development.generation);
+            self.development.observation = pin.as_ref().map(|code| HostSnapshot {
+                code: code.clone(),
+                module: Some(job.path.clone()),
+                state_revision: None,
+                presentation: None,
+                format: PayloadFormat::ModuleSource,
+            });
+            Ok(pin)
+        })();
+        self.development.prep.settle();
+        let status = match job.origin {
+            PreviewOrigin::Inbox(d) => self.development.session.finish_candidate(d, result),
+            PreviewOrigin::Reload { request } => {
+                if load.is_none() {
+                    load = Some(json!({"request":request,"path":job.path}));
+                }
+                result.map(|_| ()).map_err(|p| p.message)
+            }
+            PreviewOrigin::Editor { .. } => result.map(|_| ()).map_err(|p| p.message),
+        };
+        let status = status.map_or_else(
+            |e| format!("Preview rejected: {e}"),
+            |_| "Checked preview activated; state retained".into(),
+        );
+        let mut frame = self.development_frame(&status).ok()?;
+        if let Some(v) = load {
+            frame["dev_overlay"]["source_load"] = v;
+        }
+        if let Some(v) = accepted {
+            frame["dev_overlay"]["source_accepted"] = v;
+        }
+        if let Some(v) = token {
+            frame["dev_overlay"]["present_generation"] = v.into();
+        }
+        Some(frame)
+    }
     fn development_poll(&mut self) -> Option<Value> {
-        if !self.development.session.patch_ready() {
+        use fluxr::dev_overlay::protocol::{ErrorCode, Problem};
+        if let Some((job, result)) = self.development.prep.take() {
+            return self.finish_preview(job, result);
+        }
+        if self.development.prep.pending() || !self.development.session.patch_ready() {
             return None;
         }
-        // Move the session out while the checked application is borrowed by the
-        // callback; it owns its own report inbox and receipt sequence.
-        let placeholder = fluxr::dev_overlay::Session::new(
-            self.development.session.config.clone(),
-            String::new(),
-            "native-windows",
-            String::new(),
-        );
-        let mut session = std::mem::replace(&mut self.development.session, placeholder);
-        let app = self.app.clone();
         let generation = self.development.generation;
-        let outcome = session.apply_candidate(
-            |r| {
-                Development::snapshot(
-                    &app.lock().unwrap(),
-                    r.module.as_deref().ok_or("Missing module")?,
-                    generation,
-                )
-                .map_err(|e| e.to_string())
-            },
-            |source, request| {
-                if let Some(r) = request {
-                    let module = r.module.as_deref().ok_or("Missing module")?;
-                    let mut code = r.expected_code.clone();
-                    code.generation = fluxr::dev_overlay::protocol::next_counter(generation)?;
-                    code.source_sha256 = source_revision(source);
-                    code.native_digest = fluxr::structured::SourceDocument::parse(source)
-                        .map_err(|e| e.to_string())?
-                        .native_digest;
-                    self.development_replace_module(
-                        module,
-                        Some(source),
-                        Some(&r.expected_code.source_sha256),
-                    )
-                    .map_err(|e| format!("{e:#}"))?;
-                    return Ok(Some(code));
+        let app = self.app.clone();
+        let started = self.development.session.begin_candidate(|r| {
+            Development::snapshot(
+                &app.lock().unwrap(),
+                r.module.as_deref().ok_or("Missing module")?,
+                generation,
+            )
+            .map_err(|e| e.to_string())
+        });
+        let status = match started {
+            Ok(Some(d)) => {
+                let parsed = if let Some(r) = d.request() {
+                    r.module.clone().map(|path| (path, r.payload.clone()))
+                } else {
+                    d.payload().split_once('\n').and_then(|(header, src)| {
+                        header
+                            .trim_end_matches('\r')
+                            .strip_prefix("module ")
+                            .filter(|s| !s.is_empty())
+                            .map(|path| (path.into(), src.into()))
+                    })
+                };
+                if let Some((path, source)) = parsed {
+                    self.start_preview(path, Some(source), PreviewOrigin::Inbox(d))
+                        .map_or_else(|e| e.to_string(), |_| "Preparing agent preview".into())
+                } else {
+                    let error = Problem::new(
+                        ErrorCode::InvalidRequest,
+                        "Expected module header and source",
+                    );
+                    let _ = self.development.session.finish_candidate(d, Err(error));
+                    "Invalid module payload".into()
                 }
-                let (header, source) = source.split_once('\n').ok_or(
-                    "Expected module <bundle-relative path> header then complete FluxR source",
-                )?;
-                let module = header
-                    .trim_end_matches('\r')
-                    .strip_prefix("module ")
-                    .filter(|s| !s.is_empty())
-                    .ok_or("Expected module <bundle-relative path> header")?;
-                self.development_replace_module(module, Some(source), None)
-                    .map(|_| None)
-                    .map_err(|e| format!("{e:#}"))
-            },
-        );
-        self.development.session = session;
-        let status = match outcome {
-            Ok(()) => "Agent preview applied; state retained".into(),
-            Err(e) => format!("Agent preview rejected: {e}"),
+            }
+            Ok(None) => "Receipt replayed".into(),
+            Err(e) => format!("Preview rejected: {e}"),
         };
         self.development_frame(&status).ok()
+    }
+    fn close_previews(&mut self) {
+        if let Some(job) = self.development.prep.close()
+            && let PreviewOrigin::Inbox(d) = job.origin
+        {
+            use fluxr::dev_overlay::protocol::*;
+            let _ = self
+                .development
+                .session
+                .finish_candidate(d, Err(Problem::new(ErrorCode::Cancelled, "Desktop closed")));
+        }
     }
 }
 
@@ -754,6 +966,9 @@ mod tests {
         std::fs::write(bundle.join("b.fluxr"), b)?;
         let mut app = App::open(&bundle, &temporary.path().join("data"))?;
         let mut development = Development {
+            prep: Default::default(),
+            observation: None,
+            presented: None,
             watching: false,
             generation: 1,
             session: fluxr::dev_overlay::Session::new(
@@ -847,8 +1062,8 @@ mod tests {
 
     #[test]
     fn normalized_caret_counts_utf16_units_with_newlines_and_emoji() {
-        let mut e = json!({"value":"🙂\r\na\r\nb","start":4,"end":8});
+        let mut e = json!({"value":"ðŸ™‚\r\na\r\nb","start":4,"end":8});
         normalize_edit(&mut e);
-        assert_eq!(e, json!({"value":"🙂\na\nb","start":3,"end":6}));
+        assert_eq!(e, json!({"value":"ðŸ™‚\na\nb","start":3,"end":6}));
     }
 }
