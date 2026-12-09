@@ -181,6 +181,63 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
 
     #[cfg(fluxr_dev_overlay)]
     #[test]
+    fn development_preview_sql_restores_normal_policy_after_each_trial() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let bundle = temp.path().join("bundle");
+        fs::create_dir(&bundle)?;
+        fs::write(
+            bundle.join("app.json"),
+            r#"{"libraries":["std/app"],"modules":["sample.fluxr"]}"#,
+        )?;
+        let source = "fluxr 1\npub init 1 arg uint uint ret 0u\npub view 1 arg uint uint ret call query 2 arg call arr 0\n";
+        fs::write(bundle.join("sample.fluxr"), source)?;
+        let mut app = App::open(&bundle, &temp.path().join("data"))?;
+        app.db
+            .execute_batch("CREATE TABLE retained (value INTEGER)")?;
+        app.live
+            .get_mut()
+            .unwrap()
+            .put("draft".into(), json!("live"))?;
+        for sql in [
+            "PRAGMA query_only=ON",
+            "/* app */ PRAGMA query_only=ON",
+            "EXPLAIN PRAGMA query_only=ON",
+            "SAVEPOINT user_trial",
+            "DELETE FROM retained",
+            "CREATE TABLE another (id)",
+            "SELECT missing_column",
+        ] {
+            assert!(
+                app.dev_replace("sample.fluxr", Some(source), |app| {
+                    app.live
+                        .get_mut()
+                        .unwrap()
+                        .put("draft".into(), json!("trial"))?;
+                    app.invoke("view", json!(sql))
+                })
+                .is_err(),
+                "{sql}"
+            );
+            assert!(app.db.is_autocommit());
+            assert_eq!(app.live.get_mut().unwrap().get("draft"), json!("live"));
+            assert_eq!(
+                app.invoke("view", json!("INSERT INTO retained VALUES(1)"))?,
+                json!(1)
+            );
+        }
+        let rows = app.dev_replace("sample.fluxr", Some(source), |app| {
+            app.invoke(
+                "view",
+                json!("SELECT count(*) n, single_line('ok   now') label FROM retained"),
+            )
+        })?;
+        assert_eq!(rows, json!([{"n":7,"label":"ok now"}]));
+        eprintln!("bundled SQLite {}", rusqlite::version());
+        Ok(())
+    }
+
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
     fn development_preview_checks_graph_rolls_back_state_and_retains_last_valid_program()
     -> Result<()> {
         let temp = tempfile::tempdir()?;

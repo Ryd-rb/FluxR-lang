@@ -41,7 +41,7 @@ fluxr = { path = "../..", default-features = false }
 fs2 = "0.4"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls","json","stream"] }
-rusqlite = { version = "0.37", features = ["bundled","serde_json","functions"] }
+rusqlite = { version = "0.37", features = ["bundled","serde_json","functions","hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

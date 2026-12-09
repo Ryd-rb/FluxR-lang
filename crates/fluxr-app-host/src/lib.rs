@@ -6,6 +6,8 @@ mod git;
 mod git_operations;
 mod git_pack;
 pub mod network;
+#[cfg(fluxr_dev_overlay)]
+mod preview_sql;
 mod resources;
 mod selection;
 pub mod smart_http;
@@ -1025,15 +1027,11 @@ impl Bindings<'_> {
                         })
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let mut stmt = conn.prepare(sql)?;
                 #[cfg(fluxr_dev_overlay)]
-                ensure!(
-                    !self.previewing
-                        || stmt.readonly()
-                            && stmt.column_count() > 0
-                            && !sql.trim_start().to_ascii_lowercase().starts_with("pragma"),
-                    "Preview rendering requires read-only SQL"
-                );
+                let _policy = self
+                    .previewing
+                    .then(|| preview_sql::ReadPolicy::enter(&conn));
+                let mut stmt = conn.prepare(sql)?;
                 if stmt.column_count() == 0 {
                     json!(stmt.execute(params_from_iter(params))?)
                 } else {
