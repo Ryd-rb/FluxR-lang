@@ -445,7 +445,7 @@ impl Panel {
             if submit || enter {
                 let budget = NoteBudget::new(&self.note, self.session.config.note_limit);
                 if !budget.valid() {
-                    self.status = format!("Edit the note before sending Â· {}", budget.count());
+                    self.status = format!("Edit the note before sending · {}", budget.count());
                     return true;
                 }
                 let target = if self.overlay_target {
@@ -519,7 +519,7 @@ impl Panel {
             count = NoteBudget::new(&self.note, self.session.config.note_limit).count();
             &count
         } else {
-            "Paused  Â·  Drag an area"
+            "Paused  ·  Drag an area"
         };
         let label = |s: &str, x: f32, y: f32, max: f32, color: Color| {
             let mut end = 0;
@@ -537,7 +537,7 @@ impl Panel {
         draw_rectangle(target.x, target.y, target.w, target.h, DARKGRAY);
         draw_text(
             if self.overlay_target {
-                "Overlay âœ“"
+                "Overlay ✓"
             } else {
                 "Overlay feedback"
             },
@@ -565,7 +565,7 @@ impl Panel {
             }
             draw_text(
                 if self.note.is_empty() {
-                    "Type your requestâ€¦"
+                    "Type your request…"
                 } else {
                     &self.note[from..]
                 },

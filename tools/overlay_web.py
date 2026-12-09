@@ -367,7 +367,7 @@ def main():
     config = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
     root = args.report_dir or Path(config.get("report_dir", ".fluxr-dev"))
     with OverlayServer(args.web, root, config, args.port, not args.custom_app) as server:
-        print(f"Development overlay at http://127.0.0.1:{server.server_port} Â· reports in {root.resolve()}", flush=True)
+        print(f"Development overlay at http://127.0.0.1:{server.server_port} · reports in {root.resolve()}", flush=True)
         server.serve_forever()
 
 

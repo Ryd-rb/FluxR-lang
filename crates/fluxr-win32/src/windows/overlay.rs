@@ -266,7 +266,7 @@ impl Overlay {
             SetWindowLongPtrW(panel, GWLP_USERDATA, &mut *overlay as *mut Self as isize);
             overlay.heading = overlay.child(
                 "STATIC",
-                "FluxR development â€” drag here",
+                "FluxR development — drag here",
                 STATIC_NOTIFY,
                 0,
                 10,
@@ -274,7 +274,7 @@ impl Overlay {
                 385,
                 28,
             );
-            overlay.child("BUTTON", "Ã—", 0, CLOSE, 420, 6, 34, 30);
+            overlay.child("BUTTON", "×", 0, CLOSE, 420, 6, 34, 30);
             overlay.capture =
                 overlay.child("BUTTON", "Capture region", 0, CAPTURE, 10, 42, 144, 36);
             overlay.pause = overlay.child("BUTTON", "Pause app", 0, PAUSE, 162, 42, 132, 36);
@@ -501,10 +501,10 @@ impl Overlay {
         );
         let label = match &self.buffer.loaded {
             Some(buffer) => format!(
-                "Loaded: {} Â· {}{}",
+                "Loaded: {} · {}{}",
                 buffer.path,
                 &buffer.revision[..buffer.revision.len().min(12)],
-                if buffer.dirty { " Â· draft" } else { "" }
+                if buffer.dirty { " · draft" } else { "" }
             ),
             None => "No module loaded".into(),
         };
@@ -544,7 +544,7 @@ impl Overlay {
         let budget = note_budget::NoteBudget::new(&text(self.note), self.note_limit);
         set_text(
             self.send_note,
-            &format!("Send Â· {}/{} B", budget.used, budget.limit),
+            &format!("Send · {}/{} B", budget.used, budget.limit),
         );
         EnableWindow(self.send_note, i32::from(budget.valid()));
         budget.valid()
@@ -726,7 +726,7 @@ impl Overlay {
                             set_text(
                                 self.detail,
                                 &format!(
-                                    "Region {x},{y} {w}Ã—{h}\r\n{}\r\nRecent: {}",
+                                    "Region {x},{y} {w}×{h}\r\n{}\r\nRecent: {}",
                                     labels.join("\r\n"),
                                     self.events.iter().cloned().collect::<Vec<_>>().join(", ")
                                 ),
@@ -925,7 +925,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
             o.paused = true;
             set_text(o.pause, "Resume app");
             o.emit("pause");
-            set_text(o.capture, "Drag app regionâ€¦");
+            set_text(o.capture, "Drag app region…");
             ShowWindow(o.outline, SW_HIDE);
             ShowWindow(o.panel, SW_HIDE);
         }
@@ -949,7 +949,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
                 let budget = note_budget::NoteBudget::new(&text(o.note), o.note_limit);
                 set_text(
                     o.status,
-                    &format!("Edit the note before sending Â· {}", budget.count()),
+                    &format!("Edit the note before sending · {}", budget.count()),
                 );
                 return 0;
             }
@@ -1087,7 +1087,7 @@ unsafe extern "system" fn outline_proc(hwnd: HWND, msg: u32, wp: usize, lp: isiz
             FillRect(dc, &rect, (COLOR_INFOBK + 1) as HBRUSH);
             SetTextColor(dc, GetSysColor(COLOR_INFOTEXT));
             SetBkMode(dc, TRANSPARENT as i32);
-            let hint = wide("Paused Â· Drag an area");
+            let hint = wide("Paused · Drag an area");
             DrawTextW(
                 dc,
                 hint.as_ptr(),

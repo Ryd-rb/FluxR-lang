@@ -1,4 +1,4 @@
-# Atomic gameplay publication v1 â€” FLX-018
+# Atomic gameplay publication v1 — FLX-018
 
 `publication::Coordinator` is the exclusive native owner of a `Game`. Its local
 API composes FLX-010 structural edits, FLX-014 fixed steps, FLX-015 exact retained

@@ -78,7 +78,7 @@ test('real development WASM agrees with all T12 fixtures and required-nullable f
     for (const file of fs.readdirSync(path.join(fixtureRoot, 'invalid'))) {
         assert.throws(() => overlay.protocol_validate(fs.readFileSync(path.join(fixtureRoot, 'invalid', file), 'utf8')), file);
     }
-    assert.equal(overlay.protocol_sha256('Ã©ðŸ™‚\r\n'), hash('Ã©ðŸ™‚\r\n'));
+    assert.equal(overlay.protocol_sha256('é🙂\r\n'), hash('é🙂\r\n'));
     overlay.free();
 });
 
