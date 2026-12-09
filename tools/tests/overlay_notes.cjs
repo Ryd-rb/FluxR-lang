@@ -24,6 +24,9 @@ async function harness({ limit = 4096, rejectReport = false, post = async () => 
     let paused = false;
     class DevelopmentOverlay {
         reset_history() {}
+        begin() {}
+        end() {}
+        drag() { return JSON.stringify({x:0,y:0,width:1,height:1}); }
         settings() { return JSON.stringify({ pause_key: 'F12', poll_ms: 200, note_limit: limit }); }
         toggle() { return paused = !paused; }
         paused() { return paused; }
@@ -48,6 +51,7 @@ async function harness({ limit = 4096, rejectReport = false, post = async () => 
     vm.runInContext(source, context, { filename: 'overlay.js' });
     await context.attachOverlay({ setPaused() {}, apply() {}, components: () => [], instructions: '' });
     listeners.get('keydown')({ key: 'F12', preventDefault() {}, stopImmediatePropagation() {} });
+    nodes.get('.empty').onclick();
     const note = nodes.get('textarea'), send = nodes.get('.send'), form = nodes.get('form');
     let requests = 0;
     const submit = () => form.onsubmit({ preventDefault() {} });

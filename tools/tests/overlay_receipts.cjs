@@ -31,6 +31,9 @@ async function harness({ apply = () => {}, components = () => [], loseReceipt = 
     const patches = [{ attempt: 1, source: 'checked candidate' }];
     class DevelopmentOverlay {
         reset_history() {}
+        begin() {}
+        end() {}
+        drag() { return JSON.stringify({x:0,y:0,width:1,height:1}); }
         settings() { return JSON.stringify({ pause_key: 'F12', poll_ms: 200, note_limit: 4096 }); }
         paused() { return paused; }
         toggle() { return paused = !paused; }
@@ -66,6 +69,7 @@ async function harness({ apply = () => {}, components = () => [], loseReceipt = 
         components: () => { inspections++; return components(inspections); }, instructions: '' });
     const pause = () => listeners.get('keydown')({ key: 'F12', preventDefault() {}, stopImmediatePropagation() {} });
     const submit = () => {
+        nodes.get('.empty').onclick();
         if (!nodes.get('textarea').value) nodes.get('textarea').value = 'Test report';
         return nodes.get('form').onsubmit({ preventDefault() {} });
     };

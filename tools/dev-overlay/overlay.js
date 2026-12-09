@@ -3,6 +3,24 @@ import { BrowserPreviewSession } from './session-v2.js';
 
 const endpoint = '/__fluxr/';
 const attachments = new WeakMap();
+// Rendering, drafts and async owner leases remain adapter-owned. These pure
+// logical transitions also consume the shared cross-adapter conformance rows.
+function interactionTransition(phase, event) {
+    if (event === 'close' || event === 'dispose') return 'running';
+    if (event === 'open' && phase === 'running') return 'selecting';
+    if ((phase === 'selecting' || phase === 'editing') && event === 'start') return 'selecting';
+    if ((phase === 'selecting' || phase === 'editing') && event === 'choose') return 'editing';
+    if (phase === 'editing' && event === 'send') return 'sending';
+    if (phase === 'sending' && event === 'failed') return 'editing';
+    if (phase === 'sending' && event === 'sent') return 'running';
+    return phase;
+}
+function interactionViewport(viewport, width, height) {
+    const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
+    return { width: Math.max(1, finite(viewport?.width, finite(width, 1))),
+        height: Math.max(1, finite(viewport?.height, finite(height, 1))),
+        left: Math.max(0, finite(viewport?.offsetLeft, 0)), top: Math.max(0, finite(viewport?.offsetTop, 0)) };
+}
 function disposedError() {
     const error = Error('Overlay attachment disposed');
     error.name = 'AbortError';
@@ -144,7 +162,7 @@ async function requestApi(path, body, signal) {
 // Call from a development entry after initializing FluxR WASM. The host owns its clock and checked publication boundary.
 export async function attachOverlay({ setPaused, apply, components, instructions, protocol = 1,
     capabilities, snapshot, present, getPaused = () => false, acquirePause, signal, eventGeneration,
-    disposeTimeoutMs = 250, openSource }) {
+    disposeTimeoutMs = 250, openSource, resetInput = () => {} }) {
     if (protocol !== 1 && protocol !== 2) throw Error('Unsupported development protocol');
     if (!Number.isInteger(disposeTimeoutMs) || disposeTimeoutMs < 1 || disposeTimeoutMs > 1000)
         throw Error('disposeTimeoutMs must be 1..1000');
@@ -153,6 +171,8 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         initialized = false, initializationFinished = false, timer = null, panelOpen = false, pauseOwned = false,
         closePanel = () => false, openPanel = () => false, viewStatus = () => ({}),
         releaseWasm = () => {}, terminal = async () => ({}), disposedResult;
+    let phase = 'running', inputResetWarning = null;
+    const transition = event => { phase = interactionTransition(phase, event); return phase; };
     const requests = new Set(), cleanups = [], sessions = new Map(), cancellation = new AbortController();
     let resolveDisposed;
     const disposal = new Promise(resolve => { resolveDisposed = resolve; });
@@ -168,7 +188,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         catch (error) { result.cleanupError = diagnostic(error, 'WASM release failed'); }
         finalized = true;
         attachments.delete(document);
-        disposedResult = { ...result, state: 'disposed', protocol };
+        disposedResult = { ...result, state: 'disposed', protocol, phase };
         resolveDisposed(copy(disposedResult));
     }
     const finish = () => { operations--; void finalize(); };
@@ -176,10 +196,11 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     function dispose() {
         if (!disposed) {
             disposed = true;
+            transition('dispose');
             cancellation.abort();
             if (timer !== null) { clearTimeout(timer); timer = null; }
             for (const request of requests) request.abort();
-            try { closePanel(); } catch {}
+            try { closePanel('dispose'); } catch {}
             for (const cleanup of cleanups.splice(0)) { try { cleanup(); } catch {} }
         }
         void finalize();
@@ -189,7 +210,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         open: () => disposed ? false : openPanel(),
         close: () => closePanel(),
         dispose,
-        status: () => copy(disposedResult ?? { ...viewStatus(), protocol,
+        status: () => copy(disposedResult ?? { ...viewStatus(), protocol, phase,
             state: disposed ? 'disposing' : initialized ? (panelOpen ? 'open' : 'closed') : 'initializing',
             pauseOwned, scheduled: timer !== null, requests: requests.size }),
     };
@@ -233,21 +254,26 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     const config = JSON.parse(vm.settings());
     const modal = document.createElement('dialog');
     modal.setAttribute('aria-label', 'Annotate the paused app');
+    modal.setAttribute('aria-describedby', 'fluxr-interaction-help');
     modal.innerHTML = `<style>
       dialog.fluxr-annotation{position:fixed;inset:0;box-sizing:border-box;width:100vw;height:100dvh;max-width:none;max-height:none;padding:0;margin:0;border:0;background:transparent;color:#effafa;font:16px system-ui;touch-action:none;overflow:hidden}
       .fluxr-annotation::backdrop{background:#10222624}
       .fluxr-annotation .region{position:absolute;box-sizing:border-box;pointer-events:none;border:2px solid #67e0dd;background:#54e2dd25}
-      .fluxr-annotation form{position:absolute;bottom:8px;left:8px;right:8px;margin:auto;max-width:560px;background:#18282e;color:#eef6fa;border-radius:8px;padding:8px;display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center}
+      .fluxr-annotation form{position:absolute;bottom:8px;left:8px;right:8px;margin:auto;max-width:560px;max-height:calc(100% - 16px);overflow:auto;overscroll-behavior:contain;box-sizing:border-box;background:#18282e;color:#eef6fa;border-radius:8px;padding:8px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;touch-action:auto}
       .fluxr-annotation button,.fluxr-annotation textarea{font:inherit;margin:0;min-height:44px;box-sizing:border-box;border:1px solid #56727b;border-radius:5px;padding:5px 9px;background:#243c44;color:#fff}
-      .fluxr-annotation textarea{width:100%;height:52px;resize:vertical;touch-action:auto}
-      .fluxr-annotation .actions{display:flex;gap:4px}.fluxr-annotation [hidden]{display:none}
+      .fluxr-annotation textarea{width:100%;min-width:0;height:52px;resize:vertical;touch-action:auto}
+      .fluxr-annotation .actions{display:flex;gap:4px;position:sticky;top:0;background:#18282e;z-index:2}.fluxr-annotation [hidden]{display:none}
+      .fluxr-annotation .send{position:sticky;bottom:0;z-index:2}.fluxr-annotation .budget{grid-column:1/-1}
+      .fluxr-annotation :focus-visible{outline:2px solid #67e0dd;outline-offset:2px}
+      @media(max-width:480px){.fluxr-annotation .actions{grid-column:1/-1;grid-row:1;flex-wrap:wrap}.fluxr-annotation form>span{grid-column:1/-1}.fluxr-annotation button{max-width:100%;white-space:normal}}
       .fluxr-annotation .inspector{grid-column:1/-1;max-height:55dvh;overflow:auto;touch-action:auto}
       .fluxr-annotation select,.fluxr-annotation input{font:inherit;max-width:100%;box-sizing:border-box}
       .fluxr-annotation select{display:block;width:100%;min-height:120px}.fluxr-annotation pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px monospace}
+      @media(max-height:400px){.fluxr-annotation .inspector{max-height:none}.fluxr-annotation select{min-height:88px}}
     </style>
     <div class="region" hidden></div><form><span role="status">Drag an area</span><div class="actions"><button type="button" class="target">Overlay feedback</button><button type="button" class="close" aria-label="Resume app">Resume</button></div><textarea hidden aria-label="Describe the change" aria-describedby="fluxr-note-budget" placeholder="Describe the change"></textarea><button hidden class="send">Send</button><small id="fluxr-note-budget" class="budget" role="status" aria-live="polite"></small></form>`;
     // Text from the host is inserted through textContent or escaped option text.
-    modal.innerHTML = modal.innerHTML.replace('</form>', `<section class="inspector" aria-label="Component inspector"><label>Search components <input class="search" type="search"></label><select class="components" multiple size="6" aria-label="Frozen components; use arrows and Space to select"></select><p class="inventory" role="status"></p><button type="button" class="empty">Request an empty region</button><button type="button" class="refresh">Refresh snapshot</button><pre class="details"></pre><button type="button" class="source" disabled>Open admitted source</button><label><input class="events" type="checkbox"> Include selected recent events</label><pre class="event-details"></pre><details><summary>Retained preview history</summary><pre class="history"></pre></details></section></form>`);
+    modal.innerHTML = modal.innerHTML.replace('</form>', `<section class="inspector" aria-label="Component inspector"><p id="fluxr-interaction-help">Tab to select a component or request an empty region. Enter sends the note; Shift+Enter inserts a line. Escape resumes; the draft is retained.</p><label>Search components <input class="search" type="search"></label><select class="components" multiple size="6" aria-label="Frozen components; use arrows and Space to select"></select><p class="inventory" role="status"></p><button type="button" class="empty">Request an empty region</button><button type="button" class="refresh">Refresh snapshot</button><pre class="details"></pre><button type="button" class="source" disabled>Open admitted source</button><label><input class="events" type="checkbox"> Include selected recent events</label><pre class="event-details"></pre><details><summary>Retained preview history</summary><pre class="history"></pre></details></section></form>`);
     modal.className = 'fluxr-annotation';
     document.body.append(modal);
     cleanups.push(() => { try { modal.close(); } finally { modal.remove?.(); } });
@@ -258,6 +284,8 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         budget = get('.budget'),
         status = get('[role=status]'),
         region = get('.region');
+    status.setAttribute('aria-live', 'polite');
+    status.setAttribute('aria-atomic', 'true');
     let activePointer = null,
         target = 'app',
         session,
@@ -265,7 +293,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         composing = false,
         previousFocus,
         frozen = [], frozenMore = false;
-    let captured, reportDraft, polling = false, observation = 0, historyGeneration = null;
+    let captured, reportDraft, polling = false, observation = 0, historyGeneration = null, displayedRegion = null;
     let inspection = null, selectedIds = null, receiptHistory = [], inspectionReady = false;
     const search = get('.search'), list = get('.components'), details = get('.details'), inventory = get('.inventory');
     const sourceButton = get('.source'), eventsToggle = get('.events');
@@ -324,21 +352,41 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     let releasePause = () => {};
     function releasePointer() {
         if (activePointer !== null) {
-            try {
-                if (!modal.hasPointerCapture || modal.hasPointerCapture(activePointer)) modal.releasePointerCapture?.(activePointer);
-            } catch {}
+            const pointer = activePointer;
+            // Relinquish ownership before the browser emits lostpointercapture.
             activePointer = null;
+            try {
+                if (!modal.hasPointerCapture || modal.hasPointerCapture(pointer)) modal.releasePointerCapture?.(pointer);
+            } catch {}
             vm.end();
         }
     }
+    function resetHostInput(reason) {
+        try { resetInput(reason); }
+        catch (error) {
+            inputResetWarning = diagnostic(error, 'unavailable');
+            if (!disposed) status.textContent = 'Input reset warning: ' + inputResetWarning;
+        }
+    }
+    function loseInteraction() {
+        if (disposed || !panelOpen) return;
+        const dragging = activePointer !== null;
+        releasePointer();
+        if (dragging) region.hidden = true;
+        transition('lost');
+        resetHostInput('lost');
+    }
     function restoreFocus() {
-        if (previousFocus?.isConnected === true) previousFocus.focus?.({ preventScroll: true });
+        if (document.hasFocus?.() !== false && previousFocus?.isConnected === true && document.activeElement !== previousFocus)
+            previousFocus.focus?.({ preventScroll: true });
         previousFocus = undefined;
     }
-    closePanel = () => {
+    closePanel = (reason = 'close') => {
+        transition(reason === 'dispose' ? 'dispose' : 'close');
         if (!panelOpen) return false;
         releasePointer();
         panelOpen = false;
+        resetHostInput(reason);
         if (vm.paused()) vm.toggle();
         modal.close();
         try { releasePause(); } finally { pauseOwned = false; releasePause = () => {}; }
@@ -372,9 +420,11 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     updateNoteBudget();
     function display(r) {
         if (disposed) return;
+        displayedRegion = { ...r };
+        const origin = modal.getBoundingClientRect();
         Object.assign(region.style, {
-            left: r.x + 'px',
-            top: r.y + 'px',
+            left: (r.x - (origin.left ?? origin.x ?? 0)) + 'px',
+            top: (r.y - (origin.top ?? origin.y ?? 0)) + 'px',
             width: r.width + 'px',
             height: r.height + 'px',
         });
@@ -382,6 +432,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     }
     function editNote(focus = true) {
         if (disposed) return;
+        transition('choose');
         note.hidden = send.hidden = false;
         updateNoteBudget();
         if (focus) note.focus({ preventScroll: true });
@@ -393,7 +444,9 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     }
     openPanel = () => {
         if (disposed || panelOpen || sending) return false;
-        previousFocus = document.activeElement;
+        previousFocus = modal.contains?.(document.activeElement) ? undefined : document.activeElement;
+        resetHostInput('open');
+        current();
         if (acquirePause) {
             const release = acquirePause();
             if (typeof release !== 'function') throw Error('acquirePause must return a release function');
@@ -406,6 +459,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         }
         if (!vm.paused()) vm.toggle();
         panelOpen = true;
+        transition('open');
         try {
             if (!v2?.pendingReport) {
                 observation++;
@@ -451,11 +505,13 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             }
             renderInspector();
             current();
-            status.textContent = v2 ? 'Drag an area · revision-pinned previews' : 'Drag an area · legacy unpinned previews';
+            status.textContent = (v2 ? 'Drag an area · revision-pinned previews' : 'Drag an area · legacy unpinned previews') +
+                (inputResetWarning ? ' · Input reset warning: ' + inputResetWarning : '');
             note.hidden = send.hidden = region.hidden = true;
             target = 'app';
             releasePointer();
             modal.showModal();
+            if (v2?.pendingReport) { display(v2.pendingReport.annotation.area); editNote(false); }
             return true;
         } catch (error) { closePanel(); throw error; }
     };
@@ -464,6 +520,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         if (panelOpen) closePanel(); else openPanel();
     }
     function listen(target, event, handler, options) {
+        if (typeof target?.addEventListener !== 'function') return;
         const guarded = e => { if (!disposed) handler(e); };
         target.addEventListener(event, guarded, options);
         cleanups.push(() => target.removeEventListener?.(event, guarded, options));
@@ -471,14 +528,27 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     listen(document,
         'keydown',
         (e) => {
+            if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || composing) return;
             if (e.key === config.pause_key || (vm.paused() && e.key === 'Escape')) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
-                if (!e.repeat) toggle();
+                if (e.repeat) transition('repeat'); else toggle();
             }
         },
         true,
     );
+    listen(globalThis, 'blur', loseInteraction);
+    listen(document, 'visibilitychange', () => { if (document.hidden) loseInteraction(); });
+    function reflow() {
+        const viewport = interactionViewport(globalThis.visualViewport, globalThis.innerWidth, globalThis.innerHeight);
+        Object.assign(modal.style, { inset: 'auto', left: viewport.left + 'px', top: viewport.top + 'px',
+            width: viewport.width + 'px', height: viewport.height + 'px' });
+        if (!region.hidden && displayedRegion) display(displayedRegion);
+    }
+    listen(globalThis, 'resize', reflow);
+    listen(globalThis.visualViewport, 'resize', reflow);
+    listen(globalThis.visualViewport, 'scroll', reflow);
+    reflow();
     for (const action of ['click', 'change', 'input'])
         listen(document,
             action,
@@ -492,9 +562,13 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         );
     get('.close').onclick = () => { if (!disposed) closePanel(); };
     search.oninput = () => { if (!disposed) renderInspector(); };
+    search.onkeydown = e => {
+        if (e.key === 'Enter' && !e.isComposing && !e.ctrlKey && !e.metaKey && !e.altKey) e.preventDefault();
+    };
     eventsToggle.onchange = () => { if (!disposed) renderInspector(); };
     list.onchange = () => {
-        if (disposed || sending || v2?.pendingReport || !inspectionReady) return;
+        if (disposed || !panelOpen || sending || v2?.pendingReport || !inspectionReady) return;
+        releasePointer();
         const valid = new Set(inspection.components.map(row => row.id));
         const chosen = Array.from(list.selectedOptions).map(option => option.value).filter(id => valid.has(id));
         if (chosen.length > 512) { status.textContent = 'Select at most 512 components.'; renderInspector(); return; }
@@ -511,7 +585,8 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         target = 'app'; renderInspector(false); editNote(false);
     };
     get('.empty').onclick = () => {
-        if (disposed || sending || v2?.pendingReport || !inspectionReady) return;
+        if (disposed || !panelOpen || sending || v2?.pendingReport || !inspectionReady) return;
+        releasePointer();
         selectedIds = new Set(); target = 'app'; vm.begin(0, 0); display(JSON.parse(vm.drag(1, 1))); vm.end(); renderInspector(); editNote();
     };
     get('.refresh').onclick = () => {
@@ -527,10 +602,13 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     };
     modal.oncancel = (e) => {
         e.preventDefault();
-        toggle();
+        if (!composing) toggle();
     };
+    // close events are queued: an old event must not close a newly reopened dialog.
+    modal.onclose = () => { if (!disposed && panelOpen && !modal.open) closePanel(); };
     get('.target').onclick = () => {
-        if (disposed || sending || v2?.pendingReport) return;
+        if (disposed || !panelOpen || sending || v2?.pendingReport) return;
+        releasePointer();
         target = 'overlay';
         const r = form.getBoundingClientRect();
         vm.begin(r.x, r.y);
@@ -540,10 +618,12 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         editNote();
     };
     modal.onpointerdown = (e) => {
-        if (disposed || !panelOpen || form.contains(e.target) || !e.isPrimary || e.button !== 0 || sending || v2?.pendingReport) return;
+        if (disposed || !panelOpen || activePointer !== null || form.contains(e.target) || !e.isPrimary || e.button !== 0 || sending || v2?.pendingReport) return;
+        try { modal.setPointerCapture(e.pointerId); }
+        catch { loseInteraction(); return; }
         activePointer = e.pointerId;
+        transition('start');
         note.hidden = send.hidden = true;
-        modal.setPointerCapture(activePointer);
         vm.begin(e.clientX, e.clientY);
         selectedIds = null; renderInspector();
         target = 'app';
@@ -556,25 +636,23 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     modal.onpointerup = (e) => {
         if (disposed || activePointer !== e.pointerId) return;
         display(JSON.parse(vm.drag(e.clientX, e.clientY)));
-        vm.end();
         releasePointer();
         editNote();
     };
-    modal.onpointercancel = () => {
-        if (disposed) return;
-        releasePointer();
-        region.hidden = true;
+    modal.onpointercancel = (e) => {
+        if (e.pointerId === activePointer) loseInteraction();
     };
+    modal.onlostpointercapture = e => { if (e.pointerId === activePointer) loseInteraction(); };
     note.onkeydown = (e) => {
         if (disposed) return;
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !composing) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.isComposing && !composing) {
             e.preventDefault();
             form.requestSubmit();
         }
     };
     let receipt;
     viewStatus = () => ({ session: v2?.session ?? session ?? null, transport: v2?.state ?? 'legacy_unpinned',
-        history: copy(receiptHistory), selectedIds: selectedIds === null ? null : [...selectedIds],
+        history: copy(receiptHistory), selectedIds: selectedIds === null ? null : [...selectedIds], inputResetWarning,
         sending, pendingReceipt: copy(v2?.outcome?.receipt ?? receipt), pendingReport: copy(v2?.pendingReport) });
     terminal = async () => {
         const pending = v2?.outcome?.receipt ?? receipt;
@@ -602,11 +680,11 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     };
     cleanups.push(() => {
         for (const [node, handlers] of [[note, ['oninput', 'oncompositionstart', 'oncompositionend', 'onkeydown']],
-            [form, ['onsubmit']], [modal, ['oncancel', 'onpointerdown', 'onpointerup', 'onpointermove', 'onpointercancel']],
+            [form, ['onsubmit']], [modal, ['oncancel', 'onclose', 'onpointerdown', 'onpointerup', 'onpointermove', 'onpointercancel', 'onlostpointercapture']],
             [get('.close'), ['onclick']], [get('.target'), ['onclick']]])
             for (const handler of handlers) node[handler] = null;
         for (const selector of ['.search', '.components', '.events', '.empty', '.refresh', '.source'])
-            for (const handler of ['onclick', 'oninput', 'onchange']) get(selector)[handler] = null;
+            for (const handler of ['onclick', 'oninput', 'onchange', 'onkeydown']) get(selector)[handler] = null;
     });
     function schedulePoll() {
         if (disposed || timer !== null) return;
@@ -670,13 +748,15 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     }
     form.onsubmit = async (e) => {
         e.preventDefault();
-        if (disposed || sending) return;
+        if (disposed || !panelOpen || sending || phase !== 'editing') return;
         const validation = updateNoteBudget();
         if (composing || !validation.valid) return;
         const draft = note.value;
         const done = begin();
         try {
             sending = true;
+            transition('send');
+            form.setAttribute('aria-busy', 'true');
             updateNoteBudget();
             let parts =
                 target === 'app'
@@ -737,11 +817,14 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 if (note.value === draft) note.value = '';
             }
             sending = false;
+            transition('sent');
             closePanel();
         } catch (e) {
+            transition('failed');
             if (!disposed) status.textContent = e.message;
         } finally {
             sending = false;
+            if (!disposed) form.setAttribute('aria-busy', 'false');
             updateNoteBudget();
             done();
         }

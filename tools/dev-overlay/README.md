@@ -312,6 +312,51 @@ It drives actual attachment handlers, native-control contracts and real compiled
 WASM with DOM/timer/network doubles. This is not live keyboard, focus, touch or IME
 qualification; the T20 platform gate remains pending owner/manual validation.
 
+## Browser interaction transitions (T22)
+
+The live browser handlers consume the pure `interactionTransition` function in
+`overlay.js`. Its logical phases are `running`, `selecting`, `editing` and
+`sending`, matching `tests/fixtures/overlay-interactions.json`. These describe
+annotation visibility/work, independently of a host's existing pause lease and
+preview transport. `controller.status().phase` exposes the current phase.
+Closing or disposal returns to `running`; late completions cannot reopen the
+dialog. Repeated pause keys are no-ops, while modified OS shortcuts and IME
+composition retain their native handling. Enter submits a selected note,
+Shift+Enter inserts a newline, and native clipboard/selection editing remains
+with the textarea. Enter in component search does not accidentally submit a note.
+
+Pointer cancel, lost capture, window blur and hidden-document transitions cancel
+only an active drag and retain the draft/pause. A pointer lease is cleared before
+releasing browser capture, so the resulting capture-loss event cannot release it
+twice. Focus restores once to a still-connected origin only while the document
+has focus; native dialog restoration is respected. A queued close event from an
+earlier dialog cycle cannot close a new cycle. Failed delivery reopens with its
+original report area, note and retry button visible, retaining exact retry identity.
+
+Custom hosts with held keys/buttons, gamepad or kinetic input should supply
+`resetInput(reason)`, where reason is `open`, `close`, `dispose` or `lost`.
+Every pause boundary, including the native dialog close event, buttons, hotkeys
+and controller methods, uses that same reset path. The adapter owns pointer and
+focus cleanup; the embedding host owns resetting its gameplay input. A callback
+failure is surfaced as `inputResetWarning` and does not strand a pause lease.
+The included scene editor does not maintain a separate held gameplay-input map.
+
+The dialog follows `visualViewport` size/offset changes (with window resize as
+fallback), retaining source identity, frozen selection and draft. A bounded
+scrolling form, narrow-screen action wrapping, sticky Resume/Send controls and
+visible keyboard-focus outlines support short windows and virtual keyboards.
+Status announcements are polite and send progress exposes `aria-busy`. These
+are implemented layout/accessibility contracts, not assistive-technology or
+physical device qualification.
+
+Run `node --test tools/tests/overlay_interactions.cjs` with matching development
+WASM bindings. An isolated worker can set `FLUXR_OVERLAY_INTERACTION_FIXTURES` to
+the integration owner's authoritative fixture path; a normal checkout uses the
+committed shared fixture. Tests cover its five sequences and live handlers with
+DOM/timer/viewport doubles, including focus/capture loss and asynchronous retries.
+Actual browser keyboard, screen reader, physical IME, touch and virtual-keyboard
+reachability remain manual platform checks under the UI automation restriction.
+
 ## Executable checks and qualification limits
 
 From the repository root, lightweight checks are:
