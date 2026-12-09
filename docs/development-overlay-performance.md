@@ -92,8 +92,40 @@ The earlier T15 `headless-live.log` records one structural/runtime preparation a
 `95a5b2a36dca4eb9a9573239d5d09181ecb84054ab513e7df5eb9f53af63da36`.
 This is an n=1 source-bound observation, not a current-host distribution. T16/T21
 behavioral logs establish cancellation, actual owner presentation and checkpoint
-semantics; the integration owner's current native phase/SQL timing is recorded
-in the external T24 bundle before final acceptance.
+semantics.
+
+The integration owner's `T24/native-measurements.json` contains nine sequential
+fresh-process measurements per fixture at separate source head
+`7ccdbb7d167c6b0b0bc7f56a1e6c5ce96040d5e5`, Rust/Cargo 1.99.1, Windows x64 test
+profile, debug info zero, incremental disabled and two build jobs. Reproduce
+through the [native owner runner](../tools/bench_overlay_native.py):
+
+```powershell
+# Use the existing admitted external CARGO_TARGET_DIR and native build lane.
+py -B tools/bench_overlay_native.py --samples 9 --output C:\absolute\external\T24\native-new.json
+```
+
+| Native owner fixture/phase | n | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: |
+| SQL cancel request to owner unwind | 9 | 0.1220 | 0.2481 |
+| Checked game preparation | 9 | 2.7860 | 2.9888 |
+| Opaque code publication | 9 | 0.0604 | 0.1205 |
+| Renderer submission call | 9 | 0.0376 | 0.0609 |
+| Submitted draw to next application frame | 9 | 12.8023 | 15.9801 |
+| Entire live-patch process, including executable hashing | 9 | 585.0368 | 1038.3191 |
+
+The exact app/game/live-patch executable hashes are, respectively,
+`3e3ebb412f7fa878eb1bacd76601a22f1ed1960fc834ae759467767005cd2d18`,
+`55c12596136ae23d61c60fcda07fd912a08936bbd3f9cfad1c9b606e68c7925c`
+and `2ea970a6445027b628df9ff00e70d60db25effa130d97cee6a72d033812e4761`.
+SQL cancellation is synchronized at the finite aggregate's first row and timed
+through its cooperative owner unwind. Its cumulative trial SQL VM-work budget
+is a separate resource bound, not a latency guarantee. Renderer submission and
+the following application-frame boundary are distinct from display/photon time.
+The live-patch fixture preserves the expected state and rejects a stale frame;
+its whole-process cost includes startup/hashing rather than just publication.
+These native results describe their own source/configuration, separately from
+the Node/WASM and Python distributions above.
 
 Use the existing source-bound development Node/WASM bindings from the admitted
 build lane. Record their location and provenance; do not compare a debug overlay
