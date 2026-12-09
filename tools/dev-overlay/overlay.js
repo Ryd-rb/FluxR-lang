@@ -144,7 +144,7 @@ async function requestApi(path, body, signal) {
 // Call from a development entry after initializing FluxR WASM. The host owns its clock and checked publication boundary.
 export async function attachOverlay({ setPaused, apply, components, instructions, protocol = 1,
     capabilities, snapshot, present, getPaused = () => false, acquirePause, signal, eventGeneration,
-    disposeTimeoutMs = 250 }) {
+    disposeTimeoutMs = 250, openSource }) {
     if (protocol !== 1 && protocol !== 2) throw Error('Unsupported development protocol');
     if (!Number.isInteger(disposeTimeoutMs) || disposeTimeoutMs < 1 || disposeTimeoutMs > 1000)
         throw Error('disposeTimeoutMs must be 1..1000');
@@ -241,8 +241,13 @@ export async function attachOverlay({ setPaused, apply, components, instructions
       .fluxr-annotation button,.fluxr-annotation textarea{font:inherit;margin:0;min-height:44px;box-sizing:border-box;border:1px solid #56727b;border-radius:5px;padding:5px 9px;background:#243c44;color:#fff}
       .fluxr-annotation textarea{width:100%;height:52px;resize:vertical;touch-action:auto}
       .fluxr-annotation .actions{display:flex;gap:4px}.fluxr-annotation [hidden]{display:none}
+      .fluxr-annotation .inspector{grid-column:1/-1;max-height:55dvh;overflow:auto;touch-action:auto}
+      .fluxr-annotation select,.fluxr-annotation input{font:inherit;max-width:100%;box-sizing:border-box}
+      .fluxr-annotation select{display:block;width:100%;min-height:120px}.fluxr-annotation pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px monospace}
     </style>
     <div class="region" hidden></div><form><span role="status">Drag an area</span><div class="actions"><button type="button" class="target">Overlay feedback</button><button type="button" class="close" aria-label="Resume app">Resume</button></div><textarea hidden aria-label="Describe the change" aria-describedby="fluxr-note-budget" placeholder="Describe the change"></textarea><button hidden class="send">Send</button><small id="fluxr-note-budget" class="budget" role="status" aria-live="polite"></small></form>`;
+    // Text from the host is inserted through textContent or escaped option text.
+    modal.innerHTML = modal.innerHTML.replace('</form>', `<section class="inspector" aria-label="Component inspector"><label>Search components <input class="search" type="search"></label><select class="components" multiple size="6" aria-label="Frozen components; use arrows and Space to select"></select><p class="inventory" role="status"></p><button type="button" class="empty">Request an empty region</button><button type="button" class="refresh">Refresh snapshot</button><pre class="details"></pre><button type="button" class="source" disabled>Open admitted source</button><label><input class="events" type="checkbox"> Include selected recent events</label><pre class="event-details"></pre><details><summary>Retained preview history</summary><pre class="history"></pre></details></section></form>`);
     modal.className = 'fluxr-annotation';
     document.body.append(modal);
     cleanups.push(() => { try { modal.close(); } finally { modal.remove?.(); } });
@@ -261,6 +266,53 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         previousFocus,
         frozen = [], frozenMore = false;
     let captured, reportDraft, polling = false, observation = 0, historyGeneration = null;
+    let inspection = null, selectedIds = null, receiptHistory = [], inspectionReady = false;
+    const search = get('.search'), list = get('.components'), details = get('.details'), inventory = get('.inventory');
+    const sourceButton = get('.source'), eventsToggle = get('.events');
+    const escapeText = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    function renderHistory() {
+        get('.history').textContent = receiptHistory.length ? receiptHistory.map(r =>
+            `Attempt ${r.attempt}: ${r.phase ?? (r.accepted ? 'activated (legacy; presentation unknown)' : 'rejected')}\n` +
+            (r.error ? JSON.stringify(r.error) + '\n' : '') + (r.warnings ?? []).map(w => `${w.code}: ${w.message}`).join('\n')).join('\n\n') : 'No preview outcomes yet.';
+    }
+    function retainOutcome(outcome) {
+        if (!outcome) return;
+        const index = receiptHistory.findIndex(row => row.attempt === outcome.attempt);
+        if (index >= 0) receiptHistory[index] = copy(outcome); else receiptHistory.push(copy(outcome));
+        receiptHistory = receiptHistory.slice(-64); renderHistory();
+    }
+    function renderInspector(rebuildList = true) {
+        const rows = inspection?.components ?? [];
+        const query = search.value.toLowerCase().slice(0, 256);
+        const matches = rows.filter(row => `${row.id} ${row.kind} ${row.metadata.parent ?? ''}`.toLowerCase().includes(query));
+        if (rebuildList) list.innerHTML = matches.slice(0, 512).map(row => `<option value="${escapeText(row.id)}"${selectedIds?.has(row.id) ? ' selected' : ''}>${escapeText(row.metadata.parent ? row.metadata.parent + ' / ' : '')}${escapeText(row.id)} Â· ${escapeText(row.kind)} Â· ${escapeText(row.metadata.bounds_method)}</option>`).join('');
+        list.disabled = !inspectionReady || sending || Boolean(v2?.pendingReport);
+        eventsToggle.disabled = Boolean(v2?.pendingReport);
+        inventory.textContent = !inspectionReady ? 'Loading snapshot; selection unavailable.' :
+            `${rows.length} captured components; ${selectedIds === null ? 'region selection' : selectedIds.size + ' explicitly selected'}. ` +
+            (!rows.length ? 'No components; use empty-region request. ' : '') +
+            (inspection.more_components ? 'Component capture truncated/omitted entries. ' : '') +
+            (matches.length > 512 ? 'List truncated to 512; refine search. ' : '');
+        const selected = rows.filter(row => selectedIds?.has(row.id));
+        const live = eventGeneration?.();
+        const pinned = inspection?.code?.generation;
+        details.textContent = `Runtime revision: ${live ?? 'unavailable'}; selected report revision: ${pinned ?? 'legacy unpinned'}\n` +
+            (live != null && pinned != null && live !== pinned ? 'Running code differs; refresh/reselect explicitly.\n' : '') +
+            `Frame: ${inspection?.frame ?? 'unavailable'}; presentation: ${inspection?.presentation ?? 'unavailable'}\n` +
+            `Module: ${inspection?.module ?? 'unnamed/unavailable'}; source SHA-256: ${inspection?.code?.source_sha256 ?? 'unavailable'}\n` +
+            (v2?.pendingReport ? `Report ${v2.pendingReport.report} delivery pending; retry retains this original snapshot and selection.\n` : '') +
+            `State inspection: unsupported in this browser adapter.\n` +
+            selected.slice(0, 16).map(row => `${row.id}: ${row.metadata.stability}; ${row.metadata.bounds_method} (bounds, not exact picking)\n` +
+                (row.metadata.source ? JSON.stringify(row.metadata.source) : 'Source provenance unavailable')).join('\n') +
+            (selected.length > 16 ? '\nDetails truncated to 16 selected rows.' : '');
+        const source = selected.length === 1 ? selected[0].metadata.source : null;
+        sourceButton.disabled = sending || !source || !inspection?.code || typeof openSource !== 'function' || capabilities?.source_inspection !== true;
+        sourceButton.textContent = sourceButton.disabled ? 'Source navigation unavailable' : 'Open admitted source';
+        const rowsEvents = inspection?.events ?? [];
+        get('.event-details').textContent = eventsToggle.checked ? (inspection?.history_available ?
+            JSON.stringify(rowsEvents.filter(row => selectedIds === null || selectedIds.has(row.id)).slice(-32), null, 2) : 'Event history unavailable for this snapshot.') : 'Recent events excluded; enable to inspect/include selected events. Display limited to 32; report bounded by host history.';
+        renderHistory();
+    }
     function syncHistory(generation) {
         if (!Number.isSafeInteger(generation) || generation < 1) return false;
         if (historyGeneration !== generation) { vm.reset_history(); historyGeneration = generation; }
@@ -302,6 +354,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         // Inspection remains independent of activation, but cannot relabel the
         // selected snapshot with a newer presentation while its note stays open.
         observe: async () => { if (!disposed && vm.paused()) await components(); },
+        onOutcome: outcome => { if (!disposed) { retainOutcome(outcome); if (panelOpen) renderInspector(false); } },
         onWarning: message => { if (!disposed) status.textContent = 'Preview activated; observation warning: ' + message; },
     }) : null;
     current();
@@ -309,7 +362,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         const result = noteBudget(note.value, config.note_limit);
         if (disposed) return result;
         budget.textContent = `${result.bytes}/${config.note_limit} UTF-8 bytes` +
-            (result.bytes === 0 ? ' — enter a note' : result.bytes > config.note_limit ? ' — over limit' : '');
+            (result.bytes === 0 ? ' â€” enter a note' : result.bytes > config.note_limit ? ' â€” over limit' : '');
         send.disabled = sending || composing || !result.valid;
         return result;
     }
@@ -327,12 +380,12 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         });
         region.hidden = false;
     }
-    function editNote() {
+    function editNote(focus = true) {
         if (disposed) return;
         note.hidden = send.hidden = false;
         updateNoteBudget();
-        note.focus({ preventScroll: true });
-        if (config.touch_keyboard) {
+        if (focus) note.focus({ preventScroll: true });
+        if (focus && config.touch_keyboard) {
             try {
                 navigator.virtualKeyboard?.show();
             } catch {}
@@ -354,39 +407,51 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         if (!vm.paused()) vm.toggle();
         panelOpen = true;
         try {
-            observation++;
-            if (v2) {
-                const viewport = { width: globalThis.innerWidth ?? 0, height: globalThis.innerHeight ?? 0,
-                    device_scale: globalThis.devicePixelRatio ?? 1 };
-                const generation = eventGeneration?.();
-                const available = syncHistory(generation);
-                if (!available) vm.reset_history();
-                const history = JSON.parse(vm.capture_history());
-                try {
-                    const host = snapshot();
-                    const fallback = components();
-                    // Copy bounded known fields now; no later host mutation can
-                    // change the fallback observation during asynchronous hashing.
-                    const pending = freezeComponents(fallback);
-                    const token = observation;
-                    captured = Promise.resolve(host).then(value => {
-                        const selected = componentSnapshot(value.components === undefined ? pending : value,
-                            value, token);
-                        const coherent = available && generation === value.code?.generation;
-                        return { value: { ...value, code: copy(value.code), components: selected.components,
-                            more_components: selected.more_components,
-                            viewport: copy(value.viewport ?? viewport), events: coherent ? history.events : [],
-                            event_range: coherent ? history.event_range : { first: null, last: history.event_range.last },
-                            history_available: coherent } };
-                    }).catch(error => ({ error }));
-                } catch (error) { captured = Promise.resolve({ error }); }
-            } else {
-                const inspected = componentSnapshot(components(), {}, observation);
-                frozen = inspected.components;
-                frozenMore = inspected.more_components;
+            if (!v2?.pendingReport) {
+                observation++;
+                const opening = observation;
+                inspection = null; selectedIds = null; inspectionReady = false;
+                search.value = ''; eventsToggle.checked = false;
+                if (v2) {
+                    const viewport = { width: globalThis.innerWidth ?? 0, height: globalThis.innerHeight ?? 0,
+                        device_scale: globalThis.devicePixelRatio ?? 1 };
+                    const generation = eventGeneration?.();
+                    const available = syncHistory(generation);
+                    if (!available) vm.reset_history();
+                    const history = JSON.parse(vm.capture_history());
+                    try {
+                        const host = snapshot();
+                        const fallback = components();
+                        // Copy bounded known fields now; no later host mutation can
+                        // change the fallback observation during asynchronous hashing.
+                        const pending = freezeComponents(fallback);
+                        const token = observation;
+                        captured = Promise.resolve(host).then(value => {
+                            const selected = componentSnapshot(value.components === undefined ? pending : value,
+                                value, token);
+                            const coherent = available && generation === value.code?.generation;
+                            return { value: { ...value, code: copy(value.code), components: selected.components,
+                                more_components: selected.more_components,
+                                viewport: copy(value.viewport ?? viewport), events: coherent ? history.events : [],
+                                event_range: coherent ? history.event_range : { first: null, last: history.event_range.last },
+                                history_available: coherent } };
+                        }).catch(error => ({ error }));
+                    } catch (error) { captured = Promise.resolve({ error }); }
+                } else {
+                    const inspected = componentSnapshot(components(), {}, observation);
+                    frozen = inspected.components;
+                    frozenMore = inspected.more_components;
+                    inspection = { ...inspected, components: frozen }; inspectionReady = true;
+                }
+                if (v2) captured.then(result => {
+                    if (disposed || opening !== observation || !panelOpen) return;
+                    if (result.error) { inventory.textContent = 'Snapshot failed: ' + diagnostic(result.error, 'unavailable'); return; }
+                    inspection = result.value; inspectionReady = true; renderInspector();
+                });
             }
+            renderInspector();
             current();
-            status.textContent = v2 ? 'Drag an area · revision-pinned previews' : 'Drag an area · legacy unpinned previews';
+            status.textContent = v2 ? 'Drag an area Â· revision-pinned previews' : 'Drag an area Â· legacy unpinned previews';
             note.hidden = send.hidden = region.hidden = true;
             target = 'app';
             releasePointer();
@@ -426,12 +491,46 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             true,
         );
     get('.close').onclick = () => { if (!disposed) closePanel(); };
+    search.oninput = () => { if (!disposed) renderInspector(); };
+    eventsToggle.onchange = () => { if (!disposed) renderInspector(); };
+    list.onchange = () => {
+        if (disposed || sending || v2?.pendingReport || !inspectionReady) return;
+        const valid = new Set(inspection.components.map(row => row.id));
+        const chosen = Array.from(list.selectedOptions).map(option => option.value).filter(id => valid.has(id));
+        if (chosen.length > 512) { status.textContent = 'Select at most 512 components.'; renderInspector(); return; }
+        // Search hides rows, so retain selections outside the visible result set.
+        const visible = new Set(Array.from(list.options).map(option => option.value));
+        selectedIds = new Set([...(selectedIds ?? [])].filter(id => !visible.has(id)).concat(chosen));
+        if (selectedIds.size > 512) { selectedIds = new Set(chosen); status.textContent = 'Selection limited to 512 components.'; }
+        const parts = inspection.components.filter(row => selectedIds.has(row.id));
+        if (parts.length) {
+            const x = Math.min(...parts.map(row => row.bounds.x)), y = Math.min(...parts.map(row => row.bounds.y));
+            const right = Math.max(...parts.map(row => row.bounds.x + row.bounds.width)), bottom = Math.max(...parts.map(row => row.bounds.y + row.bounds.height));
+            vm.begin(x, y); display(JSON.parse(vm.drag(right, bottom))); vm.end();
+        } else { vm.begin(0, 0); display(JSON.parse(vm.drag(1, 1))); vm.end(); }
+        target = 'app'; renderInspector(false); editNote(false);
+    };
+    get('.empty').onclick = () => {
+        if (disposed || sending || v2?.pendingReport || !inspectionReady) return;
+        selectedIds = new Set(); target = 'app'; vm.begin(0, 0); display(JSON.parse(vm.drag(1, 1))); vm.end(); renderInspector(); editNote();
+    };
+    get('.refresh').onclick = () => {
+        if (disposed || sending || v2?.pendingReport) { status.textContent = 'Retry the retained report before refreshing.'; return; }
+        closePanel(); openPanel();
+    };
+    sourceButton.onclick = async () => {
+        if (disposed || sourceButton.disabled) return;
+        const selected = inspection.components.filter(row => selectedIds?.has(row.id));
+        const binding = copy({ code: inspection.code, module: selected[0].metadata.source.module, source: selected[0].metadata.source });
+        try { await openSource(binding); }
+        catch (error) { if (!disposed) status.textContent = 'Source open failed: ' + diagnostic(error, 'unavailable'); }
+    };
     modal.oncancel = (e) => {
         e.preventDefault();
         toggle();
     };
     get('.target').onclick = () => {
-        if (disposed) return;
+        if (disposed || sending || v2?.pendingReport) return;
         target = 'overlay';
         const r = form.getBoundingClientRect();
         vm.begin(r.x, r.y);
@@ -441,11 +540,12 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         editNote();
     };
     modal.onpointerdown = (e) => {
-        if (disposed || !panelOpen || form.contains(e.target) || !e.isPrimary || e.button !== 0 || sending) return;
+        if (disposed || !panelOpen || form.contains(e.target) || !e.isPrimary || e.button !== 0 || sending || v2?.pendingReport) return;
         activePointer = e.pointerId;
         note.hidden = send.hidden = true;
         modal.setPointerCapture(activePointer);
         vm.begin(e.clientX, e.clientY);
+        selectedIds = null; renderInspector();
         target = 'app';
         region.hidden = true;
     };
@@ -474,6 +574,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     };
     let receipt;
     viewStatus = () => ({ session: v2?.session ?? session ?? null, transport: v2?.state ?? 'legacy_unpinned',
+        history: copy(receiptHistory), selectedIds: selectedIds === null ? null : [...selectedIds],
         sending, pendingReceipt: copy(v2?.outcome?.receipt ?? receipt), pendingReport: copy(v2?.pendingReport) });
     terminal = async () => {
         const pending = v2?.outcome?.receipt ?? receipt;
@@ -504,6 +605,8 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             [form, ['onsubmit']], [modal, ['oncancel', 'onpointerdown', 'onpointerup', 'onpointermove', 'onpointercancel']],
             [get('.close'), ['onclick']], [get('.target'), ['onclick']]])
             for (const handler of handlers) node[handler] = null;
+        for (const selector of ['.search', '.components', '.events', '.empty', '.refresh', '.source'])
+            for (const handler of ['onclick', 'oninput', 'onchange']) get(selector)[handler] = null;
     });
     function schedulePoll() {
         if (disposed || timer !== null) return;
@@ -522,6 +625,11 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 else if (outcome) status.textContent = `Preview ${outcome.phase}`;
             }
             catch (error) { if (!disposed) status.textContent = diagnostic(error, 'Browser preview delivery failed'); }
+            if (!disposed) {
+                for (const completed of v2.completed.values()) retainOutcome(completed.receipt);
+                retainOutcome(v2.outcome?.receipt);
+                if (panelOpen) renderInspector();
+            }
             if (!v2.expired) schedulePoll();
             return;
         }
@@ -539,6 +647,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                     // Retain the application outcome until its receipt is acknowledged.
                     // Inspection observes a committed candidate; failure cannot undo it.
                     receipt = { attempt: patch.attempt, accepted, error };
+                    retainOutcome(receipt);
                     if (accepted && !disposed && vm.paused()) {
                         try {
                             await components();
@@ -581,7 +690,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                           },
                       ];
             const selected = region.getBoundingClientRect();
-            for (const c of v2 ? [] : parts) {
+            for (const c of v2 || !eventsToggle.checked ? [] : parts) {
                 const b = c.bounds;
                 if (
                     c.event &&
@@ -597,13 +706,24 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 current();
                 if (!capture || capture.error) throw capture?.error ?? Error('Pause to capture an admitted report base');
                 if (!v2.pendingReport && target === 'app') parts = capture.value.components;
+                if (!v2.pendingReport && target === 'app' && selectedIds !== null) parts = parts.filter(row => selectedIds.has(row.id));
+                const eventIds = new Set(parts.filter(row => {
+                    const b = row.bounds;
+                    return selectedIds !== null || (b.x < selected.right && b.x + b.width > selected.left &&
+                        b.y < selected.bottom && b.y + b.height > selected.top);
+                }).map(row => row.id));
+                const reportCapture = { ...capture.value,
+                    events: eventsToggle.checked ? (capture.value.events ?? []).filter(row => eventIds.has(row.id)) : [],
+                    history_available: eventsToggle.checked && capture.value.history_available === true };
                 if (!v2.pendingReport) reportDraft = draft;
-                await v2.report(validation.canonical, parts, target, capture.value);
+                await v2.report(validation.canonical, parts, target, reportCapture);
                 current();
                 if (!polling) { polling = true; schedulePoll(); }
                 if (note.value === reportDraft) note.value = '';
                 reportDraft = undefined;
             } else {
+                if (!eventsToggle.checked) vm.reset_history();
+                if (target === 'app' && selectedIds !== null) parts = parts.filter(row => selectedIds.has(row.id));
                 const report = JSON.parse(vm.report(validation.canonical, JSON.stringify(parts), target));
                 report.more_components = Boolean(report.more_components || (target === 'app' && frozenMore));
                 const metadata = new Map(parts.map(part => [part.id, part.metadata]));

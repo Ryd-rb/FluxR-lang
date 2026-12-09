@@ -261,6 +261,57 @@ outcome, stops polling, reports expiry and does not create an unrelated session
 or replay the code. A page reload explicitly starts a fresh handshake; it does
 not recover durable exactly-once activation across a crash.
 
+## Browser component inspector (T20)
+
+Pause with F12, then Tab to **Search components** and the native multiple-selection
+list. Use the platform's list selection keys (arrows, Space and Ctrl/Shift as
+appropriate), then Tab to the note and Send. Selecting a list row keeps focus
+in the list. Parent IDs appear as breadcrumbs; search matches ID, kind and parent.
+This list can select overlapping, tiny, occluded or estimated components without
+claiming exact geometric picking. Pointer region selection remains available.
+**Request an empty region** starts a note with an explicitly empty ID subset.
+
+The list displays at most 512 matches from T19's bounded frozen capture. Refine
+search to reach later rows; hidden selections persist across searches. At most
+512 components can be explicitly selected. Reports contain exactly those frozen
+IDs, filtered before the shared geometry/report selection, rather than all objects
+under their enclosing rectangle. Capture omissions and list/detail truncation are
+shown explicitly. Details show stability, bounds method, module/source identity,
+snapshot frame/presentation and runtime versus report revisions. Source-less and
+legacy unpinned reports are labelled rather than assigned invented provenance.
+
+**Refresh snapshot** releases and reacquires the pause observation, preserving
+the note while requiring reselection. Code changes do not silently relabel the
+selected capture. A report awaiting delivery retry locks its original selection
+and revision until acknowledgement; reopening does not replace that capture.
+
+Recent events are excluded by default. Enable **Include selected recent events**
+to inspect up to 32 frozen rows and include the shared host-bounded event history
+for the selected IDs. State inspection is explicitly unsupported by this browser
+adapter, even if an embedding host can observe its own state. No source body,
+state object or file is automatically dumped into a report.
+
+An embedding host may supply `openSource({code,module,source})`, enabled only when
+`source_inspection` is advertised and one selected row has normalized admitted
+source provenance. The binding is copied from the frozen capture, never UI text.
+The callback must resolve that admitted module through its own buffer binding and
+verify the complete host-issued code identity/source hash before opening a byte
+span; stale or mismatched bindings must reject, preserving the note. The built-in
+scene playback has no such source binding and displays navigation as unavailable.
+
+The last 64 actual preview receipts remain available in **Retained preview history**
+after close/reopen and through `controller.status().history`. V2 records the actual
+phase, error and warnings before delivery acknowledgement; legacy success is
+labelled activated with presentation unknown. Prepared/presented are never inferred
+from activation. Records live for the attachment lifetime; disposal/reload does not
+claim durable recovery. Unsupported/loading/empty/error states remain usable via
+refresh or the empty route without discarding the draft.
+
+With matching T19 WASM bindings, run `node --test tools/tests/overlay_inspector.cjs`.
+It drives actual attachment handlers, native-control contracts and real compiled
+WASM with DOM/timer/network doubles. This is not live keyboard, focus, touch or IME
+qualification; the T20 platform gate remains pending owner/manual validation.
+
 ## Executable checks and qualification limits
 
 From the repository root, lightweight checks are:

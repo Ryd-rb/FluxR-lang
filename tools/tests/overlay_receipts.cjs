@@ -30,6 +30,7 @@ async function harness({ apply = () => {}, components = () => [], loseReceipt = 
     let paused = false, applies = 0, inspections = 0, previews = 0;
     const patches = [{ attempt: 1, source: 'checked candidate' }];
     class DevelopmentOverlay {
+        reset_history() {}
         settings() { return JSON.stringify({ pause_key: 'F12', poll_ms: 200, note_limit: 4096 }); }
         paused() { return paused; }
         toggle() { return paused = !paused; }

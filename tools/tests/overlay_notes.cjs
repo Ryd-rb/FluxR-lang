@@ -23,6 +23,7 @@ async function harness({ limit = 4096, rejectReport = false, post = async () => 
     };
     let paused = false;
     class DevelopmentOverlay {
+        reset_history() {}
         settings() { return JSON.stringify({ pause_key: 'F12', poll_ms: 200, note_limit: limit }); }
         toggle() { return paused = !paused; }
         paused() { return paused; }

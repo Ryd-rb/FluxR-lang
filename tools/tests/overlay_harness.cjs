@@ -12,7 +12,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 
-function harness({ initiallyPaused = false, applyGate, cooperative = false, receiptBeforeGate = true } = {}) {
+function harness({ initiallyPaused = false, applyGate, cooperative = false, receiptBeforeGate = true, reportFailures = 0 } = {}) {
     let clock = 0, serial = 0, hostPaused = initiallyPaused, active = fixture('report').code;
     let created = 0, frees = 0, afterFree = 0, applyCalls = 0, commits = 0, presentationCalls = 0, restores = 0;
     let nextSession = 0;
@@ -70,6 +70,7 @@ function harness({ initiallyPaused = false, applyGate, cooperative = false, rece
         const route = url.replace('/__fluxr/', ''), stage = route === 'config' ? 'config' : route === 'v2/session' ? 'session' : route.split('/').pop();
         const body = options.body ? JSON.parse(options.body) : null;
         calls.push({ route, stage, body, signal: options.signal });
+        if (stage === 'report' && reportFailures-- > 0) return response({ message: 'Temporary report failure' }, 503);
         let value, status = 200;
         const process = () => {
             const id = route.split('/').find(part => part.startsWith('session-'));
@@ -150,6 +151,7 @@ function harness({ initiallyPaused = false, applyGate, cooperative = false, rece
         stats: () => ({ created, frees, afterFree, applyCalls, commits, presentationCalls, restores, hostPaused,
             listeners: [...listeners.values()].reduce((sum, set) => sum + set.size, 0), dialogs: dialogs.size, timers: timers.size }),
         pauseWrites,
+        focused: () => document.activeElement,
     };
 }
 

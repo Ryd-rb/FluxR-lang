@@ -101,9 +101,9 @@ test('stable DOM event history resets before a new admitted generation and freez
         snapshot: async () => ({ code: { ...pin, generation }, module: null, state_revision: null, presentation: null, frame: generation }) });
     const input = h.nodes.get('textarea'); input.closest = () => ({ id: 'stable', dataset: {} });
     const emit = () => { for (const listener of h.listeners.get('input')) listener({ target: input }); };
-    emit(); h.select(controller); await h.submit();
+    emit(); h.select(controller); h.nodes.get('.events').checked = true; await h.submit();
     generation = 2;
-    emit(); h.select(controller); await h.submit();
+    emit(); h.select(controller); h.nodes.get('.events').checked = true; await h.submit();
     const reports = h.calls.filter(call => call.stage === 'report').map(call => call.body);
     assert.deepEqual(reports[0].annotation.events.map(e => e.sequence), [1]);
     assert.deepEqual(reports[1].annotation.events.map(e => e.sequence), [2]);
