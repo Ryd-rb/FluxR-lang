@@ -1,6 +1,9 @@
 //! Development-only native controls. The message pump owns capture, so clicks
 //! selected for a report cannot also activate application controls.
 use super::*;
+#[path = "../source_buffer.rs"]
+mod source_buffer;
+use source_buffer::SourceBuffer;
 
 const HEIGHT: i32 = 580;
 const WIDTH: i32 = 470;
@@ -12,6 +15,8 @@ const RELOAD: usize = 5;
 const KEYBOARD: usize = 6;
 const CLOSE: usize = 7;
 const ADVANCED: usize = 8;
+const LOAD: usize = 9;
+const DISCARD_LOAD: usize = 10;
 
 fn pause_key(data: &Value) -> Option<usize> {
     data["pause_key"]
@@ -57,8 +62,11 @@ pub(super) struct Overlay {
     note: HWND,
     source: HWND,
     path: HWND,
-    source_path: String,
-    source_loaded: bool,
+    buffer: SourceBuffer,
+    changing_source: bool,
+    identity: HWND,
+    load: HWND,
+    discard_load: HWND,
     target: HWND,
     status: HWND,
     keyboard: HWND,
@@ -168,8 +176,11 @@ impl Overlay {
                 note: 0,
                 source: 0,
                 path: 0,
-                source_path: String::new(),
-                source_loaded: false,
+                buffer: SourceBuffer::default(),
+                changing_source: false,
+                identity: 0,
+                load: 0,
+                discard_load: 0,
                 target: 0,
                 status: 0,
                 keyboard: 0,
@@ -273,14 +284,16 @@ impl Overlay {
         }
         self.path = self.child(
             "EDIT",
-            &self.source_path,
+            &self.buffer.selected,
             ES_AUTOHSCROLL as u32 | WS_BORDER,
             0,
             10,
             300,
-            444,
+            240,
             30,
         );
+        self.load = self.child("BUTTON", "Load selected", 0, LOAD, 258, 300, 196, 30);
+        self.identity = self.child("STATIC", "No module loaded", 0, 0, 10, 334, 444, 24);
         self.source = self.child(
             "EDIT",
             "",
@@ -293,14 +306,25 @@ impl Overlay {
                 | WS_BORDER,
             0,
             10,
-            338,
+            360,
             444,
-            142,
+            120,
         );
         SendMessageW(self.source, EM_SETLIMITTEXT, 1024 * 1024, 0);
-        self.preview = self.child("BUTTON", "Preview FluxR", 0, PREVIEW, 10, 488, 214, 36);
+        self.preview = self.child("BUTTON", "Preview FluxR", 0, PREVIEW, 10, 488, 136, 36);
         EnableWindow(self.preview, 0);
-        self.reload = self.child("BUTTON", "Reload bundle", 0, RELOAD, 234, 488, 220, 36);
+        self.reload = self.child("BUTTON", "Reload bundle", 0, RELOAD, 152, 488, 140, 36);
+        self.discard_load = self.child(
+            "BUTTON",
+            "Discard + load",
+            0,
+            DISCARD_LOAD,
+            298,
+            488,
+            156,
+            36,
+        );
+        self.refresh_source_controls();
     }
 
     unsafe fn child(
@@ -362,25 +386,91 @@ impl Overlay {
                 SendMessageW(self.note, EM_SETLIMITTEXT, limit.min(65536) as usize, 0);
             }
         }
-        if let Some(path) = data["source_path"].as_str() {
-            if self.source_path != path {
-                self.source_path = path.to_owned();
-                if self.path != 0 {
-                    set_text(self.path, path);
-                }
+        if self.path == 0
+            && let Some(path) = data["source_path"].as_str()
+        {
+            self.buffer.select(path.to_owned());
+        }
+        if let Some(reply) = data.get("source_load") {
+            let source = reply["revision"].as_str().zip(reply["source"].as_str());
+            if !self.buffer.complete(
+                reply["request"].as_u64().unwrap_or(0),
+                reply["path"].as_str().unwrap_or(""),
+                source,
+            ) {
+                return; // A reply for an abandoned selection cannot replace its draft/status.
+            }
+            if let Some(buffer) = &self.buffer.loaded {
+                self.changing_source = true;
+                set_text(self.source, &buffer.text.replace('\n', "\r\n"));
+                self.changing_source = false;
             }
         }
-        if self.source != 0
-            && let Some(source) = data["source"].as_str()
-        {
-            set_text(self.source, &source.replace('\n', "\r\n"));
-            self.source_loaded = true;
-            unsafe {
-                EnableWindow(self.preview, 1);
+        if let Some(reply) = data.get("source_accepted") {
+            if let (Some(path), Some(previous), Some(revision), Some(source)) = (
+                reply["path"].as_str(),
+                reply["previous_revision"].as_str(),
+                reply["revision"].as_str(),
+                reply["source"].as_str(),
+            ) {
+                self.buffer.accepted(path, previous, revision, source);
             }
+        }
+        unsafe {
+            self.refresh_source_controls();
         }
         if let Some(status) = data["status"].as_str() {
             set_text(self.status, status);
+        }
+    }
+
+    unsafe fn refresh_source_controls(&self) {
+        if self.path == 0 {
+            return;
+        }
+        EnableWindow(self.preview, i32::from(self.buffer.preview().is_some()));
+        EnableWindow(
+            self.source,
+            i32::from(self.buffer.loaded.is_some() && self.buffer.pending.is_none()),
+        );
+        let label = match &self.buffer.loaded {
+            Some(buffer) => format!(
+                "Loaded: {} · {}{}",
+                buffer.path,
+                &buffer.revision[..buffer.revision.len().min(12)],
+                if buffer.dirty { " · draft" } else { "" }
+            ),
+            None => "No module loaded".into(),
+        };
+        set_text(self.identity, &label);
+    }
+
+    fn sync_source_controls(&mut self) {
+        if self.path != 0 {
+            self.buffer.select(text(self.path));
+            if !self.changing_source {
+                self.buffer.edit(text(self.source).replace("\r\n", "\n"));
+            }
+            unsafe {
+                self.refresh_source_controls();
+            }
+        }
+    }
+
+    fn request_source(&mut self, action: &str, discard: bool) {
+        self.sync_source_controls();
+        match self.buffer.request(discard) {
+            Ok(_) => {
+                self.emit(action);
+                set_text(
+                    self.status,
+                    "Loading selected module; draft retained until success",
+                );
+            }
+            Err(error) => set_text(self.status, error),
+        }
+        unsafe {
+            self.refresh_source_controls();
         }
     }
 
@@ -406,10 +496,16 @@ impl Overlay {
     }
 
     fn emit(&self, action: &str) {
+        let preview = self.buffer.preview();
+        if action == "preview" && preview.is_none() {
+            return;
+        }
         let _ = self.outgoing.send(json!({"type":"dev_overlay","action":action,"paused":self.paused,
             "region":self.region,"components":self.components,"note":text(self.note),
-            "source":if action=="preview" {Value::String(text(self.source).replace("\r\n", "\n"))} else {Value::Null},
-            "source_path":if self.path==0 {self.source_path.clone()} else {text(self.path)},
+            "source":if action=="preview" {preview.map(|b| b.text.clone())} else {None},
+            "buffer_revision":preview.map(|b| b.revision.clone()),
+            "load_request":self.buffer.pending.as_ref().map(|request| request.id),
+            "source_path":if action=="preview" {preview.map(|b| b.path.clone()).unwrap_or_default()} else {self.buffer.selected.clone()},
             "target":if unsafe { SendMessageW(self.target,BM_GETCHECK,0,0) } == BST_CHECKED as isize { "overlay" } else { "app" }}));
     }
 
@@ -668,7 +764,15 @@ impl Overlay {
     }
     unsafe fn arrange(&self) {
         let s = |n: i32| (n as f64 * self.scale) as i32;
-        for hwnd in [self.path, self.source, self.preview, self.reload] {
+        for hwnd in [
+            self.path,
+            self.source,
+            self.preview,
+            self.reload,
+            self.load,
+            self.discard_load,
+            self.identity,
+        ] {
             ShowWindow(hwnd, if self.advanced { SW_SHOW } else { SW_HIDE });
         }
         SetWindowPos(
@@ -737,10 +841,16 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
     if ptr.is_null() || msg != WM_COMMAND {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    let o = &mut *ptr;
+    if ((wp >> 16) & 0xffff) == EN_CHANGE as usize && (lp == o.path || lp == o.source) {
+        if !o.changing_source {
+            o.sync_source_controls();
+        }
+        return 0;
+    }
     if ((wp >> 16) & 0xffff) != BN_CLICKED as usize {
         return 0;
     }
-    let o = &mut *ptr;
     match wp & 0xffff {
         CAPTURE => {
             o.arm_capture();
@@ -755,8 +865,8 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
             o.advanced = !o.advanced;
             if o.advanced {
                 o.create_code_controls();
-                if !o.source_loaded {
-                    o.emit("code");
+                if o.buffer.loaded.is_none() && o.buffer.pending.is_none() {
+                    o.request_source("code", false);
                 }
             }
             o.arrange();
@@ -772,8 +882,13 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
             }
             o.emit("send");
         }
-        PREVIEW => o.emit("preview"),
-        RELOAD => o.emit("reload"),
+        PREVIEW => {
+            o.sync_source_controls();
+            o.emit("preview");
+        }
+        LOAD => o.request_source("code", false),
+        DISCARD_LOAD => o.request_source("code", true),
+        RELOAD => o.request_source("reload", false),
         KEYBOARD => {
             if o.keyboard_enabled {
                 SetFocus(o.last_editor);
@@ -803,6 +918,81 @@ impl Drop for Overlay {
             DestroyWindow(self.panel);
             DestroyWindow(self.outline);
             DeleteObject(self.font);
+        }
+    }
+}
+
+#[cfg(test)]
+mod source_control_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_source_controls_disable_mismatched_preview_and_retain_failed_switch_drafts() {
+        unsafe {
+            struct Root(HWND);
+            impl Drop for Root {
+                fn drop(&mut self) {
+                    unsafe {
+                        DestroyWindow(self.0);
+                    }
+                }
+            }
+            let root = Root(CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                wide("").as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                900,
+                900,
+                0,
+                0,
+                GetModuleHandleW(null()),
+                null(),
+            ));
+            assert_ne!(root.0, 0);
+            let (outgoing, incoming) = std::sync::mpsc::channel();
+            let mut overlay = Overlay::new(root.0, outgoing, 96).unwrap();
+            overlay.configure(&json!({"source_path":"a.fluxr"}));
+            overlay.create_code_controls();
+            overlay.request_source("code", false);
+            let a = incoming.try_recv().unwrap();
+            assert_eq!(a["source_path"], "a.fluxr");
+            assert_eq!(IsWindowEnabled(overlay.preview), 0);
+            overlay.configure(&json!({"source_load":{"request":a["load_request"],
+                "path":"a.fluxr","revision":"revision-a","source":"source A"}}));
+            assert_ne!(IsWindowEnabled(overlay.preview), 0);
+            set_text(overlay.path, "b.fluxr");
+            overlay.sync_source_controls();
+            assert_eq!(IsWindowEnabled(overlay.preview), 0);
+            overlay.emit("preview");
+            assert!(incoming.try_recv().is_err());
+            overlay.request_source("code", false);
+            let b = incoming.try_recv().unwrap();
+            overlay.configure(&json!({"source_load":{"request":b["load_request"],
+                "path":"b.fluxr","revision":"revision-b","source":"different source B"}}));
+            assert!(text(overlay.identity).contains("b.fluxr"));
+            overlay.emit("preview");
+            let preview = incoming.try_recv().unwrap();
+            assert_eq!(preview["source_path"], "b.fluxr");
+            assert_eq!(preview["source"], "different source B");
+            assert_eq!(preview["buffer_revision"], "revision-b");
+            set_text(overlay.source, "draft B");
+            set_text(overlay.path, "unknown.fluxr");
+            overlay.sync_source_controls();
+            overlay.request_source("code", false);
+            assert!(incoming.try_recv().is_err());
+            overlay.request_source("code", true);
+            let unknown = incoming.try_recv().unwrap();
+            overlay.configure(&json!({"status":"Rejected: Unknown bundle module",
+                "source_load":{"request":unknown["load_request"],"path":"unknown.fluxr"}}));
+            assert_eq!(text(overlay.source), "draft B");
+            assert_eq!(IsWindowEnabled(overlay.preview), 0);
+            set_text(overlay.path, "b.fluxr");
+            overlay.sync_source_controls();
+            assert_ne!(IsWindowEnabled(overlay.preview), 0);
+            assert_eq!(text(overlay.source), "draft B");
         }
     }
 }
