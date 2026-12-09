@@ -1,4 +1,5 @@
 //! Macroquad input and presentation for the Rust development overlay.
+use crate::dev_overlay::note_budget::NoteBudget;
 use crate::{
     dev_overlay::{Component, Config, Region, Session},
     structured::Value,
@@ -234,6 +235,11 @@ impl Panel {
         #[cfg(windows)]
         let native_submit = if let Some(action) = self.composer.as_mut().and_then(|c| c.poll()) {
             match action {
+                windows_note::Action::Draft(note) => {
+                    self.note = note;
+                    self.status.clear();
+                    false
+                }
                 windows_note::Action::Send(note) => {
                     self.note = note;
                     true
@@ -347,12 +353,12 @@ impl Panel {
             {
                 if is_key_pressed(KeyCode::Backspace) {
                     self.note.pop();
+                    self.status.clear();
                 }
                 while let Some(c) = get_char_pressed() {
-                    if !c.is_control()
-                        && self.note.len() + c.len_utf8() <= self.session.config.note_limit
-                    {
+                    if !c.is_control() {
                         self.note.push(c);
+                        self.status.clear();
                     }
                 }
             }
@@ -368,6 +374,11 @@ impl Panel {
             #[cfg(not(windows))]
             let enter = is_key_pressed(KeyCode::Enter);
             if submit || enter {
+                let budget = NoteBudget::new(&self.note, self.session.config.note_limit);
+                if !budget.valid() {
+                    self.status = format!("Edit the note before sending · {}", budget.count());
+                    return true;
+                }
                 let controls = [Component {
                     id: "overlay.panel".into(),
                     kind: "annotation panel".into(),
@@ -437,10 +448,12 @@ impl Panel {
         let h = if editing { 100. } else { 32. };
         let y = if editing { top } else { screen_height() - 32. };
         draw_rectangle(0., y, screen_width(), h, Color::from_rgba(19, 31, 37, 248));
+        let count;
         let status = if !self.status.is_empty() {
             &self.status
         } else if editing {
-            "Describe the change"
+            count = NoteBudget::new(&self.note, self.session.config.note_limit).count();
+            &count
         } else {
             "Paused  ·  Drag an area"
         };
@@ -504,7 +517,14 @@ impl Panel {
                 send.h,
                 Color::from_rgba(40, 105, 116, 255),
             );
-            draw_text("Send", send.x + 21., send.y + 32., 20., WHITE);
+            let budget = NoteBudget::new(&self.note, self.session.config.note_limit);
+            draw_text(
+                "Send",
+                send.x + 21.,
+                send.y + 32.,
+                20.,
+                if budget.valid() { WHITE } else { LIGHTGRAY },
+            );
         }
     }
     pub fn feedback(&mut self, result: Result<(), String>) {

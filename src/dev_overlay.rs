@@ -10,6 +10,7 @@ pub use session::Session;
 mod browser;
 
 pub const MAX_COMPONENTS: usize = 512;
+pub(crate) mod note_budget;
 const PROMPT: &str = "Use the selected components and their recent events to understand the user's request. When applicable, inject a small checked FluxR change into this running session, inspect the receipt and visible result, then iterate. Consolidate the accepted feature or bug fix in the authored source and verify it. For an overlay request, edit the development overlay itself. Keep development tools out of release builds.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -138,12 +139,15 @@ impl History {
         components: &[Component],
         target: &str,
     ) -> Result<serde_json::Value, String> {
-        let note = note.trim();
-        if !area.valid()
-            || note.is_empty()
-            || note.len() > config.note_limit
-            || !matches!(target, "app" | "overlay")
-        {
+        let budget = note_budget::NoteBudget::new(note, config.note_limit);
+        if !budget.valid() {
+            return Err(format!(
+                "Enter a nonempty note within the limit ({})",
+                budget.count()
+            ));
+        }
+        let note = note_budget::submitted(note);
+        if !area.valid() || !matches!(target, "app" | "overlay") {
             return Err("Select an area and enter a request within the note limit".into());
         }
         let mut hits = components.iter().filter(|c| area.intersects(c.bounds));
@@ -164,6 +168,31 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn submitted_report_agrees_with_note_budget_fixtures() {
+        let fixtures: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/overlay-note-budget.json"))
+                .unwrap();
+        let area = Region::from_points((0., 0.), (1., 1.));
+        for case in fixtures {
+            let config = Config {
+                note_limit: case["limit"].as_u64().unwrap() as usize,
+                ..Config::default()
+            };
+            let result = History::default().report(
+                &config,
+                area,
+                case["draft"].as_str().unwrap(),
+                &[],
+                "app",
+            );
+            if case["valid"] == true {
+                assert_eq!(result.unwrap()["request"], case["canonical"]);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
     #[test]
     fn reversed_selection_reports_intersections_and_only_their_recent_events() {
         let mut h = History::default();

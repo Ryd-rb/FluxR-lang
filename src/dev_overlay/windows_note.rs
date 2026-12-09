@@ -4,6 +4,7 @@
 use std::{ffi::c_void, ptr::null};
 #[path = "windows_hotkey.rs"]
 mod windows_hotkey;
+use crate::dev_overlay::note_budget::NoteBudget;
 type Hwnd = isize;
 type Proc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 #[repr(C)]
@@ -54,6 +55,7 @@ unsafe extern "system" {
     fn SendMessageW(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) -> isize;
     fn ShowWindow(hwnd: Hwnd, show: i32) -> i32;
     fn SetFocus(hwnd: Hwnd) -> Hwnd;
+    fn EnableWindow(hwnd: Hwnd, enabled: i32) -> i32;
     fn GetActiveWindow() -> Hwnd;
     fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     fn GetDpiForWindow(hwnd: Hwnd) -> u32;
@@ -125,6 +127,7 @@ fn text(hwnd: Hwnd) -> String {
     }
 }
 pub enum Action {
+    Draft(String),
     Send(String),
     Cancel(String),
 }
@@ -134,7 +137,26 @@ struct State {
     send: Hwnd,
     cancel: Hwnd,
     pause_key: usize,
+    limit: usize,
     action: Option<Action>,
+    edited: bool,
+}
+impl State {
+    fn budget(&self) -> NoteBudget {
+        NoteBudget::new(&text(self.edit), self.limit)
+    }
+    unsafe fn show_budget(&self) {
+        let budget = self.budget();
+        EnableWindow(self.send, i32::from(budget.valid()));
+        SetWindowTextW(
+            self.status,
+            wide(&format!(
+                "{} · Ctrl+Enter sends. Escape cancels.",
+                budget.count()
+            ))
+            .as_ptr(),
+        );
+    }
 }
 pub struct Composer {
     window: Hwnd,
@@ -253,11 +275,14 @@ impl Composer {
                 send,
                 cancel,
                 pause_key,
+                limit,
                 action: None,
+                edited: false,
             });
             let ptr = &mut *state as *mut State as isize;
             SetWindowLongPtrW(window, -21, ptr);
-            SendMessageW(edit, 0x00c5, limit, 0);
+            SendMessageW(edit, 0x00c5, 1024 * 1024, 0);
+            state.show_budget();
             for hwnd in [edit, send, cancel] {
                 SetWindowSubclass(hwnd, Some(key_proc), 1, ptr as usize);
             }
@@ -271,7 +296,11 @@ impl Composer {
         }
     }
     pub fn poll(&mut self) -> Option<Action> {
-        self.state.action.take()
+        let edited = std::mem::take(&mut self.state.edited);
+        self.state
+            .action
+            .take()
+            .or_else(|| edited.then(|| Action::Draft(self.value())))
     }
     pub fn focus(&self) {
         unsafe {
@@ -308,9 +337,16 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wp: usize, lp: isize
         (*ptr).action = Some(Action::Cancel(text((*ptr).edit)));
         return 0;
     }
+    if msg == 0x0111 && wp >> 16 == 0x300 && lp == (*ptr).edit {
+        (*ptr).edited = true;
+        (*ptr).show_budget();
+        return 0;
+    }
     if msg == 0x0111 && wp >> 16 == 0 {
         match wp & 0xffff {
-            1 => (*ptr).action = Some(Action::Send(text((*ptr).edit))),
+            1 if (*ptr).budget().valid() && !composing((*ptr).edit) => {
+                (*ptr).action = Some(Action::Send(text((*ptr).edit)))
+            }
             2 => (*ptr).action = Some(Action::Cancel(text((*ptr).edit))),
             _ => {}
         }
@@ -386,9 +422,21 @@ mod tests {
                 send: 0,
                 cancel: 0,
                 pause_key: 0x79,
+                limit: 4096,
                 action: None,
+                edited: false,
             };
             let data = (&mut state as *mut State) as usize;
+            SetWindowLongPtrW(edit, -21, data as isize);
+            state.limit = 4;
+            SetWindowTextW(edit, wide("🙂é").as_ptr());
+            window_proc(edit, 0x0111, 1, 0);
+            assert!(state.action.is_none());
+            assert_eq!(text(edit), "🙂é");
+            SetWindowTextW(edit, wide("🙂").as_ptr());
+            window_proc(edit, 0x0111, 1, 0);
+            assert!(matches!(state.action.take(),Some(Action::Send(note)) if note=="🙂"));
+            SetWindowTextW(edit, wide("draft").as_ptr());
             key_proc(edit, 0x0104, 0x79, 0, 0, data);
             assert!(matches!(state.action.take(),Some(Action::Cancel(draft)) if draft=="draft"));
             key_proc(edit, 0x0104, 0x79, 1 << 30, 0, data);

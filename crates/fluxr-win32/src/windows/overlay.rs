@@ -4,6 +4,8 @@ use super::*;
 #[path = "../../../../src/dev_overlay/windows_hotkey.rs"]
 mod windows_hotkey;
 use windows_hotkey::{Hotkey, hotkey};
+#[path = "../../../../src/dev_overlay/note_budget.rs"]
+mod note_budget;
 #[path = "../source_buffer.rs"]
 mod source_buffer;
 use source_buffer::SourceBuffer;
@@ -66,6 +68,8 @@ pub(super) struct Overlay {
     pause: HWND,
     detail: HWND,
     note: HWND,
+    send_note: HWND,
+    note_limit: usize,
     source: HWND,
     path: HWND,
     buffer: SourceBuffer,
@@ -180,6 +184,8 @@ impl Overlay {
                 pause: 0,
                 detail: 0,
                 note: 0,
+                send_note: 0,
+                note_limit: 4096,
                 source: 0,
                 path: 0,
                 buffer: SourceBuffer::default(),
@@ -266,7 +272,9 @@ impl Overlay {
                 32,
             );
             overlay.child("BUTTON", "Code", 0, ADVANCED, 244, 254, 44, 36);
-            overlay.child("BUTTON", "Send report", 0, SEND, 294, 254, 160, 36);
+            overlay.send_note = overlay.child("BUTTON", "Send report", 0, SEND, 294, 254, 160, 36);
+            SendMessageW(overlay.note, EM_SETLIMITTEXT, 1024 * 1024, 0);
+            overlay.refresh_note_budget();
             overlay.last_editor = overlay.note;
             overlay.status = overlay.child(
                 "STATIC",
@@ -388,8 +396,9 @@ impl Overlay {
             self.history_limit = limit.min(512) as usize;
         }
         if let Some(limit) = data["note_limit"].as_u64() {
+            self.note_limit = limit.min(16384) as usize;
             unsafe {
-                SendMessageW(self.note, EM_SETLIMITTEXT, limit.min(65536) as usize, 0);
+                self.refresh_note_budget();
             }
         }
         if self.path == 0
@@ -480,6 +489,16 @@ impl Overlay {
         }
     }
 
+    unsafe fn refresh_note_budget(&self) -> bool {
+        let budget = note_budget::NoteBudget::new(&text(self.note), self.note_limit);
+        set_text(
+            self.send_note,
+            &format!("Send · {}/{} B", budget.used, budget.limit),
+        );
+        EnableWindow(self.send_note, i32::from(budget.valid()));
+        budget.valid()
+    }
+
     pub(super) fn record(&mut self, event: &Value) {
         self.events.push_back(format!(
             "{} {}",
@@ -507,7 +526,7 @@ impl Overlay {
             return;
         }
         let _ = self.outgoing.send(json!({"type":"dev_overlay","action":action,"paused":self.paused,
-            "region":self.region,"components":self.components,"note":text(self.note),
+            "region":self.region,"components":self.components,"note":note_budget::submitted(&text(self.note)),
             "source":if action=="preview" {preview.map(|b| b.text.clone())} else {None},
             "buffer_revision":preview.map(|b| b.revision.clone()),
             "load_request":self.buffer.pending.as_ref().map(|request| request.id),
@@ -852,6 +871,10 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
     let o = &mut *ptr;
+    if ((wp >> 16) & 0xffff) == EN_CHANGE as usize && lp == o.note && o.send_note != 0 {
+        o.refresh_note_budget();
+        return 0;
+    }
     if ((wp >> 16) & 0xffff) == EN_CHANGE as usize && (lp == o.path || lp == o.source) {
         if !o.changing_source {
             o.sync_source_controls();
@@ -887,6 +910,14 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
             o.emit("pause");
         }
         SEND => {
+            if !o.refresh_note_budget() {
+                let budget = note_budget::NoteBudget::new(&text(o.note), o.note_limit);
+                set_text(
+                    o.status,
+                    &format!("Edit the note before sending · {}", budget.count()),
+                );
+                return 0;
+            }
             if SendMessageW(o.target, BM_GETCHECK, 0, 0) == BST_CHECKED as isize {
                 o.select_overlay();
             }
