@@ -1,0 +1,22 @@
+{
+  "schema": "fluxr-development-capabilities-v2",
+  "host": "example-opt-in-adapter",
+  "versions": [
+    1,
+    2
+  ],
+  "payload_formats": [
+    "module_source"
+  ],
+  "source_inspection": true,
+  "state_observation": false,
+  "stepping": false,
+  "replay": false,
+  "checkpoints": false,
+  "restore_code": false,
+  "restore_state": false,
+  "cancellation": true,
+  "max_payload_bytes": 1048576,
+  "max_reports": 64,
+  "max_receipts": 64
+}

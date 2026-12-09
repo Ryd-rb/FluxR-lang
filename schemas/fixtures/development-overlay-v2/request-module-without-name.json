@@ -1,0 +1,20 @@
+{
+  "schema": "fluxr-development-request-v2",
+  "session": "session-example",
+  "report": 1,
+  "attempt": 1,
+  "candidate": "candidate-example",
+  "module": null,
+  "expected_code": {
+    "generation": 1,
+    "source_sha256": "f1e67baef8ac07cff8fa0adf1ec232df51e5aa78f75a3ae545230993199ed98c",
+    "native_digest": "19fe71a7f7082441ab6fe563ba6fced981ac5d1c55d7469badeb6bc58e22bcec",
+    "compiler_sha256": "8891b6f9debab803430d89613a4eb48c8dae4e3a64dad2c745d4aa34d55cc81c"
+  },
+  "state": {
+    "policy": "code_independent"
+  },
+  "payload_format": "module_source",
+  "payload": "fluxr 1\npub app_frame 1 state uint uint ret 0u\n",
+  "payload_sha256": "81945f26a36b73d3512df888c3b8fab4aa4b5f6147f15f51d72fa22ee2d7637b"
+}

@@ -1,0 +1,15 @@
+{
+  "schema": "fluxr-development-receipt-v2",
+  "session": "session-example",
+  "report": 1,
+  "attempt": 1,
+  "candidate": "candidate-example",
+  "payload_sha256": "59600f61e932157d53a99a74387b0fb7a5b58bfcab583638a01b63c840b39de2",
+  "phase": "prepared",
+  "accepted": false,
+  "code": null,
+  "presentation": null,
+  "error": null,
+  "warnings": [],
+  "duplicate": false
+}

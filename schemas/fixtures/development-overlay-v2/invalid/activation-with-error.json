@@ -1,0 +1,23 @@
+{
+  "schema": "fluxr-development-receipt-v2",
+  "session": "session-example",
+  "report": 1,
+  "attempt": 1,
+  "candidate": "candidate-example",
+  "payload_sha256": "59600f61e932157d53a99a74387b0fb7a5b58bfcab583638a01b63c840b39de2",
+  "phase": "activated",
+  "accepted": true,
+  "code": {
+    "generation": 2,
+    "source_sha256": "59600f61e932157d53a99a74387b0fb7a5b58bfcab583638a01b63c840b39de2",
+    "native_digest": "19fe71a7f7082441ab6fe563ba6fced981ac5d1c55d7469badeb6bc58e22bcec",
+    "compiler_sha256": "8891b6f9debab803430d89613a4eb48c8dae4e3a64dad2c745d4aa34d55cc81c"
+  },
+  "presentation": null,
+  "error": {
+    "code": "validation",
+    "message": "Not a valid success shape"
+  },
+  "warnings": [],
+  "duplicate": false
+}
