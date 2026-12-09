@@ -15,6 +15,16 @@ import verify_checkout as driver
 
 
 class CoverageTests(unittest.TestCase):
+    def test_overlay_http_suite_is_selected_on_every_portable_python_plan(self):
+        for profile in ("debug", "python", "full"):
+            with self.subTest(profile=profile):
+                checks, skipped = driver.profile_checks(ROOT, profile)
+                selected = [check for check in checks if check.name == "overlay-server"]
+                self.assertEqual(len(selected), 1)
+                self.assertEqual(selected[0].argv,
+                                 (sys.executable, "-m", "tools.run_python_suite", "tools/tests", "test_overlay_web.py"))
+                self.assertFalse(any(item["name"] == "overlay-server" for item in skipped))
+
     def test_application_host_dependency_diffs_select_actual_pr_path_filter(self):
         workflow = (ROOT / ".github/workflows/application-host.yml").read_text()
         pr = workflow.split("  pull_request:\n", 1)[1].split("permissions:", 1)[0]

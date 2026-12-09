@@ -163,6 +163,7 @@ def profile_checks(repository, profile):
         suites = [
             ("verification-driver", "tests", "test_verify_checkout.py", False),
             ("ci-coverage", "tests", "test_ci_coverage.py", False),
+            ("overlay-server", "tools/tests", "test_overlay_web.py", False),
             ("release-pack", "tests", "test_release_pack.py", False),
             ("resource-guard", "tests", "test_resource_guard.py", True),
             ("context-token-accounting", "tools", "test_context_token_accounting.py", False),
@@ -210,7 +211,8 @@ def profile_checks(repository, profile):
                 # the existing exclusion group so normal debug/full plans build
                 # it first and never relink it while exported builds inspect it.
                 resources = ("cargo-target",) if name == "standalone-exporter" else ()
-                checks.append(Check(name, (sys.executable, str(repository / "tools/run_python_suite.py"),
+                runner = ("-m", "tools.run_python_suite") if name == "overlay-server" else (str(repository / "tools/run_python_suite.py"),)
+                checks.append(Check(name, (sys.executable, *runner,
                                            directory, pattern), "runtime_tests_with_platform_skips_recorded_in_log", resources))
     return checks, skipped
 
