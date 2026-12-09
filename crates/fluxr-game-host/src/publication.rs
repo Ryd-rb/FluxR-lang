@@ -534,6 +534,10 @@ impl Coordinator {
         input.events.clear();
         input
     }
+    #[cfg(fluxr_dev_overlay)]
+    pub(crate) fn overlay_has_pending_publication(&self) -> bool {
+        !self.queue.is_empty()
+    }
     /// Trial-evaluate on a captured world. Keep the draw list for paused presentation
     /// and discard the trial state, RNG and staged service commands.
     #[cfg(fluxr_dev_overlay)]
@@ -748,12 +752,7 @@ impl Coordinator {
             world: self.game.world.pin.clone(),
             queued: self.queue.len(),
             retained_generations: self.history.iter().filter(|w| w.strong_count() > 0).count() + 1,
-            retained_code_bytes: self
-                .codes
-                .iter()
-                .filter_map(Weak::upgrade)
-                .map(|c| code_bytes(&c))
-                .sum(),
+            retained_code_bytes: self.retained_code_charge(),
             accepted: self.accepted,
             rejected: self.rejected,
             last_decision: self.audit.back().cloned(),
@@ -762,15 +761,30 @@ impl Coordinator {
     pub fn decisions(&self) -> &VecDeque<Decision> {
         &self.audit
     }
+    fn known_code(&self, code: &Arc<CodeGeneration>) -> bool {
+        let pointer = Arc::downgrade(code);
+        self.codes
+            .iter()
+            .any(|known| known.ptr_eq(&pointer) && known.strong_count() > 0)
+    }
+    fn retained_code_charge(&self) -> usize {
+        let mut seen = std::collections::BTreeSet::new();
+        self.codes
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|code| seen.insert(Arc::as_ptr(code)))
+            .map(|code| code_bytes(&code))
+            .fold(0, usize::saturating_add)
+    }
     pub fn queue(&mut self, patch: PreparedPatch) -> Result<String> {
         if self.queue.len() >= self.bounds.queued {
             return Err(fault("busy", "candidate queue full"));
         }
         self.reserve()?;
+        let retained = self.known_code(&patch.code);
         let bytes = self
-            .inspect()
-            .retained_code_bytes
-            .checked_add(patch.bytes)
+            .retained_code_charge()
+            .checked_add(if retained { 0 } else { patch.bytes })
             .filter(|n| *n <= self.bounds.retained_code_bytes);
         if bytes.is_none() {
             return Err(fault(
@@ -783,7 +797,9 @@ impl Coordinator {
             .checked_add(1)
             .ok_or_else(|| fault("exhausted", "candidate IDs"))?;
         let id = format!("patch_{}", self.serial);
-        self.codes.push(Arc::downgrade(&patch.code));
+        if !retained {
+            self.codes.push(Arc::downgrade(&patch.code));
+        }
         self.queue.push_back((id.clone(), patch));
         Ok(id)
     }
@@ -799,7 +815,9 @@ impl Coordinator {
             return Err(fault("stopped", "world session has stopped"));
         }
         self.history.retain(|w| w.strong_count() > 0);
-        self.codes.retain(|w| w.strong_count() > 0);
+        let mut seen = std::collections::BTreeSet::new();
+        self.codes
+            .retain(|w| w.strong_count() > 0 && seen.insert(w.as_ptr()));
         let next_root = self
             .game
             .limits

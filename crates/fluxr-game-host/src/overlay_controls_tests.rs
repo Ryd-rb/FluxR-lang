@@ -452,3 +452,34 @@ fn unsupported_or_oversized_requests_fail_before_any_tick_and_cancelled_replay_s
     assert_eq!(cancelled.receipt["mutated"], true);
     assert_eq!(owner.generation().world.tick(), 0);
 }
+
+#[test]
+fn repeated_retained_code_restore_counts_each_admitted_closure_once() {
+    let (_host, mut owner, mut effects) = owner(false);
+    let mut controls = Controls::new(false);
+    command(
+        &mut controls,
+        &mut owner,
+        &mut effects,
+        1,
+        Action::Checkpoint,
+        None,
+    );
+    let artifact = controls.latest_artifact();
+    let code = owner.generation().code.clone();
+    let charge = owner.inspect().retained_code_bytes;
+    for id in 2..=30 {
+        let result = command(
+            &mut controls,
+            &mut owner,
+            &mut effects,
+            id,
+            Action::RestoreCode,
+            artifact,
+        );
+        assert_eq!(result[0].receipt["phase"], "activated");
+        assert!(Arc::ptr_eq(&owner.generation().code, &code));
+        assert_eq!(owner.inspect().retained_code_bytes, charge);
+    }
+    assert_eq!(owner.generation().world.tick(), 0);
+}
