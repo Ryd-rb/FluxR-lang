@@ -272,6 +272,10 @@ def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cance
     overrides = {} if env_overrides is None else dict(env_overrides)
     if any(type(key) is not str or type(value) is not str for key,value in overrides.items()):
         raise ValueError("environment overrides must map string names to string values")
+    if os.name == "nt":
+        # Match os.environ's case-insensitive Windows key semantics before
+        # restoring owned TEMP/TMP; duplicate case variants must not bypass it.
+        overrides = {key.upper():value for key,value in overrides.items()}
     started, started_ns = timestamp(), time.monotonic_ns()
     state = {"observed_bytes": 0, "written_bytes": 0, "read_error": None}
     overflow, done, stop = threading.Event(), threading.Event(), threading.Event()
