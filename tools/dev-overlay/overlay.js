@@ -139,7 +139,8 @@ function freezeComponents(input) {
                     end_byte: row.metadata.source.end_byte } : null } : undefined })) };
 }
 
-async function requestApi(path, body, signal) {
+async function requestApi(path, body, signal, terminal = false) {
+    const encoded = body === undefined ? undefined : JSON.stringify(body);
     const response = await fetch(
         endpoint + path,
         body === undefined
@@ -147,7 +148,10 @@ async function requestApi(path, body, signal) {
             : {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(body),
+                  body: encoded,
+                  // Page unload can detach the caller before terminal delivery. Fetch
+                  // keepalive admits at most 64 KiB of in-flight body per origin.
+                  keepalive: terminal && new TextEncoder().encode(encoded).length <= 65536,
                   signal,
               },
     );
@@ -234,7 +238,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         const request = new AbortController();
         let timeout;
         try {
-            return await Promise.race([requestApi(path, body, request.signal), new Promise((_, reject) => {
+            return await Promise.race([requestApi(path, body, request.signal, true), new Promise((_, reject) => {
                 timeout = setTimeout(() => { request.abort(); reject(Error('Terminal delivery timed out')); }, disposeTimeoutMs);
             })]);
         } finally { clearTimeout(timeout); request.abort(); }

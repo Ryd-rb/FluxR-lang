@@ -18,6 +18,15 @@ import verify_checkout as driver
 
 
 class VerificationTests(unittest.TestCase):
+    def test_overlay_plan_requires_host_artifacts_and_real_browser_markers(self):
+        plan, skipped = driver.profile_checks(Path.cwd(), "overlay")
+        self.assertEqual(skipped, [])
+        self.assertEqual([c.name for c in plan], ["overlay-hosts", "overlay-artifacts", "overlay-browser"])
+        for check in plan:
+            self.assertEqual(check.required_marker, "FLUXR_OVERLAY_GATE_COMPLETE " + check.argv[-1])
+            self.assertEqual(check.resources, ("cargo-target",))
+            self.assertEqual(driver.profile_checks(Path.cwd(), check.name)[0], [check])
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="fluxr-verification-test-")
         self.addCleanup(self.temporary.cleanup)

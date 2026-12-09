@@ -167,6 +167,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local():
             return
         path = urlsplit(self.path).path
+        if path == "/favicon.ico" and self.server.demo and not (self.server.web / "favicon.ico").exists():
+            self.send(204)
+            return
         if path == "/__fluxr/config":
             self.json(self.server.config)
             return

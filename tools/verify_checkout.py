@@ -27,7 +27,7 @@ import tempfile
 import threading
 import time
 
-PROFILES = ("debug", "release", "all-features", "native-runtime", "native-runtime-render", "python", "full")
+PROFILES = ("debug", "release", "all-features", "native-runtime", "native-runtime-render", "python", "full", "overlay", "overlay-hosts", "overlay-artifacts", "overlay-browser")
 SMOKE_TEST = "native_runtime::render_smoke::renders_bounded_scene"
 SMOKE_MARKER = "FLUXR_NATIVE_RENDER_COMPLETE frames=3"
 MAX_LOG_BYTES = 16 * 1024 * 1024
@@ -139,6 +139,14 @@ def profile_checks(repository, profile):
     if profile not in PROFILES:
         raise ValueError("unknown verification profile")
     checks, skipped = [], []
+    if profile in ("overlay", "overlay-hosts", "overlay-artifacts", "overlay-browser"):
+        gates = ("hosts", "artifacts", "browser") if profile == "overlay" else (profile.split("-", 1)[1],)
+        for gate in gates:
+            checks.append(Check("overlay-" + gate,
+                                (sys.executable, "-B", "-m", "tools.overlay_conformance", gate),
+                                "overlay_" + gate, ("cargo-target",),
+                                required_marker="FLUXR_OVERLAY_GATE_COMPLETE " + gate))
+        return checks, skipped
     if profile in ("debug", "full"):
         checks.append(Check("cargo-debug", ("cargo", "test", "--locked", "--all-targets"), "runtime_tests", ("cargo-target",)))
     if profile in ("release", "full"):

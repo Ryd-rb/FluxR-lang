@@ -226,6 +226,34 @@ jobs:
         env:
           GALLIUM_DRIVER: llvmpipe
         run: python tools/verify_checkout.py --profile native-runtime-render --timeout-seconds 180 --output "${{ runner.temp }}/fluxr-render-evidence"
+      - name: Install overlay gate tools for requested qualification
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+          npm install --prefix "$RUNNER_TEMP/fluxr-browser-tools" --no-audit --no-fund playwright-core@1.58.2
+      - name: Run overlay conformance on Linux
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/fluxr-browser-tools/node_modules/playwright-core
+          FLUXR_GAME_TEST_ROOT: ${{ runner.temp }}/fluxr-overlay-game
+          CARGO_BUILD_JOBS: '2'
+        run: |
+          export FLUXR_OVERLAY_BROWSER="$(command -v google-chrome)"
+          mkdir -p "$FLUXR_GAME_TEST_ROOT"
+          xvfb-run -a python tools/verify_checkout.py --profile overlay --output "${{ runner.temp }}/fluxr-overlay-evidence"
+      - name: Run overlay conformance on Windows
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/fluxr-browser-tools/node_modules/playwright-core
+          FLUXR_GAME_TEST_ROOT: ${{ runner.temp }}/fluxr-overlay-game
+          CARGO_BUILD_JOBS: '2'
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $env:FLUXR_OVERLAY_BROWSER = Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+          New-Item -ItemType Directory -Force $env:FLUXR_GAME_TEST_ROOT | Out-Null
+          python tools/verify_checkout.py --profile overlay --output "${{ runner.temp }}/fluxr-overlay-evidence"
       - name: Retain native evidence including failed setup and execution
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -235,5 +263,6 @@ jobs:
             ${{ runner.temp }}/fluxr-native-setup
             ${{ runner.temp }}/fluxr-native-evidence
             ${{ runner.temp }}/fluxr-render-evidence
+            ${{ runner.temp }}/fluxr-overlay-evidence
           if-no-files-found: warn
           retention-days: 14
