@@ -211,6 +211,11 @@ class CurrentRecord(unittest.TestCase):
         with self.assertRaises(ValueError):
             current.validate(self.record, self.directory, self.manifest)
 
+    def test_inventory_uses_the_same_resolved_root_for_every_entry(self):
+        root = self.directory / 'current-game'
+        alternate = root / '..' / root.name
+        self.assertEqual(current.game_inventory(alternate), current.game_inventory(root))
+
     def test_changed_tick_commands_missing_tick_and_current_hash_fail(self):
         path = self.directory / 'sealed-win.json'
         original = path.read_bytes()

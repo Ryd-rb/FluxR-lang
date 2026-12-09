@@ -52,6 +52,7 @@ def reference(path, manifest, *, canonicalizer=None, seals=None):
 
 
 def game_inventory(directory):
+    directory = checked_path(directory)
     values = {}
     for path in directory.rglob('*'):
         path = checked_path(path)
