@@ -1,6 +1,15 @@
 import { DevelopmentOverlay } from '/pkg/fluxr.js';
 
 const endpoint = '/__fluxr/';
+function noteBudget(draft, limit) {
+    // Rust str::trim uses Unicode White_Space (unlike JS trim, this includes
+    // U+0085 and excludes U+FEFF). Count the exact canonical submission bytes.
+    const canonical = draft.replace(/\r\n/g, '\n')
+        .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+    const bytes = new TextEncoder().encode(canonical).length;
+    return { canonical, bytes, valid: bytes > 0 && bytes <= limit };
+}
+
 function diagnostic(cause, fallback) {
     try {
         const message = String(cause);
@@ -39,21 +48,34 @@ export async function attachOverlay({ setPaused, apply, components, instructions
       .fluxr-annotation textarea{width:100%;height:52px;resize:vertical;touch-action:auto}
       .fluxr-annotation .actions{display:flex;gap:4px}.fluxr-annotation [hidden]{display:none}
     </style>
-    <div class="region" hidden></div><form><span role="status">Drag an area</span><div class="actions"><button type="button" class="target">Overlay feedback</button><button type="button" class="close" aria-label="Resume app">Resume</button></div><textarea hidden aria-label="Describe the change" placeholder="Describe the change"></textarea><button hidden class="send">Send</button></form>`;
+    <div class="region" hidden></div><form><span role="status">Drag an area</span><div class="actions"><button type="button" class="target">Overlay feedback</button><button type="button" class="close" aria-label="Resume app">Resume</button></div><textarea hidden aria-label="Describe the change" aria-describedby="fluxr-note-budget" placeholder="Describe the change"></textarea><button hidden class="send">Send</button><small id="fluxr-note-budget" class="budget" role="status" aria-live="polite"></small></form>`;
     modal.className = 'fluxr-annotation';
     document.body.append(modal);
     const get = (s) => modal.querySelector(s);
     const form = get('form'),
         note = get('textarea'),
         send = get('.send'),
+        budget = get('.budget'),
         status = get('[role=status]'),
         region = get('.region');
     let activePointer = null,
         target = 'app',
         session,
         sending = false,
+        composing = false,
         previousFocus,
         frozen = [];
+    function updateNoteBudget() {
+        const result = noteBudget(note.value, config.note_limit);
+        budget.textContent = `${result.bytes}/${config.note_limit} UTF-8 bytes` +
+            (result.bytes === 0 ? ' — enter a note' : result.bytes > config.note_limit ? ' — over limit' : '');
+        send.disabled = sending || composing || !result.valid;
+        return result;
+    }
+    note.oninput = updateNoteBudget;
+    note.oncompositionstart = () => { composing = true; updateNoteBudget(); };
+    note.oncompositionend = () => { composing = false; updateNoteBudget(); };
+    updateNoteBudget();
     function display(r) {
         Object.assign(region.style, {
             left: r.x + 'px',
@@ -65,6 +87,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     }
     function editNote() {
         note.hidden = send.hidden = false;
+        updateNoteBudget();
         note.focus({ preventScroll: true });
         if (config.touch_keyboard) {
             try {
@@ -150,7 +173,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         region.hidden = true;
     };
     note.onkeydown = (e) => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !composing) {
             e.preventDefault();
             form.requestSubmit();
         }
@@ -193,8 +216,12 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     form.onsubmit = async (e) => {
         e.preventDefault();
         if (sending) return;
+        const validation = updateNoteBudget();
+        if (composing || !validation.valid) return;
+        const draft = note.value;
         try {
             sending = true;
+            updateNoteBudget();
             const parts =
                 target === 'app'
                     ? frozen
@@ -217,18 +244,19 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 )
                     vm.event(c.id, c.event);
             }
-            const report = JSON.parse(vm.report(note.value, JSON.stringify(parts), target));
+            const report = JSON.parse(vm.report(validation.canonical, JSON.stringify(parts), target));
             const reply = await api('report', { session, report, app: location.pathname, instructions });
             const first = !session;
             session = reply.session;
             if (first) setTimeout(poll, config.poll_ms);
-            note.value = '';
+            if (note.value === draft) note.value = '';
             sending = false;
             toggle();
         } catch (e) {
             status.textContent = e.message;
         } finally {
             sending = false;
+            updateNoteBudget();
         }
     };
 }

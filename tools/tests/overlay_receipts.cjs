@@ -29,12 +29,12 @@ async function harness({ apply = () => {}, components = () => [], loseReceipt = 
     let paused = false, applies = 0, inspections = 0, previews = 0;
     const patches = [{ attempt: 1, source: 'checked candidate' }];
     class DevelopmentOverlay {
-        settings() { return JSON.stringify({ pause_key: 'F12', poll_ms: 200 }); }
+        settings() { return JSON.stringify({ pause_key: 'F12', poll_ms: 200, note_limit: 4096 }); }
         paused() { return paused; }
         toggle() { return paused = !paused; }
         report() { return '{}'; }
     }
-    const context = vm.createContext({ DevelopmentOverlay,
+    const context = vm.createContext({ DevelopmentOverlay, TextEncoder,
         document: { createElement: () => modal, body: { append() {} },
             addEventListener: (type, callback) => listeners.set(type, callback) },
         location: { pathname: '/' },
@@ -63,7 +63,10 @@ async function harness({ apply = () => {}, components = () => [], loseReceipt = 
         apply: (candidate) => { applies++; assert.equal(candidate, 'checked candidate'); return apply(); },
         components: () => { inspections++; return components(inspections); }, instructions: '' });
     const pause = () => listeners.get('keydown')({ key: 'F12', preventDefault() {}, stopImmediatePropagation() {} });
-    const submit = () => nodes.get('form').onsubmit({ preventDefault() {} });
+    const submit = () => {
+        if (!nodes.get('textarea').value) nodes.get('textarea').value = 'Test report';
+        return nodes.get('form').onsubmit({ preventDefault() {} });
+    };
     pause();
     await submit(); // Sending the first report resumes and starts exactly one poll chain.
     return { pause, submit, timers, receipts, acknowledgements, patches,
