@@ -21,7 +21,11 @@ $script:rows = @()
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Json($value) { ConvertTo-Json -InputObject $value -Depth 100 -Compress }
 function Save($name,$value) { [IO.File]::WriteAllText((Join-Path $Evidence $name),(Json $value),$utf8) }
-function Digest($path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Digest($path) {
+    $stream=[IO.File]::OpenRead($path); $hasher=[Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+    finally { $stream.Dispose(); $hasher.Dispose() }
+}
 function Check($condition,$name) { if (!$condition) { throw "Predicate failed: $name" } }
 function Invoke-Pack([string[]]$Arguments,[int]$Expected=0) {
     $script:counter++
