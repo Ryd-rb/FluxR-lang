@@ -137,6 +137,9 @@ impl Session {
             .history
             .report(&self.config, area, "x", components, target)?;
         let snapshot = self.bound.current.clone();
+        if self.config.preview_protocol == 2 && snapshot.is_none() {
+            return Err("Selection has no admitted code identity yet".into());
+        }
         inspection::annotate(
             &mut report,
             metadata,
@@ -146,7 +149,15 @@ impl Session {
         if omitted {
             report["more_components"] = true.into();
         }
+        if !observation.is_object() {
+            return Err("Expected inspection observation".into());
+        }
         report["capture"] = observation;
+        report["capture"]["code"] = serde_json::json!(snapshot.as_ref().map(|s| &s.code));
+        report["capture"]["module"] =
+            serde_json::json!(snapshot.as_ref().and_then(|s| s.module.as_ref()));
+        report["capture"]["presentation"] =
+            serde_json::json!(snapshot.as_ref().and_then(|s| s.presentation.as_ref()));
         self.selection = Some(Selection {
             area,
             target: target.into(),

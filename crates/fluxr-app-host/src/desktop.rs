@@ -620,21 +620,29 @@ impl Desktop {
                     let area = serde_json::from_value(input["region"].clone())?;
                     let rows: Vec<Component> = serde_json::from_value(input["components"].clone())?;
                     let app = self.app.lock().unwrap();
-                    let mut pin = Development::snapshot(&app, module, self.development.generation)?;
-                    pin.presentation = self
-                        .development
-                        .presented
-                        .as_ref()
-                        .filter(|(g, _)| *g == pin.code.generation)
-                        .map(|(_, id)| id.clone());
-                    let source = if target == "app" {
-                        let doc = fluxr::structured::SourceDocument::parse_named(
-                            module,
-                            &app.dev_source(module)?,
-                        )?;
-                        self.exports["frame"]
-                            .as_str()
-                            .and_then(|name| SourceRef::producer(module, &doc, name, &pin.code))
+                    let source = if self.development.session.config.preview_protocol == 2 {
+                        let mut pin =
+                            Development::snapshot(&app, module, self.development.generation)?;
+                        pin.presentation = self
+                            .development
+                            .presented
+                            .as_ref()
+                            .filter(|(g, _)| *g == pin.code.generation)
+                            .map(|(_, id)| id.clone());
+                        let source = if target == "app" {
+                            let doc = fluxr::structured::SourceDocument::parse_named(
+                                module,
+                                &app.dev_source(module)?,
+                            )
+                            .ok();
+                            doc.as_ref()
+                                .zip(self.exports["frame"].as_str())
+                                .and_then(|(d, n)| SourceRef::producer(module, d, n, &pin.code))
+                        } else {
+                            None
+                        };
+                        self.development.session.bind_report(pin);
+                        source
                     } else {
                         None
                     };
@@ -646,7 +654,6 @@ impl Desktop {
                             (c.id.clone(), m)
                         })
                         .collect();
-                    self.development.session.bind_report(pin);
                     self.development.session.capture_selection(area,&rows,target,&metadata,
                         json!({"viewport":input["viewport"],"presentation_generation":self.development.generation}),
                         input["more_components"]==true).map_err(anyhow::Error::msg)?;
@@ -1100,8 +1107,11 @@ mod tests {
 
     #[test]
     fn normalized_caret_counts_utf16_units_with_newlines_and_emoji() {
-        let mut e = json!({"value":"Ã°Å¸â„¢â€š\r\na\r\nb","start":4,"end":8});
+        let mut e = json!({"value":"ÃƒÂ°Ã…Â¸Ã¢â€žÂ¢Ã¢â‚¬Å¡\r\na\r\nb","start":4,"end":8});
         normalize_edit(&mut e);
-        assert_eq!(e, json!({"value":"Ã°Å¸â„¢â€š\na\nb","start":3,"end":6}));
+        assert_eq!(
+            e,
+            json!({"value":"ÃƒÂ°Ã…Â¸Ã¢â€žÂ¢Ã¢â‚¬Å¡\na\nb","start":3,"end":6})
+        );
     }
 }

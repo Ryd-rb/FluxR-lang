@@ -156,3 +156,20 @@ pub(super) async fn run(game: Game, manifest: &Path) -> Result<(Game, Result<boo
     }
     Ok((owner.finish_interactive(), result))
 }
+
+#[cfg(test)]
+#[test]
+fn inspection_game_producer_is_the_admitted_frame_declaration() {
+    let mut host = fluxr_game_host::Host::new();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/live-patch/game.json");
+    let game = host.load(&path).unwrap();
+    let owner = Coordinator::new(game, Bounds::default()).unwrap();
+    let location = producer(&owner).unwrap();
+    let code = owner.generation().code.clone();
+    assert_eq!(
+        location.source_sha256,
+        code.revision.modules[0].source_sha256
+    );
+    assert_eq!(location.declaration, "game_frame");
+    assert!(code.source[location.start_byte..location.end_byte].contains("game_frame"));
+}
