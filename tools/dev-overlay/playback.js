@@ -20,9 +20,7 @@ export function startPlayback(render, editor) {
     // These are actual admitted JavaScript bindings, not incoming preview pins.
     const bindingDigest = sha256(new TextEncoder().encode(JSON.stringify({ wasm: compilerDigest,
         bindings: editor.bindings.map(binding => Function.prototype.toString.call(binding)) })));
-    async function identity() {
-        const observed = editor.inspect();
-        const source = editor.source();
+    async function identity(observed = editor.inspect(), source = editor.source()) {
         const presentation = observed.presented === observed.revision
             ? `scene-${observed.revision}-frame-${observed.frames}` : null;
         const source_sha256 = await sha256(new TextEncoder().encode(source));
@@ -50,6 +48,23 @@ export function startPlayback(render, editor) {
     let clock;
     let painted;
     let stopped = false, animationFrame;
+    function domComponents(scene) {
+        const rows = [];
+        let more_components = false;
+        for (const id of ['bucket', 'rope', 'text', 'typed', 'status']) {
+            const element = document.getElementById(id);
+            if (!element) { more_components = true; continue; }
+            const parent = element.parentElement?.closest('[data-fluxr-id],[id]');
+            rows.push({ id: element.dataset?.fluxrId || element.id || id,
+                kind: id === 'bucket' || id === 'rope' ? 'Scene channel 41.1' : element.tagName,
+                bounds: element.getBoundingClientRect().toJSON(),
+                metadata: { stability: 'stable', parent: parent?.dataset?.fluxrId || parent?.id || null,
+                    bounds_method: 'client_rect', source: null },
+                event: id === 'bucket' || id === 'rope'
+                    ? `revision ${scene.revision}, sampled height ${scene.value} mm` : undefined });
+        }
+        return { components: rows, more_components };
+    }
     const cancellation = new AbortController();
     function stopPlayback() {
         stopped = true;
@@ -80,9 +95,20 @@ export function startPlayback(render, editor) {
             cancellation: false, max_payload_bytes: 1048576, max_reports: 64, max_receipts: 64,
         },
         async snapshot() {
-            const captured = identity();
-            return { ...await captured, clock: painted ?? 0 };
+            // A manual accepted edit may not yet have been drawn while paused.
+            // Observe that admitted scene before freezing its client rectangles.
+            const clock = painted ?? 0;
+            const prior = editor.inspect(clock);
+            if (prior.presented !== prior.revision) render(clock);
+            const observed = editor.inspect(clock);
+            const source = editor.source();
+            const parts = domComponents(observed);
+            const viewport = { width: globalThis.innerWidth ?? 0, height: globalThis.innerHeight ?? 0,
+                device_scale: globalThis.devicePixelRatio ?? 1 };
+            const captured = identity(observed, source);
+            return { ...await captured, ...parts, viewport, clock, tick: null };
         },
+        eventGeneration: () => editor.inspect().revision,
         setPaused(value) {
             paused = value;
         },
@@ -101,19 +127,7 @@ export function startPlayback(render, editor) {
                 ? `scene-${observed.revision}-frame-${observed.frames}` : null;
         },
         components() {
-            const scene = editor.inspect(painted ?? 0);
-            return ['bucket', 'rope', 'text', 'typed', 'status'].map((id) => ({
-                id,
-                kind:
-                    id === 'bucket' || id === 'rope'
-                        ? 'Scene channel 41.1'
-                        : document.getElementById(id).tagName,
-                bounds: document.getElementById(id).getBoundingClientRect().toJSON(),
-                event:
-                    id === 'bucket' || id === 'rope'
-                        ? `revision ${scene?.revision}, sampled height ${scene?.value} mm`
-                        : undefined,
-            }));
+            return domComponents(editor.inspect(painted ?? 0));
         },
         instructions:
             'Send the complete compact timeline source for this page. Start from well.fluxr or the live compact editor. Channel 41.1 controls the bucket.',

@@ -54,6 +54,72 @@ The internal `BrowserPreviewSession` transport is not a second public overlay
 controller. `await attachOverlay(options)` returns the lifecycle controller
 below; callers that only await attachment and ignore its value remain compatible.
 
+## Component snapshots and inspector migration
+
+`components()` accepts the existing array or a collection
+`{components: [...], more_components: boolean}`. Every retained row has an ID,
+kind, client bounds and bounded additive metadata:
+
+```json
+{"stability":"stable","parent":null,"bounds_method":"client_rect","source":null}
+```
+
+An explicit unique ID is the custom hook's existing stable-identity assertion.
+The built-in DOM adapter uses actual `data-fluxr-id`/DOM IDs and labels them stable.
+Absent, duplicated or explicitly `frame_local` IDs become observation/frame-
+qualified IDs. Generated IDs avoid every scanned explicit ID, including IDs
+that already resemble a fallback name. Reordering an identified row preserves
+its ID; positional fallback IDs must never be treated as enduring entities or
+inherit history from a reused position. Parent IDs may be null; ambiguous
+duplicate parent references are removed rather than guessed.
+
+The bounds method is `client_rect`, `projected_line`, `conservative_volume`,
+`mesh_estimate` or `scene_wide`. The DOM adapter uses the browser's actual client
+rectangles. Custom graphics adapters must label their own corrected projected
+or estimated bounds honestly; these labels do not imply exact mesh picking or
+occlusion. Invalid rectangles/methods are omitted with `more_components: true`.
+
+Known source metadata may contain `{module, source_sha256, declaration,
+start_byte, end_byte}`. It survives only when the hash agrees with the admitted
+capture, the module agrees when the capture names one, identifiers fit 256 UTF-8
+bytes, and the supplied byte span is ordered and within 8 MiB. No declaration or
+span is inferred from a DOM ID or geometry. Stale/unavailable provenance is null.
+The built-in scene DOM has no compiler declaration mapping and supplies null.
+
+For v2, `snapshot()` may include its own `components`, `more_components`,
+`viewport`, `tick`, `clock` and `frame`. A provided component set is authoritative:
+capture it with the admitted code and presentation before asynchronous work.
+Otherwise the adapter freezes the synchronous `components()` result before
+awaiting the host's source hashing. The included DOM adapter captures source,
+presentation, DOM rectangles, clock and viewport together; an accepted but not
+yet drawn manual edit is observed before those rectangles are captured.
+
+The adapter preserves the selected snapshot while its note stays open. Later
+preview/inspection cannot replace those parts underneath the older code pin.
+Close and reopen to refresh source, components, presentation, viewport and event
+range together; closing retains the draft. T14 still rejects candidates against
+an older report after a newer manual edit.
+
+For generation-scoped browser event history, provide synchronous
+`eventGeneration()` returning the admitted code generation. The built-in clock
+uses the editor's actual revision. History rows clear before recording an event
+after a generation change, while sequence numbers remain monotonic. The shared
+WASM `capture_history()` supplies frozen rows and their inclusive range at pause;
+`report_v2` filters those rows by selected IDs and that captured high-water mark.
+Custom v2 hooks without generation observation explicitly report
+`history_available: false` and an empty captured event set. Legacy component
+`event` descriptors retain v1 behavior; v2 does not invent new interactions at
+Send time to fill a previously captured event range.
+
+Normalization scans at most 4096 rows and retains at most 4 MiB of normalized
+component input, in deterministic UTF-8 ID order. Shared WASM selects at most
+512 intersections. Upstream omissions, dropped invalid rows and adapter budget
+truncation propagate through `capture.more_components` into the report. V1 also
+retains omission and available metadata additively, without claiming source pins.
+The inspector must read `more_components`, stability and bounds method, render
+null provenance/parents as unavailable, and avoid stitching frame-local IDs into
+stable history. It must not infer completeness from a short selected list.
+
 ## Attachment ownership and lifecycle
 
 One attachment, including pending initialization or disposal, owns a document at
@@ -220,6 +286,12 @@ timer, node, pointer, application and actual WASM-free contracts, including
 noncooperative late responses; they do not guess lifecycle correctness from heap
 size. Manual real-browser mount/focus/pointer/delayed-request validation remains
 with T23 under the owner's UI automation restriction.
+
+`node --test tools/tests/overlay_inspection.cjs` consumes T19's matching WASM
+bindings and checks identity/provenance, frozen snapshots, generation-filtered
+events, late selected rows, omission flags and a bounded metadata selection pass.
+The pass's JSON byte count and elapsed time are diagnostic observations, not
+broad performance qualification; T24 owns that qualification.
 
 That suite runs real protocol and Scene WASM with Node/DOM/network doubles. It
 checks T12 fixtures, stale manual edits, release initialization without crypto,
