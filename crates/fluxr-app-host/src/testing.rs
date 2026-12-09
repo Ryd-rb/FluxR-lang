@@ -117,7 +117,7 @@ fn case(program: &Arc<Program>, module: &Module, name: &str, live: bool) -> Resu
     let live = Mutex::default();
     let host = Bindings {
         #[cfg(fluxr_dev_overlay)]
-        previewing: false,
+        preview: None,
         runtime: &program.config["runtime"],
         live: &live,
         arena: Mutex::new(Arena {

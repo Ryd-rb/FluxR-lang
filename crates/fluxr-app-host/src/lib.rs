@@ -8,6 +8,8 @@ mod git_pack;
 pub mod network;
 #[cfg(fluxr_dev_overlay)]
 mod preview_sql;
+#[cfg(fluxr_dev_overlay)]
+pub use preview_sql::{PreviewAttempt, PreviewControl};
 mod resources;
 mod selection;
 pub mod smart_http;
@@ -391,7 +393,9 @@ impl Program {
 }
 pub struct App {
     #[cfg(fluxr_dev_overlay)]
-    previewing: bool,
+    preview: Option<std::sync::Arc<PreviewAttempt>>,
+    #[cfg(fluxr_dev_overlay)]
+    preview_control: PreviewControl,
     program: std::sync::Arc<Program>,
     db: Connection,
     pub data: PathBuf,
@@ -461,7 +465,9 @@ impl App {
         let db = open_database(&data)?;
         let mut app = Self {
             #[cfg(fluxr_dev_overlay)]
-            previewing: false,
+            preview: None,
+            #[cfg(fluxr_dev_overlay)]
+            preview_control: PreviewControl::default(),
             program,
             db,
             bundle,
@@ -522,7 +528,30 @@ impl App {
         source: Option<&str>,
         render: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        ensure!(!self.previewing, "Nested development preview");
+        self.dev_replace_bounded(
+            module,
+            source,
+            preview_sql::DEFAULT_WORK,
+            preview_sql::DEFAULT_DEADLINE,
+            render,
+        )
+    }
+
+    #[cfg(fluxr_dev_overlay)]
+    pub fn dev_preview_control(&self) -> PreviewControl {
+        self.preview_control.clone()
+    }
+
+    #[cfg(fluxr_dev_overlay)]
+    fn dev_replace_bounded<T>(
+        &mut self,
+        module: &str,
+        source: Option<&str>,
+        work: u32,
+        deadline: std::time::Duration,
+        render: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let registration = self.preview_control.begin(work, deadline)?;
         let candidate = if let Some(source) = source {
             ensure!(source.len() <= LIMIT, "Source exceeds limit");
             let modules = self.program.config["modules"]
@@ -568,20 +597,23 @@ impl App {
                 "Preview widens host services for {name}"
             );
         }
+        registration.attempt.check()?;
         self.db.execute_batch("SAVEPOINT fluxr_overlay_preview")?;
         let previous = std::mem::replace(&mut self.program, candidate);
         let previous_live = std::mem::take(&mut self.live);
-        self.previewing = true;
+        self.preview = Some(registration.attempt.clone());
         let result = render(self);
-        self.previewing = false;
+        self.preview = None;
         self.live = previous_live;
         let rollback = self
             .db
             .execute_batch("ROLLBACK TO fluxr_overlay_preview; RELEASE fluxr_overlay_preview");
-        if result.is_err() || rollback.is_err() {
+        let admission = registration.attempt.finish();
+        if result.is_err() || rollback.is_err() || admission.is_err() {
             self.program = previous;
         }
         rollback?;
+        admission?;
         result
     }
     pub fn metadata(&self) -> &Value {
@@ -617,7 +649,7 @@ impl App {
             let next = text(&value["resume"])?.to_owned();
             #[cfg(fluxr_dev_overlay)]
             ensure!(
-                !self.previewing,
+                self.preview.is_none(),
                 "Preview rendering cannot execute external effects"
             );
             let allowed = &self.program.config["continuations"][&origin][kind];
@@ -650,9 +682,9 @@ impl App {
         };
         let arg = arena.add(input)?;
         #[cfg(fluxr_dev_overlay)]
-        let previewing = self.previewing;
+        let preview = self.preview.as_ref();
         #[cfg(fluxr_dev_overlay)]
-        let (begin, commit, rollback) = if previewing {
+        let (begin, commit, rollback) = if preview.is_some() {
             (
                 "SAVEPOINT fluxr_overlay_invoke",
                 "RELEASE fluxr_overlay_invoke",
@@ -667,7 +699,7 @@ impl App {
         let executed = (|| -> Result<Value> {
             let host = Bindings {
                 #[cfg(fluxr_dev_overlay)]
-                previewing,
+                preview,
                 live: &self.live,
                 runtime: &self.program.config["runtime"],
                 arena: Mutex::new(arena),
@@ -740,7 +772,7 @@ impl Arena {
 }
 struct Bindings<'a> {
     #[cfg(fluxr_dev_overlay)]
-    previewing: bool,
+    preview: Option<&'a std::sync::Arc<PreviewAttempt>>,
     live: &'a Mutex<watch::LiveSources>,
     runtime: &'a Value,
     arena: Mutex<Arena>,
@@ -778,7 +810,7 @@ impl Bindings<'_> {
     fn apply(&self, name: &str, args: &[Vm]) -> Result<Vm> {
         #[cfg(fluxr_dev_overlay)]
         ensure!(
-            !self.previewing
+            self.preview.is_none()
                 || !matches!(
                     name,
                     "schema"
@@ -1029,8 +1061,9 @@ impl Bindings<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 #[cfg(fluxr_dev_overlay)]
                 let _policy = self
-                    .previewing
-                    .then(|| preview_sql::ReadPolicy::enter(&conn));
+                    .preview
+                    .map(|attempt| preview_sql::ReadPolicy::enter(&conn, attempt))
+                    .transpose()?;
                 let mut stmt = conn.prepare(sql)?;
                 if stmt.column_count() == 0 {
                     json!(stmt.execute(params_from_iter(params))?)

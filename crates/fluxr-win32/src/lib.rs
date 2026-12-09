@@ -260,7 +260,14 @@ pub fn run(
     let frame = parse(initial)?;
     #[cfg(windows)]
     {
-        windows::run(title, frame, outgoing, incoming)
+        windows::run(
+            title,
+            frame,
+            outgoing,
+            incoming,
+            #[cfg(fluxr_dev_overlay)]
+            None,
+        )
     }
     #[cfg(not(windows))]
     {
@@ -271,6 +278,19 @@ pub fn run(
 
 #[cfg(windows)]
 mod windows;
+
+/// Let the development message pump cancel the current trial directly, while
+/// the desktop controller may be waiting in SQLite.
+#[cfg(all(windows, fluxr_dev_overlay))]
+pub fn run_with_preview_cancel(
+    title: &str,
+    initial: Value,
+    outgoing: Sender<Value>,
+    incoming: Receiver<Value>,
+    cancel: impl Fn() -> bool,
+) -> Result<()> {
+    windows::run(title, parse(initial)?, outgoing, incoming, Some(&cancel))
+}
 
 /// Validate the presentation ABI without creating a native window (on any OS).
 pub fn validate_frame(frame: &Value) -> Result<()> {

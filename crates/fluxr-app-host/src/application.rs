@@ -180,8 +180,7 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
     }
 
     #[cfg(fluxr_dev_overlay)]
-    #[test]
-    fn development_preview_sql_restores_normal_policy_after_each_trial() -> Result<()> {
+    fn preview_sql_fixture() -> Result<(tempfile::TempDir, App, &'static str)> {
         let temp = tempfile::tempdir()?;
         let bundle = temp.path().join("bundle");
         fs::create_dir(&bundle)?;
@@ -191,7 +190,133 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
         )?;
         let source = "fluxr 1\npub init 1 arg uint uint ret 0u\npub view 1 arg uint uint ret call query 2 arg call arr 0\n";
         fs::write(bundle.join("sample.fluxr"), source)?;
-        let mut app = App::open(&bundle, &temp.path().join("data"))?;
+        let app = App::open(&bundle, &temp.path().join("data"))?;
+        Ok((temp, app, source))
+    }
+
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
+    fn preview_sql_work_is_cumulative_and_cancel_is_pinned() -> Result<()> {
+        use std::{sync::mpsc, time::Duration};
+        let (_temp, mut app, source) = preview_sql_fixture()?;
+        let control = app.dev_preview_control();
+        let timeout = Duration::from_secs(10);
+        let trial = format!("{source}\n");
+        app.db
+            .execute_batch("CREATE TABLE normal (value INTEGER); INSERT INTO normal VALUES(1)")?;
+        app.live
+            .get_mut()
+            .unwrap()
+            .put("draft".into(), json!("live"))?;
+        // The recursive step has no natural terminator. This test-only
+        // successor raises a separate error at a finite emergency ceiling.
+        app.db.create_scalar_function(
+            "single_line",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |ctx| {
+                let i = ctx.get::<i64>(0)?;
+                if i >= 4096 {
+                    return Err(rusqlite::Error::UserFunctionError(
+                        "test ceiling reached".into(),
+                    ));
+                }
+                Ok(i + 1)
+            },
+        )?;
+        let long = json!(
+            "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT single_line(i) FROM n) SELECT count(*) FROM n"
+        );
+        for (budget, query, calls, expected_successes) in
+            [(128, long, 1, 0), (256, json!("SELECT 1"), 3, 2)]
+        {
+            let mut completed = 0;
+            let err = app
+                .dev_replace_bounded("sample.fluxr", Some(&trial), budget, timeout, |app| {
+                    app.db.execute("UPDATE normal SET value=2", [])?;
+                    app.live
+                        .get_mut()
+                        .unwrap()
+                        .put("draft".into(), json!("trial"))?;
+                    for _ in 0..calls {
+                        app.invoke("view", query.clone())?;
+                        completed += 1;
+                    }
+                    Ok(())
+                })
+                .unwrap_err();
+            assert!(err.to_string().contains("resource_limit"), "{err}");
+            assert_eq!(completed, expected_successes);
+            assert!(control.active().is_none());
+            assert_eq!(app.live.get_mut().unwrap().get("draft"), json!("live"));
+            assert_eq!(app.dev_source("sample.fluxr")?, source);
+        }
+
+        // Synchronize at the first row of a finite aggregate, before SQLite
+        // can produce its single result. The cancel lane has no access to App.
+        let (entered, wait) = mpsc::sync_channel(0);
+        let (resume, next) = mpsc::sync_channel(0);
+        let first = std::cell::Cell::new(true);
+        app.db.create_scalar_function(
+            "single_line",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            move |ctx| {
+                if first.replace(false) {
+                    entered.send(()).unwrap();
+                    next.recv_timeout(timeout).unwrap();
+                }
+                ctx.get::<i64>(0)
+            },
+        )?;
+        let outside = control.clone();
+        let thread = std::thread::spawn(move || {
+            wait.recv_timeout(timeout).unwrap();
+            let pinned = outside.active().unwrap();
+            assert!(pinned.cancel());
+            resume.send(()).unwrap();
+            pinned
+        });
+        let aggregate = json!(
+            "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<50000) SELECT sum(single_line(i)) FROM n"
+        );
+        let err = app
+            .dev_replace("sample.fluxr", Some(&trial), |app| {
+                app.invoke("view", aggregate)
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        let old_attempt = thread.join().unwrap();
+        assert!(control.active().is_none());
+        assert!(app.db.is_autocommit());
+        assert_eq!(app.dev_source("sample.fluxr")?, source);
+        app.invoke("view", json!("INSERT INTO normal VALUES(2)"))?;
+        let rows = app.dev_replace("sample.fluxr", Some(&trial), |app| {
+            assert!(!old_attempt.cancel());
+            app.invoke("view", json!("SELECT value FROM normal ORDER BY value"))
+        })?;
+        assert_eq!(rows, json!([{"value":1},{"value":2}]));
+        assert!(control.active().is_none());
+        let last = control.clone();
+        let late = app.dev_replace("sample.fluxr", Some(source), |_| {
+            assert!(last.active().unwrap().cancel());
+            Ok(()) // A successful frame arriving after cancellation.
+        });
+        assert!(late.unwrap_err().to_string().contains("cancelled"));
+        assert_eq!(app.dev_source("sample.fluxr")?, trial);
+        let expired =
+            app.dev_replace_bounded("sample.fluxr", Some(source), 1024, Duration::ZERO, |_| {
+                Ok(())
+            });
+        assert!(expired.unwrap_err().to_string().contains("resource_limit"));
+        assert_eq!(app.dev_source("sample.fluxr")?, trial);
+        Ok(())
+    }
+
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
+    fn development_preview_sql_restores_normal_policy_after_each_trial() -> Result<()> {
+        let (_temp, mut app, source) = preview_sql_fixture()?;
         app.db
             .execute_batch("CREATE TABLE retained (value INTEGER)")?;
         app.live

@@ -331,6 +331,8 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
     let (frames, rx_frames) = mpsc::channel();
     let ending = events.clone();
     #[cfg(fluxr_dev_overlay)]
+    let preview_control = app.lock().unwrap().dev_preview_control();
+    #[cfg(fluxr_dev_overlay)]
     let paused = Some(desktop.development.paused.clone());
     let worker = tokio::spawn(work(
         app,
@@ -378,6 +380,13 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
                 }
             }
         })?;
+    #[cfg(fluxr_dev_overlay)]
+    let result = fluxr_win32::run_with_preview_cancel(&title, initial, events, rx_frames, || {
+        preview_control
+            .active()
+            .is_some_and(|attempt| attempt.cancel())
+    });
+    #[cfg(not(fluxr_dev_overlay))]
     let result = fluxr_win32::run(&title, initial, events, rx_frames);
     closed.store(true, Ordering::Release);
     worker.abort();

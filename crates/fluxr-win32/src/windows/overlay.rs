@@ -210,7 +210,7 @@ impl Overlay {
             overlay.keyboard = overlay.child("BUTTON", "Keyboard", 0, KEYBOARD, 302, 42, 152, 36);
             overlay.detail = overlay.child(
                 "EDIT",
-                "Drag a region to inspect component IDs and bounds.",
+                "Drag a region to inspect component IDs and bounds. Ctrl+Break cancels an active preview.",
                 ES_MULTILINE as u32 | ES_READONLY as u32 | WS_VSCROLL,
                 0,
                 10,

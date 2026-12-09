@@ -2965,6 +2965,7 @@ pub(super) fn run(
     initial: Frame,
     outgoing: Sender<Value>,
     incoming: Receiver<Value>,
+    #[cfg(fluxr_dev_overlay)] cancel_preview: Option<&dyn Fn() -> bool>,
 ) -> Result<()> {
     unsafe {
         if initial.close {
@@ -3018,6 +3019,15 @@ pub(super) fn run(
             }
             #[cfg(fluxr_dev_overlay)]
             {
+                // Windows translates Ctrl+Break to VK_CANCEL. Consume the
+                // initial press only when a live trial accepts cancellation.
+                if msg.message == WM_KEYDOWN
+                    && msg.wParam == VK_CANCEL as usize
+                    && msg.lParam as usize & (1 << 30) == 0
+                    && cancel_preview.is_some_and(|cancel| cancel())
+                {
+                    continue;
+                }
                 if s.overlay.is_none()
                     && let Some(config) = &s.overlay_config
                     && overlay::starts(&msg, config)
