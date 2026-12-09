@@ -1,0 +1,58 @@
+{
+  "schema": "fluxr-checked-isolation-v1",
+  "qualified": true,
+  "host_sha256": "2624e5aecafb8bcba73d463b7288427c1ce8d006ed7ac133c67738ce8fe393c0",
+  "image": "mcr.microsoft.com/windows/servercore@sha256:38d61956eefb7902210f85f77ccb4b5f8a9d31ee31dba75191db0207a3ba2e55",
+  "user": "ContainerUser",
+  "memory_bytes": 2147483648,
+  "cpu_count": 2,
+  "network": "none",
+  "mounts": [
+    "C:\\bundle:ro",
+    "C:\\control:ro"
+  ],
+  "source_commit": "431edcca2ac73a048b8c667719bd826dbffabc85",
+  "run_url": "https://github.com/Ryd-rb/FluxR-lang/actions/runs/48218368954",
+  "artifacts": [
+    {
+      "id": 16243728549,
+      "sha256": "72556f5fadf1cd364c68a033bcf6bdc2caf9741e3b35f47f00ce8eeda143106d"
+    },
+    {
+      "id": 16243584934,
+      "sha256": "5ed6c3d431a6dafd0fa1db0417e53680d7b46a8e9f85467e10149a04e63c4821"
+    }
+  ],
+  "probes": {
+    "actual_host_protocol": true,
+    "non_admin": true,
+    "read_only_mounts": true,
+    "no_network": true,
+    "canary_absent": true,
+    "no_checkout_or_grader_mount": true,
+    "no_inherited_secrets": true,
+    "resource_caps": true,
+    "bounded_io": true,
+    "bounded_process_interface": true,
+    "deadline_enforced": true
+  },
+  "scope": "Only allowlisted checked game edits and fixed audio selection via packaged host. Positive direct guest, read-only and controller deadline tested. Guest reports four visible logical processors; Docker enforced allocation separately recorded as CpuCount=2.",
+  "frozen_controller_source": "4761fbdb92b63140beefa577c973b96114f99795",
+  "evaluator_freeze": "fcc3dbda8a780b1482800af1843cd751536128268575d06e3620436f1c27132f",
+  "raw_bounds": {
+    "samples": 112,
+    "wire_bytes": 8286973,
+    "max_reply": 46845,
+    "requests": 1497,
+    "elapsed_s": 5.015786699950695,
+    "normalized_equal": true,
+    "coverage": {
+      "camera": 112,
+      "enemy": 2,
+      "bug_repair": 1,
+      "stateful_reload": 3,
+      "asset": 2,
+      "disjoint_conflicting": 2
+    }
+  }
+}

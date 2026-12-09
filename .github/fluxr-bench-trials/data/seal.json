@@ -1,0 +1,71 @@
+{
+  "schema": "fluxr-game-agent-seal-v1",
+  "sealed_utc": 1796785896854289100,
+  "files": {
+    "benchmarks/game-agent-v1.toml": "1dfe798ae179f0f44a27c1ccef30e959a4b07b347bdf66d757d7593f05ec56f7",
+    "benchmarks/game-agent-v1/evaluator-contract.md": "dcb2576cc858740132c9b8693517d7c464c366e3106b712f966027b6cef0aa0c",
+    "benchmarks/game-agent-v1/participant-prompt.md": "0cf6b1e855746a23a004af30f23fb79ed6bd598cf329d6de2e0c47255e40e30f",
+    "tools/bench_game_agents.py": "7f79f97a47015e8903269765215d08fc453dcdeedd25992a6e12b974ca8edf08",
+    "tools/game_agent_report.py": "943da4ad2398f25fd939accb25c9f0b2eb0edebc659e3b4eb3fe0a275474c9c2"
+  },
+  "trials": [
+    {
+      "id": "T1",
+      "wave": 1,
+      "mode": "multi",
+      "cache": "cold",
+      "participants": [
+        "P1",
+        "P2"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "author_seconds_each": 600
+    },
+    {
+      "id": "T2",
+      "wave": 1,
+      "mode": "single",
+      "cache": "cold",
+      "participants": [
+        "P3"
+      ],
+      "roles": [
+        "AB"
+      ],
+      "author_seconds_each": 1200
+    },
+    {
+      "id": "T3",
+      "wave": 2,
+      "mode": "single",
+      "cache": "warm",
+      "participants": [
+        "P4"
+      ],
+      "roles": [
+        "AB"
+      ],
+      "author_seconds_each": 1200
+    },
+    {
+      "id": "T4",
+      "wave": 2,
+      "mode": "multi",
+      "cache": "warm",
+      "participants": [
+        "P2",
+        "P1"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "author_seconds_each": 600
+    }
+  ],
+  "evaluator_seed_commitment": "eb5fa93630dcd669e753a6d8e1db11717a6e964736fe4291894c2964495e460b",
+  "seal_sha256": "974e60b48c2924f0cf336be7cd2b02c6296a800aef35786a5a4e9b60b40a4a04"
+}

@@ -1,0 +1,18 @@
+{
+  "trial": "T3",
+  "role": "B",
+  "edits": [
+    {
+      "name": "cooldown",
+      "tail": "ret 14"
+    },
+    {
+      "name": "player_speed",
+      "tail": "ret 0.20f"
+    }
+  ],
+  "asset": {
+    "asset_id": 7,
+    "path": "cue-6.wav"
+  }
+}

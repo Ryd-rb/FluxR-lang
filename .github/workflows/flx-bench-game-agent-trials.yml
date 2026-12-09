@@ -1,0 +1,40 @@
+name: Sealed Relay Yard author trials
+on:
+  push:
+    branches: ['ci/fluxr-pack/FLX-028-trials-*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trial:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [T1, T2, T3, T4]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/fluxr-bench-trials
+            benchmarks/game-agent-v1
+            tools
+            examples/games/arena/tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '16242905915'
+          repository: Ryd-rb/FluxR-lang
+          run-id: '48213715208'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/upstream
+      - name: Evaluate sealed checked game edits
+        run: python -B .github/fluxr-bench-trials/run_trial_ci.py ${{ matrix.trial }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: relay-trial-${{ matrix.trial }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/suite-evidence
+          if-no-files-found: error

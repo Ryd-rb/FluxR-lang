@@ -1,0 +1,23 @@
+{
+  "trial": "T3",
+  "role": "A",
+  "edits": [
+    {
+      "name": "camera",
+      "tail": "ret wrap Draw Camera new Camera 6 new Point 3 mul at field s position 0u 0.5f 13f add 11f mul at field s position 2u 0.5f new Point 3 mul at field s position 0u 0.5f 0f mul at field s position 2u 0.5f new Point 3 0f 1f 0f 1.05f 0.1f 100f"
+    },
+    {
+      "name": "enemy_attack",
+      "tail": "ret 24"
+    },
+    {
+      "name": "heal_amount",
+      "tail": "ret 3"
+    },
+    {
+      "name": "player_speed",
+      "tail": "ret 0.20f"
+    }
+  ],
+  "asset": null
+}
