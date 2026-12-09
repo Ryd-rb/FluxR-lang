@@ -152,9 +152,8 @@ def assemble(args):
         copy(args.rendered_product/"product.json",materials/"qualification/rendered-product.json")
     copy(ROOT/"docs/game-distribution-v1.md",materials/"OFFLINE-USE.md")
     copy(ROOT/"tools/test_offline_game.ps1",materials/"development/test_offline_game.ps1")
-    for filename in ["schemas/game-api-v1.json","schemas/game-agent-tools-v1.json","schemas/game-authoring-v1.json","generated/game-api.fluxr"]:
-        if (ROOT/filename).is_file():
-            copy(ROOT/filename,materials/"contracts"/Path(filename).name)
+    for filename in ["schemas/game-api-v1.json","schemas/game-agent-tools-v1.json","schemas/game-authoring-v1.json","docs/game-api-v1/bindings.fluxr"]:
+        copy(ROOT/filename,materials/"contracts"/Path(filename).name)
     # Copy Cargo's hard-linked product into durable, ordinary-file retention.
     tool = evidence/"prebuilt/fluxr-game-pack.exe"
     copy(args.tool,tool)
@@ -171,7 +170,7 @@ def assemble(args):
     row = bounded([tool,"bootstrap",args.host,ROOT/"examples/games/arena",materials,out],evidence/"bootstrap.log")
     save(evidence/"bootstrap.json",row)
     require_process(row)
-    save(evidence/"assembly.json",dict(schema="fluxr-game-assembly-v1",host_sha256=host_sha,product_sha256=product_sha,qualification_source=source,qualification_profile=profile,
+    save(evidence/"assembly.json",dict(schema="fluxr-game-assembly-v1",command=[sys.executable,*sys.argv],host_sha256=host_sha,product_sha256=product_sha,qualification_source=source,qualification_profile=profile,
         utility_sha256=sha(tool),created_at_packaging=["distribution.json","native-libraries.json","licenses/crates.json","archive headers","per-session cache and author config"],
         built_before_packaging=["runtime/fluxr-game-host.exe","fluxr-game-pack.exe","vcruntime140.dll"],
         copied_without_native_build=["checked FluxR source","assets","sealed cases","qualification receipts","license texts","interface contracts"],
