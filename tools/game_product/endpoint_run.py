@@ -39,9 +39,10 @@ class BoundedLedger:
 
 
 class Run:
-    def __init__(self, binary, digest, output, run_id, *, game=None):
+    def __init__(self, binary, digest, output, run_id, *, game=None, current=False):
         self.output, self.run_id = output, run_id
         self.game = Path(game) if game is not None else ROOT / "examples/games/arena"
+        self.current = current
         self.client = load_client(ROOT / "crates/fluxr-game-host/examples/authoring/client.py")
         credentials = {f"fixture_{n}": secrets.token_urlsafe(32) for n in range(4)}
         self.config = output / "private-config.json"
@@ -85,7 +86,12 @@ class Run:
         try:
             provenance = e.inspect(world, "provenance")[0]
             sealed = read(self.game / "tests/traces/win.json")["provenance"]
-            e.check("exact-native-game-build-identities", provenance == sealed, actual=provenance)
+            if self.current:
+                from game_product.canonical import same_semantic_provenance
+                same_semantic_provenance(provenance, sealed)
+                e.check("actual-current-native-identity", provenance["native_identity"] == read(self.game / "game.json")["native_identity"])
+            else:
+                e.check("exact-native-game-build-identities", provenance == sealed, actual=provenance)
             e.check("four-distinct-authenticated-clients", len({a.client_id for a in self.authors}) == 4)
             return dict(provenance=provenance, capabilities=capabilities, clients=[a.client_id for a in self.authors])
         finally:
@@ -112,6 +118,8 @@ class Run:
             game.close()
 
     def replay(self, case):
+        if self.current:
+            return self.current_replay(case)
         e = self.episodes[0]
         record = read(self.game / ("tests/traces/" + case + ".json"))
         w = e.tools("spawn", project="game", seed=record["provenance"]["seed"])["world"]
@@ -136,6 +144,37 @@ class Run:
                         input_record_sha256=sha(self.game / ("tests/traces/" + case + ".json")))
         finally:
             e.tools("destroy", expected=w)
+
+    def current_replay(self, case):
+        from game_product.canonical import capture, same_semantic_provenance
+        reference = read(self.output / "canonical-reference.json")["cases"][case]
+        record = read(self.game / ("tests/traces/" + case + ".json"))
+        e = self.episodes[0]
+        world = e.tools("spawn", project="game", seed=record["provenance"]["seed"])["world"]
+        actual = []
+        hashes = []
+        try:
+            provenance = e.inspect(world, "provenance")[0]
+            same_semantic_provenance(provenance, record["provenance"])
+            for index, value in enumerate(record["inputs"]):
+                axes = [struct.unpack("<f", struct.pack("<I", bits))[0] for bits in value["axes"]]
+                channels = dict(zip(["x", "z", "turn", "action"], axes))
+                e.check("no-silent-current-input-projection", snapshot(**channels) == value)
+                world, receipt = e.advance(world, 1, **channels)
+                if len(receipt["ticks"]) != 1:
+                    raise ValueError("current observation did not cover exactly one tick")
+                tick = receipt["ticks"][0]
+                observed = capture(e, world, tick, value, provenance["state_entities"])
+                e.check("current-canonical-outcome-and-commands", observed == reference["ticks"][index], tick=index + 1)
+                actual.append(observed)
+                hashes.append(tick["semantic_hash"])
+            state = [decode(value) for value in e.inspect(world)]
+            e.check("independent-current-final-outcome", state[2:] == record["expected_state_tail"])
+            return dict(qualification_mode="current-host", ticks=len(actual), canonical_ticks=actual,
+                        current_semantic_hashes=hashes, current_provenance=provenance,
+                        input_record_sha256=sha(self.game / ("tests/traces/" + case + ".json")))
+        finally:
+            e.tools("destroy", expected=world)
 
     def parallel(self):
         episodes = self.episodes
@@ -354,9 +393,13 @@ class Run:
 
 def main():
     binary, digest, directory, run_id, *options = sys.argv[1:]
+    current = len(options) >= 2 and options[0] == "--current-host"
+    game = Path(options[1]) if current else None
+    if current:
+        options = options[2:]
     if options not in ([], ["--inject-checkpoint-failure"]):
         raise ValueError("unsupported endpoint diagnostic option")
-    run = Run(Path(binary), digest, Path(directory), run_id)
+    run = Run(Path(binary), digest, Path(directory), run_id, game=game, current=current)
     try:
         run.scenario("bootstrap", run.bootstrap)
         if options:

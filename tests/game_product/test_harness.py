@@ -46,6 +46,11 @@ class Harness(unittest.TestCase):
     def test_complete_record(self):
         self.assertTrue(self.validate())
 
+    def test_current_mode_cannot_satisfy_historical_manifest(self):
+        self.record["identity"]["qualification_mode"] = "current-host"
+        with self.assertRaises(ValueError):
+            self.validate()
+
     def test_missing_duplicate_stale_and_extra_scenarios_fail(self):
         for change in [lambda r:r["outcomes"].pop(),
                        lambda r:r["outcomes"].append(r["outcomes"][0]),

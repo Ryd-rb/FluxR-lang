@@ -24,7 +24,7 @@ FIXTURE_FILES = ("src", "crates/fluxr-entry/src", "crates/fluxr-entry/Cargo.toml
                  "crates/fluxr-game-host/src", "crates/fluxr-game-host/build.rs",
                  "crates/fluxr-game-host/Cargo.toml", "crates/fluxr-game-host/Cargo.lock",
                  "schemas/game-api-v1.json", "schemas/game-agent-tools-v1.json", "schemas/game-authoring-v1.json",
-                 "Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
+                 "Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml")
 
 
 def sha(path):
@@ -116,7 +116,7 @@ def validate_record(record, directory, manifest, *, host=None, expected=None, ma
     for key in ("game_source_sha256", "sealed_inputs"):
         if key in manifest and identity.get(key) != manifest[key]:
             raise ValueError("record does not bind the sealed game/input identity")
-    if manifest.get("schema") == "fluxr-game-product-scenarios-v1":
+    if manifest.get("schema") in {"fluxr-game-product-scenarios-v1", "fluxr-game-product-current-scenarios-v1"}:
         if manifest_sha256 is not None and identity.get("scenario_manifest_sha256") != manifest_sha256:
             raise ValueError("scenario manifest changed since qualification")
         if not record.get("supporting_evidence"):
@@ -190,6 +190,12 @@ def validate_record(record, directory, manifest, *, host=None, expected=None, ma
         if not value["cases"] or any(c["process"]["exit_code"] != c["expected_exit"] or c["expected_exit"] != 1
                                      or c["fault"]["code"] != c["expected_code"] for c in value["cases"]):
             raise ValueError("negative product case falsely succeeded")
+    current = manifest.get("schema") == "fluxr-game-product-current-scenarios-v1"
+    if current:
+        from game_product.current import validate
+        validate(record, directory, manifest)
+    elif identity.get("qualification_mode", "historical-exact") != "historical-exact":
+        raise ValueError("current qualification cannot substitute for historical exact qualification")
     return True
 
 
@@ -209,11 +215,16 @@ def run(args):
     if output.is_relative_to(ROOT):
         raise ValueError("qualification evidence must be outside source")
     output.mkdir()  # exclusive: stale evidence is a hard failure
-    manifest = read(MANIFEST)
+    manifest_path = MANIFEST
+    current = getattr(args, "qualification_mode", "historical-exact") == "current-host"
+    if current:
+        from game_product.current import CURRENT_MANIFEST
+        manifest_path = CURRENT_MANIFEST
+    manifest = read(manifest_path)
     identity = dict(run_id=uuid.uuid4().hex,
                     source_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).decode().strip(),
                     source_inventory_sha256="unavailable", host_sha256=sha(checked_path(args.host)), target=manifest["platform"],
-                    scenario_manifest_sha256=sha(MANIFEST), game_source_sha256=manifest["game_source_sha256"],
+                    scenario_manifest_sha256=sha(manifest_path), game_source_sha256=manifest["game_source_sha256"],
                     sealed_inputs=manifest["sealed_inputs"])
     report = dict(schema="fluxr-game-product-v1", status="failed", profile=args.profile,
                   identity=identity, commands=[], outcomes=[], unexecuted_targets=manifest["unexecuted_targets"],
@@ -223,10 +234,13 @@ def run(args):
             raise ValueError("only declared Windows x64 profile is qualified; no platform success skips")
         if sha(args.host) != args.host_sha256:
             raise ValueError("supplied host identity mismatch")
+        if current:
+            from game_product.current import prepare
+            prepare(args, output, manifest, identity)
         source = source_inventory()
         write(output / "source-inventory.json", source)
         with (output / "scenario-manifest.json").open("xb") as retained:
-            retained.write(MANIFEST.read_bytes())
+            retained.write(manifest_path.read_bytes())
         identity["source_inventory_sha256"] = sha(output / "source-inventory.json")
         if sha(ROOT / "examples/games/arena/game.fluxr") != manifest["game_source_sha256"]:
             raise ValueError("sealed game source mismatch")
@@ -234,7 +248,7 @@ def run(args):
             if sha(ROOT / f"examples/games/arena/tests/traces/{case}.json") != digest:
                 raise ValueError("sealed input identity mismatch")
         write(output / "invocation.json", dict(command=[sys.executable, *sys.argv], identity=identity,
-              platform=platform.platform(), python=sys.version, manifest_sha256=sha(MANIFEST),
+              platform=platform.platform(), python=sys.version, manifest_sha256=sha(manifest_path),
               host=str(args.host.resolve()), native_source_commit=args.native_source_commit))
         # Binding prebuilt fixtures to source is explicit and reviewed. Reuse is
         # allowed only if the entire native/lock graph equals the recorded build.
@@ -253,6 +267,8 @@ def run(args):
         report["outcomes"].append(dict(scenario="process-admission", status="passed", run_id=identity["run_id"], evidence=evidence.name, evidence_sha256=sha(evidence)))
         worker = [sys.executable, "-B", ROOT / "tools/game_product/endpoint_run.py",
                   args.host.resolve(), args.host_sha256, output, identity["run_id"]]
+        if current:
+            worker += ["--current-host", args.game_root]
         if args.inject_failure == "checkpoint-assertion":
             worker.append("--inject-checkpoint-failure")
         row = bounded(worker, output / "endpoint.log")
@@ -264,6 +280,8 @@ def run(args):
             config.unlink()
         require_process(row)
         endpoint = read(output / "endpoint-result.json")
+        if current:
+            identity["runtime_identity"] = read(output / "bootstrap.json")["observations"]["provenance"]["runtime_identity"]
         for name in manifest["endpoint"]:
             path = output / (name + ".json")
             outcome = read(path)
@@ -317,6 +335,10 @@ def run(args):
         support = ["endpoint-result.json", "invocation.json", "scenario-manifest.json", "host-process/start.json", "host-process/finish.json", "host-process/job-events.jsonl"]
         support += [f"fixture_{n}.jsonl" for n in range(4)]
         support += [f"game-{case}-trace.json" for case in ("win", "lose_restart", "cover_occlusion")]
+        if current:
+            support += ["native-identity.json", "canonical-reference.json", "canonicalizer.py", "historical-game-manifest.json", "game-input-inventory.json",
+                        "current-game/game.json", "identity-process/events.log", "identity-process/process/start.json",
+                        "identity-process/process/finish.json", "identity-process/process/job-events.jsonl"]
         for case in ("missing-bootstrap", "native-identity", "missing-schema", "budget", "parse-error", "stale-trace"):
             support += [f"admission-{case}/events.log", f"admission-{case}/process/start.json", f"admission-{case}/process/finish.json"]
         if args.profile == "rendered":
@@ -328,7 +350,7 @@ def run(args):
         report["supporting_evidence"] = {name: sha(output / name) for name in support}
         report["status"] = "passed"
         report["completion"] = dict(run_id=identity["run_id"], scenario_count=len(report["outcomes"]), terminal=True)
-        validate_record(report, output, manifest, manifest_sha256=sha(MANIFEST))
+        validate_record(report, output, manifest, manifest_sha256=sha(manifest_path))
     except Exception as error:
         report["status"] = "failed"
         report["error"] = dict(kind=type(error).__name__, detail=str(error))
@@ -350,6 +372,8 @@ def main():
     p.add_argument("--task-fixtures", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--profile", choices=("headless", "rendered"), default="headless")
+    p.add_argument("--qualification-mode", choices=("historical-exact", "current-host"),
+                   default="historical-exact", help="explicit current binary qualification against the reviewed canonical historical reference")
     p.add_argument("--target-contract", type=Path)
     p.add_argument("--inject-failure", choices=("checkpoint-assertion",),
                    help="diagnostic only: deliberately fail a real game's checkpoint assertion; this run must exit 1")

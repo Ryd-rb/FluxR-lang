@@ -82,7 +82,7 @@ def frozen(command, directory, digest, *, desktop_name=None, timeout=60, env=Non
 
 def admission(args, output, identity):
     """Negative application/bootstrap cases must actually exit unsuccessfully."""
-    game = ROOT / "examples/games/arena"
+    game = getattr(args, "game_root", ROOT / "examples/games/arena")
     inputs = output / "admission-inputs"
     inputs.mkdir()
     shutil.copytree(game / "assets", inputs / "assets")
@@ -123,7 +123,7 @@ def admission(args, output, identity):
 
 
 def qualify(args, output, identity):
-    game = ROOT / "examples/games/arena"
+    game = getattr(args, "game_root", ROOT / "examples/games/arena")
     target_contract = checked_path(args.target_contract)
     inputs = output / "native-game"
     inputs.mkdir()

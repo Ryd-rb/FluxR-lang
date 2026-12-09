@@ -67,7 +67,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Test fail-closed product gate
-        run: python -B -m unittest discover -s tests/game_product -p test_harness.py -v
+        run: python -B -m unittest discover -s tests/game_product -p 'test_*.py' -v
       - name: Install pinned native toolchain
         run: rustup toolchain install 1.99.1 --profile minimal
       - name: Build once, separate locked manifest graphs
@@ -86,10 +86,11 @@ jobs:
           $hostBinary = "$env:RUNNER_TEMP/product-host/release/fluxr-game-host.exe"
           $digest = (Get-FileHash -LiteralPath $hostBinary -Algorithm SHA256).Hash.ToLowerInvariant()
           $profile = if ('${{ inputs.render }}' -eq 'true') { 'rendered' } else { 'headless' }
-          python -B tools/qualify_game_product.py run --host $hostBinary --host-sha256 $digest --native-source-commit '${{ github.sha }}' --fixtures "$env:RUNNER_TEMP/product-host/release/deps" --task-fixtures "$env:RUNNER_TEMP/product-tasks/release/deps" --profile $profile --target-contract "$env:RUNNER_TEMP/product-host/release/examples/target_render_contract.exe" --output "$env:RUNNER_TEMP/product-evidence"
+          python -B tools/qualify_game_product.py run --host $hostBinary --host-sha256 $digest --native-source-commit '${{ github.sha }}' --fixtures "$env:RUNNER_TEMP/product-host/release/deps" --task-fixtures "$env:RUNNER_TEMP/product-tasks/release/deps" --qualification-mode current-host --profile $profile --target-contract "$env:RUNNER_TEMP/product-host/release/examples/target_render_contract.exe" --output "$env:RUNNER_TEMP/product-evidence"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $manifestDigest = (Get-FileHash -LiteralPath tests/game_product/scenarios.json -Algorithm SHA256).Hash.ToLowerInvariant()
-          python -B tools/qualify_game_product.py verify "$env:RUNNER_TEMP/product-evidence/product.json" --host $hostBinary --expected-source-commit '${{ github.sha }}' --expected-target x86_64-pc-windows-msvc --expected-profile $profile --expected-manifest-sha256 $manifestDigest
+          $manifestPath = "$env:RUNNER_TEMP/product-evidence/scenario-manifest.json"
+          $manifestDigest = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          python -B tools/qualify_game_product.py verify "$env:RUNNER_TEMP/product-evidence/product.json" --host $hostBinary --expected-source-commit '${{ github.sha }}' --expected-target x86_64-pc-windows-msvc --expected-profile $profile --expected-manifest-sha256 $manifestDigest --scenario-manifest $manifestPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain every outcome, including incomplete qualification
         if: always()
