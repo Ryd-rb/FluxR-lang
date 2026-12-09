@@ -5,6 +5,96 @@ Rust-parity benchmark. Outputs and profiles stay outside the checkout. The runne
 never starts Cargo, controls a browser, creates image oracles or changes shipping
 runtime behavior.
 
+## Measured host and results
+
+Measurements apply to these fixtures on an AMD Ryzen AI Z2 Extreme (16 logical
+CPUs, 16,770,772,992 bytes RAM), Windows 10.0.26300 x64, Node 24.22.3/V8
+13.6.233.17-node.63 and Python 3.14.7. The clean benchmark commit is `de6bc376`;
+its browser/server implementation base is `9f1aaa92875480effdf32d7eebcc84b35357641f`.
+All comparisons use the existing T19 development WASM with SHA-256
+`9bfe1f8fdbff437551be34aba8a4dbad3f72a360efb901b916c91a574def63f5`.
+
+The [runner](../tools/bench_development_overlay.py),
+[Node workloads](../benchmarks/development-overlay/run.cjs) and
+[pinned configuration](../benchmarks/development-overlay/config.json) reproduce
+the commands below. External `T24/timing/{node-results,results}.json` retain raw
+unprofiled samples; `T24/profile` retains the separate profiler run. Timings are
+milliseconds, with independent process startup cases identified separately.
+
+| Fixture/phase | n | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: |
+| Fresh Node process startup | 5 | 65.839 | 71.282 |
+| Synchronous WASM require inside fresh process | 5 | 5.999 | 6.934 |
+| 8,192 Scene samples, disabled | 25 | 0.963 | 0.968 |
+| Same kernel, closed attachment | 25 | 0.923 | 0.933 |
+| Same manual kernel, open attachment | 25 | 0.914 | 0.952 |
+| Compile 128 Scene tracks | 25 | 0.648 | 0.969 |
+| Normalize 32 components | 25 | 0.234 | 0.556 |
+| Normalize 4,096 components | 25 | 28.183 | 30.526 |
+| WASM report for 32 components | 25 | 1.297 | 1.475 |
+| WASM report for 4,096 components | 25 | 39.444 | 41.398 |
+| Preview Scene preparation | 25 | 0.021 | 0.023 |
+| Checked benchmark JS activation callback | 26 | 0.016 | 0.026 |
+| Node observation callback | 26 | 0.0015 | 0.0026 |
+| Successful protocol preview, in-memory transport | 25 | 0.443 | 0.531 |
+| Config HTTP request, zero idle clients | 25 | 1.615 | 15.668 |
+| Config HTTP request, four idle clients | 25 | 11.002 | 15.893 |
+| HTTP admission plus receipt cycles | 63 | 25.783 | 44.230 |
+| Explicit session close | 64 | 2.078 | 25.947 |
+| Attachment open/close/dispose, platform doubles | 25 | 2.514 | 3.725 |
+| Delayed-capture cancellation/disposal | 25 | 2.606 | 3.626 |
+
+The identical kernel result was `-1816546` in all three modes. Their small timing
+differences characterize these isolated processes; they do not establish that
+opening the overlay speeds application execution. Large component capture/report
+work is the prominent measured interactive cost: 4,096 input rows selected 512,
+marked omissions, and produced a 92,060-byte report. V8's separate profile contains
+2,621 samples with `componentSnapshot`, UTF-8 encoding and WASM serde frames;
+startup child waits are visible separately. Its stacks support locating this
+cost, while native/system scheduling and complete WASM source attribution remain
+outside that sampler's coverage. No runtime optimization was included in T24.
+
+History limits 0/64/512 retained exactly 0/64/512 events (51/3,959/31,287 serialized
+bytes). The 2,048-event stress batch's p50 was 1.384/2.714/2.687 ms, respectively.
+The two-millisecond preparation positive control measured 2.103 ms; a ten-
+millisecond injected HTTP publication delay measured 15.501 ms. Four versus 16
+deliberately retained attachment owners increased observed JS heap from 7,523,224
+to 10,318,560 bytes; releasing the latter returned it to 6,983,592 bytes. Those
+figures include the fixture's DOM/network bookkeeping. Every created WASM owner
+was freed and listener/timer counters cleared. WASM linear bytes were unavailable
+through the admitted Node glue, rather than reported as zero.
+
+The bridge retained 64 reports and 64 receipts, refused report 65, admitted 64
+sessions and refused session 65. Explicit close returned the registry to zero;
+closed-session activity returned HTTP 410 while 193 evidence files remained.
+Python traced allocations were 639,420 bytes at the full registry and 287,639
+after closing it; working set stayed near 37 MB, reflecting allocator retention.
+A different session progressed in 2.304 ms while publication was deliberately
+blocked. Shutdown with four admitted idle sockets took 4,004.586 ms once:
+13.075 ms in shutdown and 3,991.528 ms joining handlers. The separate target thread
+dump shows four buffered receives and the owner joining them until the request
+deadline. cProfile recorded little active work in that wait; it does not account
+for the four seconds of wall time. This is a bounded shutdown-responsiveness
+finding, not a retained-handler leak: the final active-handler count was zero.
+
+The integration owner reserved the campaign lane with no Cargo, Node or browser
+qualification running. Cached system CPU snapshots were 38% before and 1% after;
+available RAM was about 6.4 GB. Background work, clock frequency and thermals were
+not controlled. These snapshots describe noise context rather than attributing
+the measured tail latency. No accepted latency budget is introduced from this
+single-machine run.
+
+### Native owner measurements
+
+Native timing is retained separately with its executable and source identities.
+The earlier T15 `headless-live.log` records one structural/runtime preparation at
+2.5821 ms and opaque publication at 0.0371 ms for executable SHA-256
+`95a5b2a36dca4eb9a9573239d5d09181ecb84054ab513e7df5eb9f53af63da36`.
+This is an n=1 source-bound observation, not a current-host distribution. T16/T21
+behavioral logs establish cancellation, actual owner presentation and checkpoint
+semantics; the integration owner's current native phase/SQL timing is recorded
+in the external T24 bundle before final acceptance.
+
 Use the existing source-bound development Node/WASM bindings from the admitted
 build lane. Record their location and provenance; do not compare a debug overlay
 to an optimized release executable and attribute that difference to the overlay.
