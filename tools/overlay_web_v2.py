@@ -1,12 +1,21 @@
 """Serialized v2 browser bridge state; checked activation remains in the app."""
 import copy
+import hashlib
+import json
 from pathlib import Path
 import secrets
 
 try:
     from . import overlay_protocol as protocol
+    from .overlay_sessions import Sessions, locked_session
 except ImportError:  # Existing python tools/overlay_web.py invocation.
     import overlay_protocol as protocol
+    from overlay_sessions import Sessions, locked_session
+
+
+def fingerprint(value):
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 class BridgeError(ValueError):
@@ -18,34 +27,46 @@ class BridgeError(ValueError):
 class V2Bridge:
     def __init__(self, root, web, publish):
         self.root, self.web, self.publish = root, web, publish
-        self.sessions = {}
+        self.registry = Sessions(protocol.RETAIN)
+        self.sessions = self.registry.items
 
     def session(self, name):
-        if name not in self.sessions:
+        state = self.registry.get(name)
+        if state is None:
             raise BridgeError(410, "expired", "Browser session expired; explicitly reconnect before creating a new report")
-        return self.sessions[name]
+        return state
 
     def open(self, capabilities):
         protocol.validate(capabilities, "capabilities")
-        if len(self.sessions) >= protocol.RETAIN:
-            raise BridgeError(409, "resource_limit", "Browser session capacity reached")
         name = "session-" + secrets.token_hex(16)
         directory = self.root / name
-        directory.mkdir(parents=True)
-        try:
-            self.publish(directory / "capabilities.json", capabilities)
-        except Exception:
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
-            raise
         session = {"capabilities": copy.deepcopy(capabilities), "next_report": 1,
                    "attempt": 1, "candidate": "candidate-" + secrets.token_hex(16),
                    "reports": {}, "completed": {}, "pending": None}
-        self.sessions[name] = session
+        try:
+            with self.registry.creating(name, session):
+                directory.mkdir(parents=True)
+                try:
+                    self.publish(directory / "capabilities.json", capabilities)
+                except Exception:
+                    try:
+                        directory.rmdir()
+                    except OSError:
+                        pass
+                    raise
+        except ValueError as error:
+            raise BridgeError(409, "resource_limit", str(error)) from error
         return self.activity(name)
 
+    @locked_session
+    def close(self, name):
+        state = self.session(name)
+        if state["pending"] is not None:
+            raise BridgeError(409, "conflict", "Deliver the pending outcome before closing the session")
+        self.registry.remove(name, state)
+        return {"session": name, "closed": True}
+
+    @locked_session
     def activity(self, name):
         session = self.session(name)
         return {"session": name, "protocol": 2, "guarantee": "revision_pinned",
@@ -53,6 +74,7 @@ class V2Bridge:
                 "candidate": session["candidate"], "pending": session["pending"] is not None,
                 "reports": len(session["reports"]), "receipts": len(session["completed"])}
 
+    @locked_session
     def report(self, name, report):
         session = self.session(name)
         protocol.validate(report, "report")
@@ -60,7 +82,7 @@ class V2Bridge:
             raise BridgeError(409, "conflict", "Report does not belong to this browser host/session")
         n = report["report"]
         if n in session["reports"]:
-            if report != session["reports"][n]:
+            if fingerprint(report) != session["reports"][n]["fingerprint"]:
                 raise BridgeError(409, "conflict", "Report identity is already bound to another capture")
             return self.activity(name)
         if n != session["next_report"]:
@@ -77,10 +99,13 @@ class V2Bridge:
         value["annotation"]["app_root"] = str(self.web)
         protocol.validate(value, "report")
         self.publish(self.root / name / f"report-{n}.json", value)
-        session["reports"][n] = copy.deepcopy(report)
+        retained = {key: copy.deepcopy(report[key]) for key in ("session", "report", "module", "code", "state_revision")}
+        retained["fingerprint"] = fingerprint(report)
+        session["reports"][n] = retained
         session["next_report"] = n + 1
         return self.activity(name)
 
+    @locked_session
     def admit(self, name, request):
         session = self.session(name)
         protocol.validate(request, "request")
@@ -89,7 +114,7 @@ class V2Bridge:
         attempt = request["attempt"]
         if attempt in session["completed"]:
             prior, receipt = session["completed"][attempt]
-            if prior != request:
+            if prior != fingerprint(request):
                 raise BridgeError(409, "conflict", "Session attempt is already bound to another request")
             return {"receipt": {**copy.deepcopy(receipt), "duplicate": True}}
         if attempt != session["attempt"]:
@@ -118,6 +143,7 @@ class V2Bridge:
         session["pending"] = copy.deepcopy(request)
         return {"request": copy.deepcopy(request)}
 
+    @locked_session
     def preview(self, name):
         session = self.session(name)
         if session["pending"] is not None:
@@ -130,6 +156,7 @@ class V2Bridge:
             return None
         return self.admit(name, protocol.decode(data))["request"]
 
+    @locked_session
     def receipt(self, name, receipt):
         session = self.session(name)
         protocol.validate(receipt, "receipt")
@@ -148,7 +175,7 @@ class V2Bridge:
         if receipt["duplicate"] or receipt["phase"] == "prepared":
             raise BridgeError(400, "invalid_request", "Expected a final client outcome, not a prepared/duplicate receipt")
         self.publish(self.root / name / f"receipt-{attempt}.json", receipt)
-        session["completed"][attempt] = (request, copy.deepcopy(receipt))
+        session["completed"][attempt] = (fingerprint(request), copy.deepcopy(receipt))
         session["pending"] = None
         session["attempt"] += 1
         session["candidate"] = "candidate-" + secrets.token_hex(16)

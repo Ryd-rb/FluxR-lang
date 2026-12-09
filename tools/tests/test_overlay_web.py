@@ -2,6 +2,8 @@ import http.client
 import copy
 import hashlib
 import json
+import socket
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import threading
@@ -152,6 +154,107 @@ class OverlayV2Test(unittest.TestCase):
         value = fixture("inspection-warning")
         value.update(**{key: request[key] for key in ("session", "report", "attempt", "candidate", "payload_sha256")})
         return value
+
+    def test_idle_socket_and_blocked_publication_allow_an_unrelated_session_to_progress(self):
+        ready = threading.Event()
+        dispatch = self.server.process_request_thread
+
+        def admitted(connection, addr):
+            ready.set()
+            dispatch(connection, addr)
+
+        with patch.object(self.server, "process_request_thread", admitted):
+            idle = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=2)
+            self.addCleanup(idle.close)
+            self.assertTrue(ready.wait(2))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(pool.submit(self.request, "GET", "config").result(2)[0], 200)
+            first, second = self.open(), self.open()
+            blocked, release = threading.Event(), threading.Event()
+
+            def held_publish(path, value):
+                if path.parent.name == first["session"] and path.name == "report-1.json":
+                    blocked.set()
+                    if not release.wait(3):
+                        raise RuntimeError("Publication gate timed out")
+                    raise OSError("One-shot rename failure")
+                return publish(path, value)
+
+            with patch.object(self.server.v2, "publish", held_publish):
+                failing = pool.submit(self.request, "POST", "v2/" + first["session"] + "/report", self.report(first))
+                try:
+                    self.assertTrue(blocked.wait(2))
+                    healthy = pool.submit(self.request, "POST", "v2/" + second["session"] + "/report", self.report(second))
+                    self.assertEqual(healthy.result(2)[0], 200)
+                finally:
+                    release.set()
+                self.assertEqual(failing.result(2)[0], 500)
+        self.assertEqual(self.request("POST", "v2/" + first["session"] + "/report", self.report(first))[0], 200)
+
+    def test_simultaneous_reports_polls_and_receipts_advance_once(self):
+        data = {"app":"test", "instructions":"source", "report":{"schema":"fluxr-development-report-v1"}}
+        name = json.loads(self.request("POST","report",data)[1])["session"]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            reports = [pool.submit(self.request, "POST", "report", {**data, "session":name}) for _ in range(4)]
+            self.assertEqual([r.result(3)[0] for r in reports], [200] * 4)
+            self.assertEqual(sorted(p.name for p in (self.root/name).glob("report-*.json")), [f"report-{n}.json" for n in range(1,6)])
+            (self.root/name/"preview-1.fluxr").write_bytes(b"\xff")
+            polls = [pool.submit(self.request,"GET",name+"/preview") for _ in range(4)]
+            self.assertEqual([r.result(3)[0] for r in polls], [204] * 4)
+            self.assertEqual(self.server.sessions[name]["attempt"], 2)
+            self.assertEqual(self.request("POST",name+"/receipt",{"attempt":1,"accepted":True})[0],409)
+            info = self.open()
+            root = "v2/" + info["session"] + "/"
+            self.assertEqual(self.request("POST",root+"report",self.report(info))[0],200)
+            request = self.candidate(info)
+            self.assertEqual(self.request("POST",root+"preview",request)[0],200)
+            replies = [pool.submit(self.request,"POST",root+"receipt",self.receipt(request)) for _ in range(4)]
+            decoded = [json.loads(r.result(3)[1]) for r in replies]
+            self.assertEqual(sum(r["receipt"]["duplicate"] for r in decoded),3)
+            self.assertTrue(all(r["attempt"] == 2 for r in decoded))
+
+    def test_close_releases_capacity_after_final_ack_and_retains_files(self):
+        info = self.open()
+        name = info["session"]
+        root = "v2/" + name + "/"
+        self.assertEqual(self.request("POST",root+"report",self.report(info))[0],200)
+        request = self.candidate(info)
+        self.assertEqual(self.request("POST",root+"preview",request)[0],200)
+        self.assertEqual(self.request("POST",root+"close",{})[0],409)
+        self.assertEqual(self.request("POST",root+"receipt",self.receipt(request))[0],200)
+        self.assertEqual(self.request("POST",root+"close",{})[0],200)
+        self.assertEqual(self.request("GET",root+"activity")[0],410)
+        self.assertNotIn(name,self.server.v2.sessions)
+        self.assertTrue((self.root/name/"receipt-1.json").is_file())
+        data = {"app":"test", "instructions":"source", "report":{"schema":"fluxr-development-report-v1"}}
+        legacy = json.loads(self.request("POST","report",data)[1])["session"]
+        self.assertEqual(self.request("POST",legacy+"/close",{})[0],200)
+        self.assertNotIn(legacy,self.server.sessions)
+
+    def test_handler_capacity_and_shutdown_drain(self):
+        # Admission notification comes from the actual server dispatch.
+        import queue
+        admitted = queue.Queue()
+        dispatch = self.server.process_request_thread
+        def observed(connection, addr):
+            admitted.put(True)
+            dispatch(connection, addr)
+        sockets = []
+        try:
+            with patch.object(self.server, "process_request_thread", observed):
+                for _ in range(self.server.MAX_HANDLERS):
+                    sockets.append(socket.create_connection(("127.0.0.1",self.server.server_port),timeout=2))
+                    admitted.get(timeout=2)
+                self.assertEqual(self.server.active_handlers,self.server.MAX_HANDLERS)
+                with socket.create_connection(("127.0.0.1",self.server.server_port),timeout=2) as rejected:
+                    self.assertEqual(rejected.recv(1),b"")
+                self.server.shutdown()
+                self.server.server_close()
+                self.assertEqual(self.server.active_handlers,0)
+        finally:
+            for connection in sockets:
+                connection.close()
+        self.assertEqual(list(self.root.iterdir()),[])
 
     def test_shared_contract_fixtures_and_semantic_bounds(self):
         for file in FIXTURES.glob("*.json"):
