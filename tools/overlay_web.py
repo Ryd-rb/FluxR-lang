@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
@@ -14,11 +15,20 @@ LIMIT = 1024 * 1024
 
 
 def publish(path, value):
-    pending = path.with_suffix(".pending")
-    with pending.open("x", encoding="utf-8") as file:
-        json.dump(value, file, ensure_ascii=False, indent=2)
-        file.write("\n")
-    pending.replace(path)
+    """Atomically expose complete JSON to local readers."""
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".pending",
+                                         delete=False) as file:
+            pending = Path(file.name)
+            json.dump(value, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+        pending.replace(path)
+        pending = None
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
 
 
 class OverlayServer(HTTPServer):
@@ -83,8 +93,12 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 self.send(204)
             except (UnicodeError, ValueError) as err:
-                self.finish_attempt(match[1], session, attempt, False, str(err))
-                self.send(204)
+                try:
+                    self.finish_attempt(match[1], session, attempt, False, str(err))
+                except OSError as write_error:
+                    self.send(500, str(write_error).encode(), "text/plain")
+                else:
+                    self.send(204)
             except OSError as err:
                 self.send(500, str(err).encode(), "text/plain")
             return
@@ -143,19 +157,33 @@ class Handler(BaseHTTPRequestHandler):
         if report["schema"] != "fluxr-development-report-v1":
             raise ValueError("Invalid report")
         name = body.get("session")
-        if name is None:
+        new_session = name is None
+        if new_session:
             name = "session-" + secrets.token_hex(16)
-            (self.server.root / name).mkdir(parents=True)
-            self.server.sessions[name] = {"attempt": 1, "reports": 0}
-        session = self.server.sessions[name]
+            session = {"attempt": 1, "reports": 0}
+        else:
+            session = self.server.sessions[name]
         directory = self.server.root / name
         n = session["reports"] + 1
         report.update(host="web", app=body["app"], app_root=str(self.server.web), preview={
             "directory": str(directory), "next_file": f"preview-{session['attempt']}.fluxr",
             "format": body["instructions"],
             "delivery": "Write a temporary file here and rename it to next_file. Read receipt-N.json for the outcome and the next filename."})
-        publish(directory / f"report-{n}.json", report)
+        if new_session:
+            directory.mkdir(parents=True)
+        try:
+            publish(directory / f"report-{n}.json", report)
+        except Exception:
+            if new_session:
+                # Only this call created the directory. Preserve any other files.
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            raise
         session["reports"] = n
+        if new_session:
+            self.server.sessions[name] = session
         self.json({"session": name})
 
 
