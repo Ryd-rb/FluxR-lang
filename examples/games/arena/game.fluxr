@@ -1,0 +1,456 @@
+fluxr 1
+
+rec State 24 player uint bodies list uint scene int mode int run int ticks int health int score int relay int moved int target_hp int pickup int aim int turn_latch bool restart_latch bool cooldown int enemy_hp list int enemy_cd list int enemy_mode list int position list float cues int transition int placement_version int bonus int
+
+rec Point 3 x float y float z float
+
+rec Camera 6 eye record Point target record Point up record Point fov float near float far float
+
+rec Box 3 at record Point size record Point color int
+
+rec Placement 6 asset int at record Point yaw int scale int ground bool light record Point
+
+enum Draw 9 Clear int Reserved1 none Reserved2 none Reserved3 none Camera record Camera Box record Box Line record Box Overlay none Mesh record Placement
+
+rec Frame 3 state record State draws list enum Draw close bool
+
+fn player_speed 0  float do 0  1
+  ret 0.15f
+
+fn cooldown 0  int do 0  1
+  ret 12
+
+fn attack_damage 0  int do 0  1
+  ret 1
+
+fn heal_amount 0  int do 0  1
+  ret 3
+
+fn enemy_attack 0  int do 0  1
+  ret 24
+
+fn enemy_damage 0  int do 0  1
+  ret 1
+
+fn layout_version 0  int do 0  1
+  ret 0
+
+fn should_close 1 s record State bool do 0  1
+  ret false
+
+fn positive 1 n int int do 0  2
+  if lt n 0 1
+    ret 0
+  0
+  
+  ret n
+
+fn set_int 3 xs list int i uint value int list int do 0  2
+  if eq i 0u 1
+    ret list int 2 value at xs 1u
+  0
+  
+  ret list int 2 at xs 0u value
+
+fn aim 2 heading int turn float int do 0  3
+  if lt 0f turn 1
+    ret rem add heading 1 4
+  0
+  
+  if lt turn 0f 1
+    ret rem add heading 3 4
+  0
+  
+  ret heading
+
+fn aim_x 1 heading int float do 0  3
+  if eq heading 0 1
+    ret 1f
+  0
+  
+  if eq heading 2 1
+    ret -1f
+  0
+  
+  ret 0f
+
+fn aim_z 1 heading int float do 0  3
+  if eq heading 1 1
+    ret 1f
+  0
+  
+  if eq heading 3 1
+    ret -1f
+  0
+  
+  ret 0f
+
+fn distance 2 a list float b list float float do 2 x float z float 3
+  set x sub at a 0u at b 0u
+  set z sub at a 2u at b 2u
+  ret add mul x x mul z z
+
+fn scene_layout 2 scene int slot uint record Point do 0  12
+  if eq slot 0u 1
+    ret new Point 3 0f -0.5f 0f
+  0
+  
+  if eq slot 1u 1
+    ret new Point 3 -6.5f 1f 0f
+  0
+  
+  if eq slot 2u 1
+    ret new Point 3 6.5f 1f 0f
+  0
+  
+  if eq slot 3u 1
+    ret new Point 3 0f 1f -6.5f
+  0
+  
+  if eq slot 4u 1
+    ret new Point 3 0f 1f 6.5f
+  0
+  
+  if eq slot 5u 1
+    ret new Point 3 1f 1f 0f
+  0
+  
+  if eq slot 6u 2
+    if eq scene 0 1
+      ret new Point 3 -1f 0.81f -4f
+    0
+    
+    ret new Point 3 40f 1f 0f
+  0
+  
+  if eq slot 7u 2
+    if eq scene 0 1
+      ret new Point 3 -1f 0.3f -1f
+    0
+    
+    ret new Point 3 -3f 0.3f 1f
+  0
+  
+  if eq slot 8u 1
+    ret new Point 3 4f 0.8f 4f
+  0
+  
+  if eq slot 9u 2
+    if eq scene 1 1
+      ret new Point 3 -1f 0.81f -3f
+    0
+    
+    ret new Point 3 45f 0.81f 0f
+  0
+  
+  if eq slot 10u 2
+    if eq scene 1 1
+      ret new Point 3 3f 0.81f 2f
+    0
+    
+    ret new Point 3 48f 0.81f 0f
+  0
+  
+  ret new Point 3 add -4f mul 2f tof sub slot 11u 0.15f 5f
+
+fn scene_size 1 slot uint record Point do 0  5
+  if eq slot 0u 1
+    ret new Point 3 6f 0.5f 6f
+  0
+  
+  if or eq slot 1u eq slot 2u 1
+    ret new Point 3 0.5f 1f 6f
+  0
+  
+  if or eq slot 3u eq slot 4u 1
+    ret new Point 3 6f 1f 0.5f
+  0
+  
+  if eq slot 5u 1
+    ret new Point 3 0.5f 1f 1.5f
+  0
+  
+  ret new Point 3 0.3f 0.3f 0.3f
+
+fn scene_mask 1 slot uint uint do 0  3
+  if or eq slot 6u or eq slot 9u eq slot 10u 1
+    ret 4u
+  0
+  
+  if or eq slot 7u eq slot 8u 1
+    ret 8u
+  0
+  
+  ret 1u
+
+fn scene_sensor 1 slot uint uint do 0  2
+  if or eq slot 7u eq slot 8u 1
+    ret 1u
+  0
+  
+  ret 0u
+
+fn create_scene 1 scene int list uint do 6 bodies list uint i uint p record Point size record Point entity uint ignored unit 4
+  set bodies list uint 0
+  set i 0u
+  while lt i 16u 6
+    set p call scene_layout 2 scene i
+    set size call scene_size 1 i
+    set entity host game_entity_create uint 4 int 0 float field p x float field p y float field p z
+    if or eq i 9u eq i 10u 1
+      set ignored host game_physics_capsule unit 5 uint entity float 0.35f float 0.45f uint 4u uint 7u
+    1
+      set ignored host game_physics_box unit 7 uint entity float field size x float field size y float field size z uint call scene_mask 1 i uint 7u uint call scene_sensor 1 i
+    push bodies entity
+    set i add i 1u
+  ret bodies
+
+fn retire_scene 1 bodies list uint unit do 2 i uint ignored unit 3
+  set i 0u
+  while lt i 16u 2
+    set ignored host game_entity_destroy unit 1 uint at bodies i
+    set i add i 1u
+  ret unit
+
+fn cue 2 state record State id uint record State do 3 s record State ticket uint asset uint 5
+  set s state
+  set asset host game_asset_lookup uint 1 uint id
+  set ticket host game_audio_play uint 2 uint asset float 0.2f
+  put s cues add field s cues 1
+  ret s
+
+pub game_init 0  record State do 3 player uint ignored unit bodies list uint 4
+  set bodies call create_scene 1 0
+  set player host game_entity_create uint 4 int 0 float -4f float 0.81f float -4f
+  set ignored host game_physics_capsule unit 5 uint player float 0.35f float 0.45f uint 2u uint 5u
+  ret new State 24 player bodies 0 0 0 0 10 0 0 0 2 1 0 false false 0 list int 2 3 3 list int 2 0 0 list int 2 0 0 list float 3 -4f 0.81f -4f 0 0 call layout_version 0 0
+
+fn attack 2 state record State action float record State do 7 s record State hits list uint dx float dz float i uint hp int ignored unit 4
+  set s state
+  put s cooldown call positive 1 sub field s cooldown 1
+  if and lt 0.5f action eq field s cooldown 0 6
+    put s cooldown call cooldown 0
+    set s call cue 2 s 2u
+    set dx call aim_x 1 field s aim
+    set dz call aim_z 1 field s aim
+    set hits host game_physics_ray list uint 8 float add at field s position 0u mul dx 0.5f float at field s position 1u float add at field s position 2u mul dz 0.5f float dx float 0f float dz float 3f uint 5u
+    if not empty hits 3
+      if and eq field s scene 0 eq at hits 0u at field s bodies 6u 2
+        put s target_hp call positive 1 sub field s target_hp call attack_damage 0
+        if eq field s target_hp 0 2
+          set ignored host game_entity_move unit 4 list uint list uint 1 at field s bodies 6u list float list float 1 40f list float list float 1 1f list float list float 1 0f
+          put s score add field s score 1
+        0
+        
+      0
+      
+      set i 0u
+      while lt i 2u 2
+        if and eq field s scene 1 eq at hits 0u at field s bodies add i 9u 3
+          set hp call positive 1 sub at field s enemy_hp i call attack_damage 0
+          put s enemy_hp call set_int 3 field s enemy_hp i hp
+          if eq hp 0 2
+            set ignored host game_entity_move unit 4 list uint list uint 1 at field s bodies add i 9u list float list float 1 add 45f mul 3f tof i list float list float 1 0.81f list float list float 1 0f
+            put s score add field s score 3
+          0
+          
+        0
+        
+        set i add i 1u
+    0
+    
+  0
+  
+  ret s
+
+fn heal 1 state record State record State do 4 s record State p list float ignored unit hp int 4
+  set s state
+  set p host game_entity_snapshot list float 1 uint at field s bodies 7u
+  if and eq field s pickup 1 lt call distance 2 field s position p 0.64f 4
+    put s pickup 0
+    set ignored host game_entity_move unit 4 list uint list uint 1 at field s bodies 7u list float list float 1 42f list float list float 1 0.3f list float list float 1 0f
+    if eq field s scene 0 1
+      put s relay 1
+    3
+      set hp add field s health call heal_amount 0
+      if lt 10 hp 1
+        set hp 10
+      0
+      
+      put s health hp
+    set s call cue 2 s 4u
+  0
+  
+  ret s
+
+fn patrol 2 ticks int i uint record Point do 0  2
+  if lt rem add ticks mul 30 ftoi64 tof i 120 60 1
+    ret new Point 3 0.035f -0.1f 0f
+  0
+  
+  ret new Point 3 -0.035f -0.1f 0f
+
+fn chase 2 dx float dz float record Point do 1 length float 3
+  set length sqrt add mul dx dx mul dz dz
+  if lt length 0.001f 1
+    ret new Point 3 0f -0.1f 0f
+  0
+  
+  ret new Point 3 mul div dx length 0.065f -0.1f mul div dz length 0.065f
+
+fn enemies 1 state record State record State do 7 s record State i uint p list float d float motion record Point cd int ignored unit 3
+  set s state
+  if eq field s scene 1 2
+    set i 0u
+    while lt i 2u 2
+      if lt 0 at field s enemy_hp i 7
+        set p host game_entity_snapshot list float 1 uint at field s bodies add i 9u
+        set d call distance 2 field s position p
+        set cd call positive 1 sub at field s enemy_cd i 1
+        if lt d 16f 2
+          put s enemy_mode call set_int 3 field s enemy_mode i 1
+          set motion call chase 2 sub at field s position 0u at p 0u sub at field s position 2u at p 2u
+        2
+          put s enemy_mode call set_int 3 field s enemy_mode i 0
+          set motion call patrol 2 field s ticks i
+        set ignored host game_character_move unit 4 list uint list uint 1 at field s bodies add i 9u list float list float 1 field motion x list float list float 1 field motion y list float list float 1 field motion z
+        if and lt d 1.44f eq cd 0 3
+          put s health call positive 1 sub field s health call enemy_damage 0
+          set cd call enemy_attack 0
+          set s call cue 2 s 3u
+        0
+        
+        put s enemy_cd call set_int 3 field s enemy_cd i cd
+      0
+      
+      set i add i 1u
+  0
+  
+  ret s
+
+fn scene_step 1 state record State record State do 3 s record State ignored unit gate list float 4
+  set s state
+  set gate host game_entity_snapshot list float 1 uint at field s bodies 8u
+  if and eq field s scene 0 and eq field s target_hp 0 and eq field s relay 1 and eq field s moved 1 lt call distance 2 field s position gate 1.44f 8
+    set ignored call retire_scene 1 field s bodies
+    put s bodies call create_scene 1 1
+    set ignored host game_entity_move unit 4 list uint list uint 1 field s player list float list float 1 -4f list float list float 1 0.81f list float list float 1 -4f
+    put s position list float 3 -4f 0.81f -4f
+    put s scene 1
+    put s pickup 1
+    put s transition add field s transition 1
+    set s call cue 2 s 5u
+  0
+  
+  ret s
+
+fn camera 1 s record State enum Draw do 0  1
+  ret wrap Draw Camera new Camera 6 new Point 3 0f 13f 11f new Point 3 0f 0f 0f new Point 3 0f 1f 0f 0.95f 0.1f 100f
+
+fn scene_color 2 scene int slot uint int do 0  5
+  if eq slot 0u 2
+    if eq scene 0 1
+      ret 608266239
+    0
+    
+    ret 571421183
+  0
+  
+  if or eq slot 6u or eq slot 9u eq slot 10u 1
+    ret 3913433855
+  0
+  
+  if eq slot 7u 1
+    ret 1356561919
+  0
+  
+  if eq slot 8u 1
+    ret 1704094719
+  0
+  
+  ret 2123141631
+
+fn scene_draws 1 state record State list enum Draw do 6 draws list enum Draw i uint p list float size record Point color int position list float 13
+  set draws list enum Draw 2 wrap Draw Clear 269752575 call camera 1 state
+  set i 0u
+  while lt i 16u 4
+    set p host game_entity_snapshot list float 1 uint at field state bodies i
+    set size call scene_size 1 i
+    if lt at p 0u 20f 1
+      push draws wrap Draw Box new Box 3 new Point 3 at p 0u at p 1u at p 2u new Point 3 mul field size x 2f mul field size y 2f mul field size z 2f call scene_color 2 field state scene i
+    0
+    
+    set i add i 1u
+  set position field state position
+  push draws wrap Draw Box new Box 3 new Point 3 at position 0u at position 1u at position 2u new Point 3 0.7f 1.6f 0.7f 866369535
+  push draws wrap Draw Line new Box 3 new Point 3 at position 0u 1.3f at position 2u new Point 3 add at position 0u mul call aim_x 1 field state aim 2f 1.3f add at position 2u mul call aim_z 1 field state aim 2f 4293900799
+  push draws wrap Draw Mesh new Placement 6 1 new Point 3 0f 0f 4500f 0 800000 true new Point 3 1f 2f 1f
+  set color 1356561919
+  if eq field state mode 1 1
+    set color 4292810495
+  0
+  
+  if eq field state mode 2 1
+    set color 3913433855
+  0
+  
+  push draws wrap Draw Box new Box 3 new Point 3 -3f 3.5f -5.3f new Point 3 add 0.05f mul i64tof field state health 0.3f 0.18f 0.18f color
+  push draws wrap Draw Box new Box 3 new Point 3 3f 3.5f -5.3f new Point 3 add 0.1f mul i64tof field state score 0.25f 0.18f 0.18f 4292810495
+  ret draws
+
+pub game_frame 1 state record State record Frame do 7 s record State axes list float p list float ignored unit x float z float length float 12
+  set s state
+  set axes host game_input_snapshot list float 0 
+  if and lt at axes 3u -0.5f not field s restart_latch 6
+    set ignored call retire_scene 1 field s bodies
+    set ignored host game_entity_destroy unit 1 uint field s player
+    set s call game_init 0
+    put s run add field state run 1
+    put s restart_latch true
+    ret new Frame 3 s call scene_draws 1 s false
+  0
+  
+  put s restart_latch lt at axes 3u -0.5f
+  put s ticks add field s ticks 1
+  if eq field s ticks 1 1
+    set s call cue 2 s 5u
+  0
+  
+  if and not field s turn_latch not eq at axes 2u 0f 1
+    put s aim call aim 2 field s aim at axes 2u
+  0
+  
+  put s turn_latch not eq at axes 2u 0f
+  set p host game_entity_snapshot list float 1 uint field s player
+  put s position p
+  if eq field s mode 0 12
+    set x at axes 0u
+    set z at axes 1u
+    set length sqrt add mul x x mul z z
+    if lt 1f length 2
+      set x div x length
+      set z div z length
+    0
+    
+    set ignored host game_character_move unit 4 list uint list uint 1 field s player list float list float 1 mul x call player_speed 0 list float list float 1 -0.1f list float list float 1 mul z call player_speed 0
+    if lt 1f call distance 2 p list float 3 -4f 0.81f -4f 1
+      put s moved 1
+    0
+    
+    set s call attack 2 s at axes 3u
+    set s call heal 1 s
+    set s call enemies 1 s
+    set s call scene_step 1 s
+    if eq field s health 0 2
+      put s mode 2
+      set s call cue 2 s 7u
+    0
+    
+    if and eq field s scene 1 and eq at field s enemy_hp 0u 0 eq at field s enemy_hp 1u 0 2
+      put s mode 1
+      set s call cue 2 s 6u
+    0
+    
+  0
+  
+  ret new Frame 3 s call scene_draws 1 s call should_close 1 s

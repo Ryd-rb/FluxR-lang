@@ -1,0 +1,43 @@
+{
+  "schema": "fluxr-game-assets-v1",
+  "resources": [
+    "unit-box"
+  ],
+  "imports": {
+    "1": {
+      "path": "beacon.glb",
+      "format": "Glb",
+      "semantic": true
+    },
+    "2": {
+      "path": "cue-2.wav",
+      "format": "Audio",
+      "semantic": true
+    },
+    "3": {
+      "path": "cue-3.wav",
+      "format": "Audio",
+      "semantic": true
+    },
+    "4": {
+      "path": "cue-4.wav",
+      "format": "Audio",
+      "semantic": true
+    },
+    "5": {
+      "path": "cue-5.wav",
+      "format": "Audio",
+      "semantic": true
+    },
+    "6": {
+      "path": "cue-6.wav",
+      "format": "Audio",
+      "semantic": true
+    },
+    "7": {
+      "path": "cue-7.wav",
+      "format": "Audio",
+      "semantic": true
+    }
+  }
+}

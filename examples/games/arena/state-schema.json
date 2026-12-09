@@ -1,0 +1,132 @@
+{
+  "id": "relay-yard@v1",
+  "shape": {
+    "record": [
+      {
+        "name": "player",
+        "shape": {
+          "handle": "Entity"
+        }
+      },
+      {
+        "name": "bodies",
+        "shape": {
+          "list": {
+            "item": {
+              "handle": "Entity"
+            },
+            "max": 16
+          }
+        }
+      },
+      {
+        "name": "scene",
+        "shape": "i64"
+      },
+      {
+        "name": "mode",
+        "shape": "i64"
+      },
+      {
+        "name": "run",
+        "shape": "i64"
+      },
+      {
+        "name": "ticks",
+        "shape": "i64"
+      },
+      {
+        "name": "health",
+        "shape": "i64"
+      },
+      {
+        "name": "score",
+        "shape": "i64"
+      },
+      {
+        "name": "relay",
+        "shape": "i64"
+      },
+      {
+        "name": "moved",
+        "shape": "i64"
+      },
+      {
+        "name": "target_hp",
+        "shape": "i64"
+      },
+      {
+        "name": "pickup",
+        "shape": "i64"
+      },
+      {
+        "name": "aim",
+        "shape": "i64"
+      },
+      {
+        "name": "turn_latch",
+        "shape": "bool"
+      },
+      {
+        "name": "restart_latch",
+        "shape": "bool"
+      },
+      {
+        "name": "cooldown",
+        "shape": "i64"
+      },
+      {
+        "name": "enemy_hp",
+        "shape": {
+          "list": {
+            "item": "i64",
+            "max": 2
+          }
+        }
+      },
+      {
+        "name": "enemy_cd",
+        "shape": {
+          "list": {
+            "item": "i64",
+            "max": 2
+          }
+        }
+      },
+      {
+        "name": "enemy_mode",
+        "shape": {
+          "list": {
+            "item": "i64",
+            "max": 2
+          }
+        }
+      },
+      {
+        "name": "position",
+        "shape": {
+          "list": {
+            "item": "f32",
+            "max": 3
+          }
+        }
+      },
+      {
+        "name": "cues",
+        "shape": "i64"
+      },
+      {
+        "name": "transition",
+        "shape": "i64"
+      },
+      {
+        "name": "placement_version",
+        "shape": "i64"
+      },
+      {
+        "name": "bonus",
+        "shape": "i64"
+      }
+    ]
+  }
+}
