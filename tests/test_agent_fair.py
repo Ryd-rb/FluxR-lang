@@ -19,7 +19,7 @@ from agent_pipeline.queue import MAX_COUNTER
 from test_agent_pipeline import spec
 
 
-def claim_process(database, objects, mode, barrier=None, output=None):
+def claim_process(database, objects, mode, barrier=None, output=None, rounds=120):
     queue = WorkQueue(database, ContentStore(objects), lambda: 1000)
     if mode in {"before-commit", "after-commit"}:
         connection = queue.connection
@@ -38,15 +38,16 @@ def claim_process(database, objects, mode, barrier=None, output=None):
         queue.connection = CrashCommit()
         queue.claim_fair("lost-response", scan_limit=1)
     else:
-        claimed = []
-        for _ in range(120):
+        claimed, claim_epochs = [], []
+        for _ in range(rounds):
             # This tests committed sweep progress, not SQLite writer-lock
             # fairness: a hot process must not lap waiting peers indefinitely.
             barrier.wait(timeout=15)
             result = queue.claim_fair(f"worker-{os.getpid()}", scan_limit=3)
             if result.lease is not None:
                 claimed.append((result.lease.task, result.lease.token))
-        output.put({"pid": os.getpid(), "calls": 120, "claimed": claimed})
+                claim_epochs.append(result.epoch)
+        output.put({"pid": os.getpid(), "calls": rounds, "claimed": claimed, "claim_epochs": claim_epochs})
     queue.close()
 
 
@@ -264,8 +265,13 @@ class FairTests(unittest.TestCase):
         self.queue.enable_fair_dispatch()
         context = multiprocessing.get_context("spawn")
         barrier, output = context.Barrier(4), context.Queue()
+        # The documented finite sweep closes within M+1 committed calls. Round
+        # up to whole four-process rounds; do not hot-poll hundreds of unrelated
+        # later sweeps or assume fairness in SQLite writer-lock acquisition.
+        initial_tasks = self.queue.connection.execute("SELECT count(*) FROM tasks").fetchone()[0]
+        rounds = (initial_tasks + 1 + 3) // 4
         processes = [context.Process(target=claim_process, args=(str(self.database), str(self.store.root),
-            "drain", barrier, output)) for _ in range(4)]
+            "drain", barrier, output, rounds)) for _ in range(4)]
         try:
             for process in processes:
                 process.start()
@@ -274,7 +280,8 @@ class FairTests(unittest.TestCase):
                 process.join(timeout=30)
                 self.assertEqual(0, process.exitcode)
             self.assertEqual({process.pid for process in processes}, {batch["pid"] for batch in batches})
-            self.assertTrue(all(batch["calls"] == 120 for batch in batches))
+            self.assertTrue(all(batch["calls"] == rounds for batch in batches))
+            self.assertTrue(all(epoch == 1 for batch in batches for epoch in batch["claim_epochs"]))
             jobs = [job for batch in batches for job, token in batch["claimed"]]
             self.assertEqual(24, len(jobs))
             self.assertEqual({f"ready-{i}" for i in range(24)}, set(jobs))
