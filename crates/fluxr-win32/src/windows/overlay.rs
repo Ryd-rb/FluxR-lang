@@ -1,6 +1,9 @@
 //! Development-only native controls. The message pump owns capture, so clicks
 //! selected for a report cannot also activate application controls.
 use super::*;
+#[path = "../../../../src/dev_overlay/interaction.rs"]
+pub(super) mod interaction;
+use interaction::{Action, Mode};
 #[path = "../../../../src/dev_overlay/windows_hotkey.rs"]
 mod windows_hotkey;
 use windows_hotkey::{Hotkey, hotkey};
@@ -10,6 +13,7 @@ mod note_budget;
 mod source_buffer;
 use source_buffer::SourceBuffer;
 
+pub(super) const CAPTURE_LOST: u32 = WM_APP + 137;
 const HEIGHT: i32 = 580;
 const WIDTH: i32 = 470;
 const CAPTURE: usize = 1;
@@ -91,6 +95,8 @@ pub(super) struct Overlay {
     last_editor: HWND,
     font: HFONT,
     outgoing: Sender<Value>,
+    mode: Mode,
+    layout: Vec<(HWND, [i32; 4])>,
     visible: bool,
     paused: bool,
     capturing: bool,
@@ -216,22 +222,7 @@ impl Overlay {
                 DestroyWindow(outline);
                 anyhow::bail!("Developer overlay creation failed");
             }
-            let font = CreateFontW(
-                -(15.0 * scale) as i32,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                0,
-                0,
-                CLEARTYPE_QUALITY as u32,
-                0,
-                wide("Segoe UI").as_ptr(),
-            );
+            let font = Self::scaled_font(scale);
             let mut overlay = Box::new(Self {
                 panel,
                 outline,
@@ -260,6 +251,8 @@ impl Overlay {
                 last_editor: 0,
                 font,
                 outgoing,
+                mode: Mode::Running,
+                layout: Vec::new(),
                 visible: false,
                 paused: false,
                 capturing: false,
@@ -366,19 +359,37 @@ impl Overlay {
                 444,
                 38,
             );
-            overlay.arrange();
+            overlay.reflow(dpi);
             SetFocus(root);
             Ok(overlay)
         }
     }
 
+    unsafe fn scaled_font(scale: f64) -> HFONT {
+        CreateFontW(
+            -(15.0 * scale) as i32,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            CLEARTYPE_QUALITY as u32,
+            0,
+            wide("Segoe UI").as_ptr(),
+        )
+    }
     unsafe fn create_code_controls(&mut self) {
         if self.path != 0 {
             return;
         }
         self.path = self.child(
             "EDIT",
-            &self.buffer.selected,
+            &self.buffer.selected.clone(),
             ES_AUTOHSCROLL as u32 | WS_BORDER,
             0,
             10,
@@ -422,7 +433,7 @@ impl Overlay {
     }
 
     unsafe fn child(
-        &self,
+        &mut self,
         class: &str,
         label: &str,
         style: u32,
@@ -448,6 +459,7 @@ impl Overlay {
             null(),
         );
         SendMessageW(hwnd, WM_SETFONT, self.font as usize, 1);
+        self.layout.push((hwnd, [x, y, w, h]));
         hwnd
     }
 
@@ -500,6 +512,7 @@ impl Overlay {
         self.more_components = self.catalog_omitted;
         self.selection_source = None;
         EnableWindow(self.open_location, 0);
+        self.mode = self.mode.next(Action::Choose);
         self.emit("capture");
         SetFocus(self.note);
     }
@@ -558,7 +571,11 @@ impl Overlay {
             }
             self.capture_generation = g;
         }
+        if data["send_failed"] == true {
+            self.mode = self.mode.next(Action::Failed);
+        }
         if data["resume"] == true {
+            self.mode = self.mode.next(Action::Sent).next(Action::Close);
             self.paused = false;
             self.visible = false;
             unsafe {
@@ -737,7 +754,20 @@ impl Overlay {
 
     pub(super) fn pump(&mut self, msg: &MSG, widgets: &HashMap<String, Widget>) -> bool {
         unsafe {
-            if self.visible && msg.message == WM_KEYDOWN && GetKeyState(VK_CONTROL as i32) < 0 {
+            if self.visible
+                && msg.message == WM_KEYDOWN
+                && GetKeyState(VK_CONTROL as i32) < 0
+                && GetKeyState(VK_MENU as i32) >= 0
+            {
+                if msg.wParam == VK_RETURN as usize
+                    && GetFocus() == self.note
+                    && !composing_at(self.note)
+                {
+                    if (msg.lParam as usize & (1 << 30)) == 0 {
+                        PostMessageW(self.panel, WM_COMMAND, SEND, self.send_note);
+                    }
+                    return true;
+                }
                 if msg.wParam == usize::from(b'I') {
                     self.cancel_capture();
                     self.refresh_catalog(widgets);
@@ -781,6 +811,7 @@ impl Overlay {
                         set_text(self.pause, "Resume app");
                     }
                     if !self.visible {
+                        self.mode = self.mode.next(Action::Close);
                         self.cancel_capture();
                         self.paused = false;
                         self.emit("pause");
@@ -913,6 +944,7 @@ impl Overlay {
                                 ),
                             );
                             self.cancel_capture();
+                            self.mode = self.mode.next(Action::Choose);
                             self.emit("capture");
                             SetFocus(self.note);
                             self.last_editor = self.note;
@@ -955,7 +987,9 @@ impl Overlay {
         }
         self.selecting = None;
         self.capturing = false;
-        ReleaseCapture();
+        if GetCapture() == self.root || GetCapture() == self.panel {
+            ReleaseCapture();
+        }
         set_text(self.capture, "Capture region");
         if self.visible {
             ShowWindow(self.panel, SW_SHOW);
@@ -972,6 +1006,7 @@ impl Overlay {
     }
 
     unsafe fn arm_capture(&mut self) {
+        self.mode = self.mode.next(Action::Open).next(Action::Start);
         self.capturing = true;
         self.selecting = None;
         ShowWindow(self.panel, SW_HIDE);
@@ -1004,6 +1039,69 @@ impl Overlay {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             InvalidateRect(self.outline, null(), 1);
+        }
+    }
+    pub(super) unsafe fn reflow(&mut self, dpi: u32) {
+        let mut available: RECT = std::mem::zeroed();
+        GetClientRect(self.root, &mut available);
+        let height = if self.advanced { HEIGHT } else { 350 };
+        let previous = self.scale;
+        self.scale = (dpi as f64 / 96.)
+            .min((available.right - 4).max(1) as f64 / WIDTH as f64)
+            .min((available.bottom - 4).max(1) as f64 / height as f64);
+        if (previous * 15.).round() != (self.scale * 15.).round() {
+            let font = Self::scaled_font(self.scale);
+            if font != 0 {
+                for &(hwnd, _) in &self.layout {
+                    SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+                }
+                DeleteObject(self.font);
+                self.font = font;
+            }
+        }
+        let s = |n: i32| (n as f64 * self.scale) as i32;
+        for &(hwnd, [x, y, w, h]) in &self.layout {
+            SetWindowPos(
+                hwnd,
+                0,
+                s(x),
+                s(y),
+                s(w).max(1),
+                s(h).max(1),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let mut pos: RECT = std::mem::zeroed();
+        GetWindowRect(self.panel, &mut pos);
+        let mut point = POINT {
+            x: pos.left,
+            y: pos.top,
+        };
+        ScreenToClient(self.root, &mut point);
+        SetWindowPos(
+            self.panel,
+            0,
+            point.x.clamp(0, (available.right - s(WIDTH)).max(0)),
+            point.y.clamp(0, (available.bottom - s(height)).max(0)),
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        self.arrange();
+    }
+    pub(super) unsafe fn check_capture(&mut self) {
+        if (self.selecting.is_some() || self.dragging.is_some())
+            && GetCapture() != self.root
+            && GetCapture() != self.panel
+        {
+            self.lost_capture();
+        }
+    }
+    pub(super) unsafe fn lost_capture(&mut self) {
+        if self.capturing || self.dragging.is_some() {
+            self.mode = self.mode.next(Action::Lost);
+            self.dragging = None;
+            self.cancel_capture();
         }
     }
     unsafe fn arrange(&self) {
@@ -1118,7 +1216,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
             if let Some(module) = o.selection_source.clone() {
                 o.advanced = true;
                 o.create_code_controls();
-                o.arrange();
+                o.reflow(windows_sys::Win32::UI::HiDpi::GetDpiForWindow(o.root).max(96));
                 set_text(o.path, &module);
                 o.request_source("selected_source", false);
             }
@@ -1131,7 +1229,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
                     o.request_source("code", false);
                 }
             }
-            o.arrange();
+            o.reflow(windows_sys::Win32::UI::HiDpi::GetDpiForWindow(o.root).max(96));
         }
         PAUSE => {
             o.paused = !o.paused;
@@ -1151,6 +1249,14 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
                 o.select_overlay();
                 o.emit("capture");
             }
+            if matches!(o.mode, Mode::Sending) {
+                return 0;
+            }
+            o.mode = o
+                .mode
+                .next(Action::Open)
+                .next(Action::Choose)
+                .next(Action::Send);
             o.emit("send");
         }
         PREVIEW => {
@@ -1169,6 +1275,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
             }
         }
         CLOSE => {
+            o.mode = o.mode.next(Action::Close);
             o.visible = false;
             o.paused = false;
             o.cancel_capture();
@@ -1197,6 +1304,54 @@ impl Drop for Overlay {
 mod source_control_tests {
     use super::*;
 
+    #[test]
+    fn programmatic_overlay_resume_clears_pending_scroll_input() {
+        let (outgoing, _events) = std::sync::mpsc::channel();
+        let mut state = window(
+            "Programmatic resume",
+            outgoing.clone(),
+            std::sync::Arc::new(std::sync::Mutex::new(Pending::default())),
+        )
+        .unwrap();
+        state.apply(parse(json!({"controls":[]})).unwrap()).unwrap();
+        let mut overlay = Overlay::new(state.hwnd, outgoing, 96).unwrap();
+        overlay.paused = true;
+        state.overlay = Some(overlay);
+        state.sync_overlay_pause();
+        state.wheel_remainder = 60;
+        state.motion.request(0, 100, 10, true);
+        state
+            .apply(parse(json!({"controls":[],"dev_overlay":{"resume":true}})).unwrap())
+            .unwrap();
+        let stopped = !state.motion.active() && state.wheel_remainder == 0;
+        unsafe {
+            let hwnd = state.hwnd;
+            MoveWindow(hwnd, 0, 0, 340, 235, 0);
+            let overlay = state.overlay.as_mut().unwrap();
+            set_text(overlay.note, "retained draft");
+            overlay.reflow(144);
+            for control in [overlay.pause, overlay.send_note, overlay.note] {
+                let mut r: RECT = std::mem::zeroed();
+                GetWindowRect(control, &mut r);
+                let mut bottom = POINT {
+                    x: r.right,
+                    y: r.bottom,
+                };
+                ScreenToClient(hwnd, &mut bottom);
+                let mut client: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut client);
+                assert!(
+                    bottom.x <= client.right
+                        && bottom.y <= client.bottom
+                        && r.right > r.left
+                        && r.bottom > r.top
+                );
+            }
+            assert_eq!(text(overlay.note), "retained draft");
+        }
+        destroy(state);
+        assert!(stopped, "resume left pending scroll input");
+    }
     #[test]
     fn inspector_control_chooses_exact_overlap_and_rejects_stale_catalog() {
         unsafe {

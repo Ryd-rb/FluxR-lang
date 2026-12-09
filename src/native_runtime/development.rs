@@ -1,5 +1,9 @@
 //! Macroquad input and presentation for the Rust development overlay.
+use crate::dev_overlay::interaction::{Action, Mode};
 use crate::dev_overlay::note_budget::NoteBudget;
+#[cfg(any(not(windows), test))]
+#[path = "development_note.rs"]
+mod portable_note;
 use crate::{
     dev_overlay::{Component, Config, Region, Session},
     structured::Value,
@@ -36,7 +40,10 @@ pub struct Panel {
     composer: Option<windows_note::Composer>,
     pub session: Session,
     key: KeyCode,
-    open: bool,
+    mode: Mode,
+    held_at_pause: u8,
+    #[cfg(not(windows))]
+    editor: portable_note::Editor,
     start: Option<(f32, f32)>,
     area: Option<Region>,
     note: String,
@@ -103,7 +110,10 @@ impl Panel {
             composer: None,
             session: Session::new(config, app, host, instructions),
             key,
-            open: false,
+            mode: Mode::Running,
+            held_at_pause: 0,
+            #[cfg(not(windows))]
+            editor: Default::default(),
             start: None,
             area: None,
             note: String::new(),
@@ -115,21 +125,44 @@ impl Panel {
         })
     }
     fn controls(&self) -> [Rect; 4] {
-        let w = screen_width();
-        let top = (screen_height() - 100.).max(0.);
-        let bar_y = if self.area.is_some() && self.start.is_none() {
-            top
-        } else {
-            screen_height() - 32.
-        };
+        Self::control_layout(
+            screen_width(),
+            screen_height(),
+            self.area.is_some() && self.start.is_none(),
+        )
+    }
+    fn control_layout(w: f32, h: f32, editing: bool) -> [Rect; 4] {
+        let w = w.max(1.);
+        let h = h.max(1.);
+        let bar = h.min(100.);
+        let top = h - bar;
+        let header = (bar * 0.32).min(32.);
+        let row = (bar - header).max(0.);
+        let send = (w * 0.28).min(94.);
+        let target = (w * 0.48).min(129.);
         [
-            Rect::new(0., top, w, 100.),
-            Rect::new(8., top + 35., (w - 106.).max(48.), 54.),
-            Rect::new((w - 94.).max(0.), top + 35., 86., 54.),
-            Rect::new((w - 129.).max(0.), bar_y, 124., 32.),
+            Rect::new(0., top, w, bar),
+            Rect::new(0., top + header, w - send, row),
+            Rect::new(w - send, top + header, send, row),
+            Rect::new(
+                w - target,
+                if editing { top } else { h - header },
+                target,
+                header,
+            ),
         ]
     }
+    /// Ignore keys held during annotation until their physical release.
+    pub fn gameplay_keys(&mut self, held: u8, consumed: bool) -> u8 {
+        if consumed {
+            self.held_at_pause |= held;
+        } else {
+            self.held_at_pause &= held;
+        }
+        held & !self.held_at_pause
+    }
     fn ask_keyboard(&mut self) {
+        self.mode = self.mode.next(Action::Choose);
         #[cfg(windows)]
         {
             if self.composer.is_none() {
@@ -238,7 +271,7 @@ impl Panel {
     ) {
         // A newly accepted presentation can retain the same simulation tick.
         self.presentation_generation = self.presentation_generation.wrapping_add(1);
-        if self.open {
+        if self.mode.open() {
             self.refresh_geometry(
                 draws,
                 labels,
@@ -287,7 +320,7 @@ impl Panel {
         font: Option<&Font>,
         tick: u64,
     ) -> bool {
-        if self.open {
+        if self.mode.open() {
             self.refresh_geometry(
                 draws,
                 labels,
@@ -323,7 +356,7 @@ impl Panel {
                 windows_note::Action::Cancel(note) => {
                     self.note = note;
                     self.composer = None;
-                    self.open = false;
+                    self.mode = self.mode.next(Action::Close);
                     self.start = None;
                     self.area = None;
                     return true;
@@ -334,17 +367,21 @@ impl Panel {
         };
         #[cfg(not(windows))]
         let native_submit = false;
-        if self.open && self.inspector.open && is_key_pressed(KeyCode::Escape) {
+        if self.mode.open() && self.inspector.open && is_key_pressed(KeyCode::Escape) {
             self.inspector.open = false;
             return true;
         }
-        if is_key_pressed(self.key) || (self.open && is_key_pressed(KeyCode::Escape)) {
+        if is_key_pressed(self.key) || (self.mode.open() && is_key_pressed(KeyCode::Escape)) {
             self.inspector.open = false;
             self.session.clear_selection();
-            self.open = !self.open;
+            self.mode = self.mode.next(if self.mode.open() {
+                Action::Close
+            } else {
+                Action::Open
+            });
             self.outcomes.close_view();
             self.start = None;
-            if self.open {
+            if self.mode.open() {
                 self.area = None;
                 self.overlay_target = false;
                 self.status.clear();
@@ -367,7 +404,7 @@ impl Panel {
             while get_char_pressed().is_some() {}
             return true;
         }
-        if !self.open {
+        if !self.mode.open() {
             if pressed && self.session.config.history_limit > 0 {
                 let p = Region {
                     x: point.0,
@@ -456,9 +493,20 @@ impl Panel {
                 self.ask_keyboard();
             } else {
                 self.session.clear_selection();
+                self.mode = self.mode.next(Action::Start);
                 self.start = Some(point);
                 self.status.clear();
             }
+        }
+        if self.start.is_some()
+            && !pressed
+            && !is_mouse_button_down(MouseButton::Left)
+            && !is_mouse_button_released(MouseButton::Left)
+        {
+            self.mode = self.mode.next(Action::Lost);
+            self.start = None;
+            self.area = None;
+            self.status = "Selection cancelled. Select a component or drag a new region.".into();
         }
         if let Some(a) = self.start {
             let b = (
@@ -478,18 +526,8 @@ impl Panel {
         }
         if self.area.is_some() && self.start.is_none() {
             #[cfg(not(windows))]
-            {
-                if is_key_pressed(KeyCode::Backspace) {
-                    self.note.pop();
-                    self.status.clear();
-                }
-                while let Some(c) = get_char_pressed() {
-                    if !c.is_control() {
-                        self.note.push(c);
-                        self.status.clear();
-                    }
-                }
-            }
+            self.editor
+                .input(&mut self.note, ctrl && is_key_pressed(KeyCode::Enter));
             #[cfg(windows)]
             if submit
                 && !native_submit
@@ -500,7 +538,7 @@ impl Panel {
             #[cfg(windows)]
             let enter = false;
             #[cfg(not(windows))]
-            let enter = is_key_pressed(KeyCode::Enter);
+            let enter = ctrl && is_key_pressed(KeyCode::Enter);
             if submit || enter {
                 let budget = NoteBudget::new(&self.note, self.session.config.note_limit);
                 if !budget.valid() {
@@ -512,6 +550,7 @@ impl Panel {
                 } else {
                     "app"
                 };
+                self.mode = self.mode.next(Action::Send);
                 match self
                     .session
                     .submit_selection(self.area.unwrap(), &self.note, target)
@@ -520,8 +559,12 @@ impl Panel {
                         self.outcomes
                             .record("Report saved".into(), &path.display().to_string());
                         self.note.clear();
+                        #[cfg(not(windows))]
+                        {
+                            self.editor = Default::default();
+                        }
                         self.area = None;
-                        self.open = false;
+                        self.mode = self.mode.next(Action::Sent);
                         self.overlay_target = false;
                         self.status = "Report sent".into();
                         #[cfg(windows)]
@@ -530,6 +573,7 @@ impl Panel {
                         }
                     }
                     Err(e) => {
+                        self.mode = self.mode.next(Action::Failed);
                         self.outcomes.record("Report delivery failed".into(), &e);
                         self.status = e;
                         #[cfg(windows)]
@@ -543,15 +587,15 @@ impl Panel {
         true
     }
     pub fn draw(&self) {
-        if !self.outcomes.showing(self.open) {
+        if !self.outcomes.showing(self.mode.open()) {
             return;
         }
         push_camera_state();
         set_default_camera();
-        if self.open {
+        if self.mode.open() {
             self.draw_annotation();
         }
-        self.outcomes.draw(self.open);
+        self.outcomes.draw(self.mode.open());
         pop_camera_state();
     }
     fn draw_annotation(&self) {
@@ -622,9 +666,13 @@ impl Panel {
                 editor.h,
                 Color::from_rgba(40, 56, 65, 255),
             );
-            let mut from = self.note.len();
+            #[cfg(not(windows))]
+            let display = self.editor.display(&self.note);
+            #[cfg(windows)]
+            let display = &self.note;
+            let mut from = display.len();
             let mut width = 0.;
-            for (i, c) in self.note.char_indices().rev().take(512) {
+            for (i, c) in display.char_indices().rev().take(512) {
                 width += measure_text(c.encode_utf8(&mut [0; 4]), None, 18, 1.).width;
                 if width > editor.w - 20. {
                     break;
@@ -635,7 +683,7 @@ impl Panel {
                 if self.note.is_empty() {
                     "Type your request…"
                 } else {
-                    &self.note[from..]
+                    &display[from..]
                 },
                 editor.x + 8.,
                 editor.y + 32.,
@@ -671,7 +719,7 @@ impl Panel {
         self.game.selected.take()
     }
     pub fn is_open(&self) -> bool {
-        self.open
+        self.mode.open()
     }
     pub fn progress(&mut self, title: &str, detail: &str) {
         self.outcomes.record(title.into(), detail);
@@ -719,7 +767,7 @@ mod tests {
             let mut meshes = mesh::Catalog::transaction_fixture();
             let draws = [Variant(0, Some(I64(0).into()))];
             let mut panel = Panel::new("test".into(), "native", String::new()).unwrap();
-            panel.open = true;
+            panel.mode = Mode::Selecting;
             let mut observed_widths = Vec::new();
             for side in [640., 320., 640.] {
                 request_new_screen_size(side, side);
@@ -779,8 +827,8 @@ mod tests {
                 assert!(!panel.input(&draw, &[], None, 7));
                 panel.draw();
                 assert!(unsafe { get_internal_gl().quad_gl.is_depth_test_enabled() });
-                assert!(!panel.open);
-                panel.open = true;
+                assert!(!panel.mode.open());
+                panel.mode = Mode::Selecting;
                 panel.refresh_geometry(&draw, &[], None, InspectionGeometry::current(7, 1));
                 panel
                     .inspector
@@ -795,6 +843,27 @@ mod tests {
         assert!(complete.load(Ordering::SeqCst));
     }
 
+    #[test]
+    fn small_controls_and_held_game_keys_follow_pause_edges() {
+        for (w, h) in [(240., 120.), (180., 64.), (1440., 900.)] {
+            let [_, editor, send, cancel] = Panel::control_layout(w, h, true);
+            for r in [editor, send, cancel] {
+                assert!(r.x >= 0. && r.y >= 0. && r.x + r.w <= w && r.y + r.h <= h && r.h > 0.);
+            }
+            assert!(editor.x + editor.w <= send.x);
+        }
+        let mut panel = Panel::new("test".into(), "game", String::new()).unwrap();
+        for (held, paused, want) in [
+            (1, false, 1),
+            (3, true, 0),
+            (3, false, 0),
+            (1, false, 0),
+            (0, false, 0),
+            (1, false, 1),
+        ] {
+            assert_eq!(panel.gameplay_keys(held, paused), want);
+        }
+    }
     #[test]
     fn inspection_geometry_tracks_resize_dpi_and_presentation_without_ticking() {
         let point = |x, y, z| Record(vec![I64(x), I64(y), I64(z)].into());

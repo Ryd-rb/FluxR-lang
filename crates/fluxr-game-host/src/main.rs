@@ -10,13 +10,15 @@ fn emit(event: &str, data: serde_json::Value) {
     );
 }
 
-fn physical_input(previous_held: u64) -> fluxr_game_host::input::InputSnapshot {
-    let held = fluxr_game_host::live_input::KEY_CODES
+fn physical_keys() -> u8 {
+    fluxr_game_host::live_input::KEY_CODES
         .iter()
         .enumerate()
         .fold(0u8, |mask, (n, key)| {
             mask | ((is_key_down(*key) as u8) << n)
-        });
+        })
+}
+fn read_input(held: u8, previous_held: u64) -> fluxr_game_host::input::InputSnapshot {
     let (x, y) = mouse_position();
     fluxr_game_host::live_input::snapshot(held, previous_held, [x.to_bits(), y.to_bits()])
 }
@@ -95,6 +97,7 @@ async fn run_frames(
                 simulation.world().tick(),
             );
             if consumed || control_pending {
+                panel.gameplay_keys(physical_keys(), true);
                 let command = panel.take_game_command();
                 let control = if control_pending && !panel.is_open() {
                     Some(interactive::ControlInput::Cancel)
@@ -135,9 +138,12 @@ async fn run_frames(
             return Ok(Segment::Closed(true));
         }
         let now = std::time::Instant::now();
+        let held = physical_keys();
+        #[cfg(fluxr_dev_overlay)]
+        let held = panel.gameplay_keys(held, false);
         let outcome = simulation.advance_realtime(
             now.duration_since(previous),
-            physical_input(simulation.input().held),
+            read_input(held, simulation.input().held),
             effects,
         );
         previous = now;
@@ -229,7 +235,7 @@ async fn replay_rendered(
         next_frame().await;
     }
     for (n, recorded) in trace.inputs.iter().enumerate() {
-        let input = input::authoritative(recorded, || physical_input(0));
+        let input = input::authoritative(recorded, || read_input(physical_keys(), 0));
         let result = simulation.step(&[input], &mut effects);
         emit("tick_completed", json!(&result));
         if let Some(fault) = result.fault {

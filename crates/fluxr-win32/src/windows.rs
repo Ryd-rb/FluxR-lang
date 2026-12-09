@@ -66,16 +66,16 @@ fn enter_shortcut(
     !composing && !alt && (ctrl || designated && shift == shift_enter)
 }
 fn composing(w: &Widget) -> bool {
+    w.surface.ime.get() || composing_at(w.hwnd)
+}
+fn composing_at(hwnd: HWND) -> bool {
     unsafe {
-        if w.surface.ime.get() {
-            return true;
-        }
-        let context = ImmGetContext(w.hwnd);
+        let context = ImmGetContext(hwnd);
         if context == 0 {
             return false;
         }
         let active = ImmGetCompositionStringW(context, GCS_COMPSTR, std::ptr::null_mut(), 0) > 0;
-        ImmReleaseContext(w.hwnd, context);
+        ImmReleaseContext(hwnd, context);
         active
     }
 }
@@ -265,6 +265,8 @@ struct State {
     overlay: Option<Box<overlay::Overlay>>,
     #[cfg(fluxr_dev_overlay)]
     overlay_config: Option<Value>,
+    #[cfg(fluxr_dev_overlay)]
+    pause_edges: overlay::interaction::PauseEdges,
     hwnd: HWND,
     widgets: HashMap<String, Widget>,
     order: Vec<String>,
@@ -828,13 +830,27 @@ impl State {
         }
         Ok(())
     }
+    #[cfg(fluxr_dev_overlay)]
+    fn sync_overlay_pause(&mut self) {
+        let paused = self.overlay.as_ref().is_some_and(|o| o.paused());
+        if self.pause_edges.changed(paused) {
+            self.cancel_touch();
+            self.stop_motion();
+            self.wheel_remainder = 0;
+            self.gamepad.reset();
+        }
+    }
     fn apply_inner(&mut self, f: Frame) -> Result<()> {
+        #[cfg(fluxr_dev_overlay)]
+        self.sync_overlay_pause();
         #[cfg(fluxr_dev_overlay)]
         if let Some(overlay) = &mut self.overlay {
             overlay.configure(&f.dev_overlay);
         } else if let Some(config) = &mut self.overlay_config {
             overlay::retain_config(config, &f.dev_overlay);
         }
+        #[cfg(fluxr_dev_overlay)]
+        self.sync_overlay_pause();
         unsafe {
             if f.close {
                 PostQuitMessage(0);
@@ -2547,6 +2563,13 @@ impl State {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    #[cfg(fluxr_dev_overlay)]
+    if matches!(msg, WM_CAPTURECHANGED | WM_CANCELMODE) {
+        // ReleaseCapture can synchronously re-enter this procedure. Consume the signal
+        // on the next owner turn, after the current Overlay borrow ends.
+        PostMessageW(hwnd, overlay::CAPTURE_LOST, 0, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
     // Delegation must happen without a State borrow or reentrancy guard:
     // DefWindowProc(WM_WINDOWPOSCHANGED) synchronously dispatches WM_SIZE.
     if !matches!(
@@ -2581,6 +2604,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
     let s = &mut *ptr;
     match msg {
         WM_ACTIVATEAPP => {
+            #[cfg(fluxr_dev_overlay)]
+            if wp == 0
+                && let Some(o) = &mut s.overlay
+            {
+                o.lost_capture();
+            }
             s.gamepad.reset();
             if s.gamepad_enabled && wp != 0 {
                 SetTimer(hwnd, GAMEPAD_TIMER, 33, None);
@@ -2597,6 +2626,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
             0
         }
         WM_SIZE => {
+            #[cfg(fluxr_dev_overlay)]
+            if let Some(o) = &mut s.overlay {
+                o.reflow(s.dpi);
+            }
             s.follow_on_layout = s.layout_mode == Some(Layout::Conversation)
                 && s.follow_tail
                 && s.follow_intent
@@ -2684,6 +2717,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
                 s.anchor = s.visible_anchor();
             }
             s.dpi = (wp & 0xffff) as u32;
+            #[cfg(fluxr_dev_overlay)]
+            if let Some(o) = &mut s.overlay {
+                o.reflow(s.dpi);
+            }
             s.refresh_theme(dark::high_contrast(), true);
             let r = &*(lp as *const RECT);
             SetWindowPos(
@@ -2898,6 +2935,8 @@ fn window_with_palette(
             overlay: None,
             #[cfg(fluxr_dev_overlay)]
             overlay_config: None,
+            #[cfg(fluxr_dev_overlay)]
+            pause_edges: Default::default(),
             hwnd,
             widgets: HashMap::new(),
             order: Vec::new(),
@@ -2958,7 +2997,10 @@ fn window_with_palette(
 fn destroy(mut s: Box<State>) {
     unsafe {
         #[cfg(fluxr_dev_overlay)]
-        s.overlay.take();
+        {
+            s.overlay.take();
+            s.sync_overlay_pause();
+        }
         s.cancel_touch();
         SetWindowLongPtrW(s.hwnd, GWLP_USERDATA, 0);
         KillTimer(s.hwnd, SCROLL_TIMER);
@@ -3020,6 +3062,8 @@ pub(super) fn run(
         let mut msg = std::mem::zeroed::<MSG>();
         let mut result = Ok(());
         loop {
+            #[cfg(fluxr_dev_overlay)]
+            s.sync_overlay_pause();
             let n = GetMessageW(&mut msg, 0, 0, 0);
             if n == 0 {
                 break;
@@ -3030,6 +3074,12 @@ pub(super) fn run(
             }
             #[cfg(fluxr_dev_overlay)]
             {
+                if msg.message == overlay::CAPTURE_LOST {
+                    if let Some(o) = &mut s.overlay {
+                        o.check_capture();
+                    }
+                    continue;
+                }
                 // Windows translates Ctrl+Break to VK_CANCEL. Consume the
                 // initial press only when a live trial accepts cancellation.
                 if msg.message == WM_KEYDOWN
@@ -3055,22 +3105,13 @@ pub(super) fn run(
                         }
                     }
                 }
-                let (consumed, panel, pause_changed) = if let Some(overlay) = &mut s.overlay {
-                    let paused = overlay.paused();
+                let (consumed, panel) = if let Some(overlay) = &mut s.overlay {
                     let consumed = overlay.pump(&msg, &s.widgets);
-                    (
-                        consumed,
-                        overlay.owns(msg.hwnd).then(|| overlay.panel()),
-                        paused != overlay.paused(),
-                    )
+                    (consumed, overlay.owns(msg.hwnd).then(|| overlay.panel()))
                 } else {
-                    (false, None, false)
+                    (false, None)
                 };
-                if pause_changed {
-                    s.cancel_touch();
-                    s.stop_motion();
-                    s.gamepad.reset();
-                }
+                s.sync_overlay_pause();
                 if consumed {
                     continue;
                 }

@@ -1,0 +1,107 @@
+[
+  {
+    "name": "keyboard request",
+    "events": [
+      "open",
+      "choose",
+      "send",
+      "sent"
+    ],
+    "phases": [
+      "selecting",
+      "editing",
+      "sending",
+      "running"
+    ]
+  },
+  {
+    "name": "draft after failure",
+    "events": [
+      "open",
+      "start",
+      "choose",
+      "send",
+      "failed",
+      "lost",
+      "close",
+      "open"
+    ],
+    "phases": [
+      "selecting",
+      "selecting",
+      "editing",
+      "sending",
+      "editing",
+      "editing",
+      "running",
+      "selecting"
+    ]
+  },
+  {
+    "name": "pointer loss and repeat",
+    "events": [
+      "repeat",
+      "open",
+      "repeat",
+      "start",
+      "lost",
+      "choose",
+      "lost",
+      "close",
+      "repeat"
+    ],
+    "phases": [
+      "running",
+      "selecting",
+      "selecting",
+      "selecting",
+      "selecting",
+      "editing",
+      "editing",
+      "running",
+      "running"
+    ]
+  },
+  {
+    "name": "late result after disposal",
+    "events": [
+      "open",
+      "choose",
+      "send",
+      "dispose",
+      "failed",
+      "sent"
+    ],
+    "phases": [
+      "selecting",
+      "editing",
+      "sending",
+      "running",
+      "running",
+      "running"
+    ]
+  },
+  {
+    "name": "reselect while editing",
+    "events": [
+      "open",
+      "choose",
+      "start",
+      "choose",
+      "open",
+      "send",
+      "repeat",
+      "failed"
+    ],
+    "phases": [
+      "selecting",
+      "editing",
+      "selecting",
+      "editing",
+      "editing",
+      "sending",
+      "sending",
+      "editing"
+    ]
+  }
+]

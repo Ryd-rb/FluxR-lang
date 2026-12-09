@@ -821,6 +821,9 @@ impl Desktop {
             frame["dev_overlay"]["source_load"] = reply;
         }
         frame["dev_overlay"]["resume"] = json!(resume);
+        if action == "send" {
+            frame["dev_overlay"]["send_failed"] = json!(!resume);
+        }
         Ok(frame)
     }
     fn start_preview(

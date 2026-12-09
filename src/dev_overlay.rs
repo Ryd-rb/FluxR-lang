@@ -11,6 +11,7 @@ mod browser;
 
 pub const MAX_COMPONENTS: usize = 512;
 pub mod inspection;
+pub mod interaction;
 pub(crate) mod note_budget;
 pub mod protocol;
 const PROMPT: &str = "Use the selected components and their recent events to understand the user's request. When applicable, inject a small checked FluxR change into this running session, inspect the receipt and visible result, then iterate. Consolidate the accepted feature or bug fix in the authored source and verify it. For an overlay request, edit the development overlay itself. Keep development tools out of release builds.";
