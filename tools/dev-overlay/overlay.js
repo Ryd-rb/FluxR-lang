@@ -1,6 +1,14 @@
 import { DevelopmentOverlay } from '/pkg/fluxr.js';
 
 const endpoint = '/__fluxr/';
+function diagnostic(cause, fallback) {
+    try {
+        const message = String(cause);
+        if (message.trim()) return message;
+    } catch {}
+    return fallback;
+}
+
 async function api(path, body) {
     const response = await fetch(
         endpoint + path,
@@ -153,14 +161,24 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             if (!receipt) {
                 const patch = await api(session + '/preview');
                 if (patch) {
-                    let error;
+                    let accepted = false, error;
                     try {
                         await apply(patch.source);
-                        if (vm.paused()) frozen = components();
+                        accepted = true;
                     } catch (e) {
-                        error = String(e);
+                        error = diagnostic(e, 'Preview application rejected without a diagnostic.');
                     }
-                    receipt = { attempt: patch.attempt, accepted: !error, error };
+                    // Retain the application outcome until its receipt is acknowledged.
+                    // Inspection observes a committed candidate; failure cannot undo it.
+                    receipt = { attempt: patch.attempt, accepted, error };
+                    if (accepted && vm.paused()) {
+                        try {
+                            frozen = await components();
+                        } catch (e) {
+                            status.textContent = 'Preview applied; component inspection warning: ' +
+                                diagnostic(e, 'Component inspection failed without a diagnostic.');
+                        }
+                    }
                 }
             }
             if (receipt) {
