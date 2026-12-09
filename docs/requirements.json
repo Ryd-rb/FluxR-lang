@@ -13,6 +13,44 @@
     "release_policy": "Compile the overlay only for Cargo development profiles. Keep its browser adapter outside deployed web assets.",
     "qualification_completion": false
   },
+  "integrated_game_workflow": {
+    "contract": "docs/game-integration-v1.md",
+    "inventory": "docs/game-integration-v1.json",
+    "status": "Windows x64 scoped product acceptance",
+    "independent_of_roadmap_task_ids": true,
+    "mandatory_prerequisites": 27,
+    "conditional_prerequisites_deferred": [
+      "FLX-011",
+      "FLX-029",
+      "FLX-030",
+      "FLX-031"
+    ],
+    "source_notation": 1,
+    "semantic_version": 2,
+    "game_abi": "fluxr-game-abi-v1",
+    "authoring_protocol": "fluxr-game-authoring-v1",
+    "tools_protocol": "fluxr-game-agent-tools-v1",
+    "state_schema": "relay-yard@v1; explicit tested migration to relay-yard@v2",
+    "host_sha256": "2624e5aecafb8bcba73d463b7288427c1ce8d006ed7ac133c67738ce8fe393c0",
+    "ordinary_iteration": "Prebuilt host; checked bodies and supported assets; no Cargo/rustc; native capability changes need a separately qualified host build",
+    "validation": [
+      "Four authenticated fixture clients / one guarded host; gameplay/sealed traces/fork/quota/tasks/CAS/rejection/migration/assets/normal EOF",
+      "Full source-bound headless and rendered product gates; non-image render contracts",
+      "Released readers, canonical encodings, first-trap/resource behavior, retained/source-bound native identities",
+      "Identical issued ZIP clean/sentinel Server Core evidence reused from FLX-026",
+      "FLX-028: 4/4 independently graded real-author suites, matched reference/candidate gameplay outcomes"
+    ],
+    "unqualified": [
+      "Other OS/architectures/devices",
+      "New clean-guest four-client run",
+      "Fresh human keyboard/visual acceptance",
+      "Causal single/multi-agent speedup",
+      "Matched Rust authoring and universal token ratio",
+      "Physical-display latency",
+      "Hostile native sandbox/hard preemption"
+    ],
+    "broader_qualification_completion": false
+  },
   "source_language": {
     "header": "fluxr 1",
     "project_format": "fluxr-project-v1",
@@ -20,7 +58,7 @@
     "checked_builders": "Current source supports bounded raw UTF-8 byte strings and grouped calls with explicit accumulator functions. Project check/build admission and inventories use the Rust frontend-v1 contract with an explicitly supplied compiler. Legacy Python projections remain unchecked; see docs/frontend-v1.md and the shared frontend corpus.",
     "checked_utf8_literals": "Current-source utf8 JSON-string notation lowers to bounded ordinary list uint byte constants. Rust and Python readers, portable metering, canonical artifacts and legacy compatibility are covered by tests/unified_utf8.rs and tests/test_unified_utf8.py; no new string runtime type or completed qualification scope.",
     "checked_entry_bundles": "SourceDocument::compile_entry_modules links reachable argument-only free functions across checked source documents. Each entry retains independent VM limits and host requirements. See tests/entry_modules.rs.",
-    "checked_body_edits": "Current-source body edits adapt AH1, CheckedChange and VersionedSnapshot with exact source/native/compiler pins, unchanged declarations, non-widening capability requirements, bounded FLX-009 reports and deterministic dependency conflicts. See docs/current-source-edits-v1.md and tests/current_source_edits.rs. Candidates require downstream host safe-point/state policy and VersionedProgram activation; no completed game qualification scope or release-repository parity claim.",
+    "checked_body_edits": "Current-source body edits adapt AH1, CheckedChange and VersionedSnapshot with exact source/native/compiler pins, unchanged declarations, non-widening capabilities, bounded diagnostics and dependency conflicts. The game coordinator supplies safe-point publication and explicit state policy. See docs/current-source-edits-v1.md and docs/game-integration-v1.md. This scoped game acceptance does not complete the broader 124-task roadmap.",
     "legacy_codecs": [
       "FA1",
       "compact",

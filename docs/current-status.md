@@ -1,6 +1,32 @@
 # Implementation scope and open qualification
 
-The pack supplies current source, build inputs, tests, examples and implementation contracts for integration. **All 124 full tasks and 12 qualification scopes remain planned.** A source feature being present, a passing local check, and complete product acceptance are distinct states. Packaging cleanup grants no additional runtime, platform, performance or release claim.
+The source pack's broader **124 full tasks and 12 qualification scopes remain planned**; their IDs are separate from the December FLX backlog. The [integrated game workflow](game-integration-v1.md) now records scoped Windows x64 product acceptance for that backlog, including issued packages and final integration checks. A source feature, a passing local check and a fully qualified platform remain distinct. This does not complete the broader roadmap.
+
+## Integrated game product
+
+The accepted mandatory FLX work delivers the prebuilt Relay Yard host, generated
+26-service game API, deterministic simulation, bounded resumable tasks and
+nonblocking tickets, authenticated isolated worlds, revision-checked body edits,
+safe-point publication, explicit migration/checkpoint/rollback, semantic asset
+replacement, diagnostics and inspection. The [accepted task inventory](game-integration-v1.json)
+binds each prerequisite to its commit/evidence. The final four-client scenario
+uses the issued ZIP's exact host and game, preserves PID/executable identity,
+checks rejection/recovery and requires normal EOF with zero active children.
+The complete product profile independently exercises headless and actual
+non-image render/audio contracts. [Distribution v1](game-distribution-v1.md)
+retains the clean offline Server Core and local Windows desktop gates separately.
+
+[FLX-028 measurements](game-agent-benchmark-v1-results.md) show 4/4 independently
+accepted real-author suites and matched baseline/candidate gameplay outcomes;
+they do not establish causal speedup, physical edit-to-display latency or a
+matched Rust authoring ratio. FLX-011/029/030/031 are evidence-based deferrals:
+new preparation cache, general native f32, math/collection helpers and script
+syntax remain unimplemented, each with a concrete future trigger in the
+[final contract](game-integration-v1.md). Existing explicit task machines remain
+available. Linux/macOS, other architectures/devices and fresh human keyboard or
+visual qualification remain open. Native-capability changes require a separate
+qualified host build. Full identity, compatibility and known scope limits remain
+part of the downstream contract.
 
 ## Current architecture
 
@@ -20,8 +46,10 @@ checked composition and VersionedProgram captures. It exposes bounded context
 and conflict reports, a prebuilt CLI inspection command and an executable
 conflict/refresh example. Local semantic tests cover legacy byte equivalence,
 identity and dependency fencing, source round trips and capability preservation.
-World safe-point publication, state coupling and release-repository parity remain
-downstream integration work; this does not complete a qualification scope.
+The game coordinator now supplies world safe-point publication and explicit
+state coupling; see the integrated game contract. Paired publication receipts
+establish public/private shared-file parity separately; the adapter alone does
+not complete a broader qualification scope.
 
 The Rust embedding API can link checked free functions across source documents with `SourceDocument::compile_entry_modules`. Each public entry receives its own compiled module and transitive host signature set. The bundle profile accepts explicit arguments, limits aggregate source and symbol counts, and compiles the reachable bodies under the ordinary VM limits.
 

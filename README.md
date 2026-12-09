@@ -18,6 +18,22 @@ edits through the [body-edit adapter](docs/current-source-edits-v1.md). It retai
 AH1 and collaboration conflict rules and returns epoch-bound candidates for a
 host coordinator; it does not activate game state.
 
+## Prebuilt game and agent workflow
+
+The [integrated Relay Yard workflow](docs/game-integration-v1.md) uses the issued
+Windows x64 host for checked gameplay and asset edits, bounded tasks, isolated
+experiments, safe-point publication, explicit state migration and recovery.
+The [distribution guide](docs/game-distribution-v1.md) covers ZIP installation
+and offline use without Python, Cargo or rustc. Headless and desktop packages
+have separate qualification gates. Four fixture clients share one unchanged
+host; [real-author measurements](docs/game-agent-benchmark-v1-results.md) report
+four completed independently graded suites with their limitations.
+
+The [capability matrix and accepted task inventory](docs/game-integration-v1.md)
+preserve untested platforms/device/human gates and the four measured optional
+deferrals. Native engine or capability changes require a separate host build.
+This scoped FLX pack acceptance does not complete the broader 124-task roadmap.
+
 ## Build and run
 
 In a development build, press **F12** in a graphical host to pause, mark an

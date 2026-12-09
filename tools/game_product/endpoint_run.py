@@ -39,9 +39,9 @@ class BoundedLedger:
 
 
 class Run:
-    def __init__(self, binary, digest, output, run_id):
+    def __init__(self, binary, digest, output, run_id, *, game=None):
         self.output, self.run_id = output, run_id
-        self.game = ROOT / "examples/games/arena"
+        self.game = Path(game) if game is not None else ROOT / "examples/games/arena"
         self.client = load_client(ROOT / "crates/fluxr-game-host/examples/authoring/client.py")
         credentials = {f"fixture_{n}": secrets.token_urlsafe(32) for n in range(4)}
         self.config = output / "private-config.json"
