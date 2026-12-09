@@ -77,6 +77,16 @@ fn interactive_preview_keeps_tick_and_state_until_the_next_checked_frame() {
     c.interactive_preview(request("ret 8"), [2; 32], &mut effects)
         .unwrap();
     let after = c.generation();
+    let old = fluxr_game_host::publication::overlay_snapshot(before.world.pin()).unwrap();
+    let live = fluxr_game_host::publication::overlay_snapshot(after.world.pin()).unwrap();
+    assert_eq!(old.code.generation + 1, live.code.generation);
+    assert_ne!(old.code.source_sha256, live.code.source_sha256);
+    assert_eq!(old.code.native_digest, live.code.native_digest);
+    assert_eq!(old.code.compiler_sha256, live.code.compiler_sha256);
+    assert_eq!(
+        live.code.source_sha256,
+        after.world.pin().code_revision.modules[0].source_sha256
+    );
     assert_eq!(before.world.state(), after.world.state());
     assert_eq!(before.world.tick(), after.world.tick());
     let result = c

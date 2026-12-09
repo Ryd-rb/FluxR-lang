@@ -95,6 +95,8 @@ pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 pub struct Application {
     #[cfg(fluxr_dev_overlay)]
     source_path: PathBuf,
+    #[cfg(fluxr_dev_overlay)]
+    source_digest: Option<String>,
     module: Module,
     window: WindowRequest,
     labels: Vec<String>,
@@ -112,6 +114,29 @@ pub struct Application {
 }
 
 impl Application {
+    /// Compile the exact assembled compact source and retain its development identity.
+    pub fn load_source(
+        path: &Path,
+        read_source: impl FnOnce(&Path) -> Result<String>,
+    ) -> Result<Self> {
+        #[cfg(fluxr_dev_overlay)]
+        let mut digest = None;
+        let app = Self::load(path, |path| {
+            let source = read_source(path)?;
+            let module = Module::compile_compact(&source)?;
+            #[cfg(fluxr_dev_overlay)]
+            {
+                digest = Some(crate::dev_overlay::protocol::sha256(source.as_bytes()));
+            }
+            Ok(module)
+        })?;
+        #[cfg(fluxr_dev_overlay)]
+        let app = Self {
+            source_digest: digest,
+            ..app
+        };
+        Ok(app)
+    }
     pub fn load(path: &Path, load_module: impl FnOnce(&Path) -> Result<Module>) -> Result<Self> {
         let manifest: Manifest = serde_json::from_slice(&read(path, 16384)?)?;
         let mut frame_limits = Limits::default();
@@ -208,6 +233,8 @@ impl Application {
             })
             .transpose()?;
         Ok(Self {
+            #[cfg(fluxr_dev_overlay)]
+            source_digest: None,
             #[cfg(fluxr_dev_overlay)]
             source_path: std::path::absolute(child(root, &manifest.program)?)?,
             module,
@@ -347,6 +374,8 @@ impl Application {
                     Connections {
                         #[cfg(fluxr_dev_overlay)]
                         source_path: self.source_path,
+                        #[cfg(fluxr_dev_overlay)]
+                        source_digest: self.source_digest,
                         inspector: inspector.clone(),
                         service: if peer.is_none() { self.service } else { None },
                         peer,
@@ -539,6 +568,8 @@ impl Program {
 struct Connections {
     #[cfg(fluxr_dev_overlay)]
     source_path: PathBuf,
+    #[cfg(fluxr_dev_overlay)]
+    source_digest: Option<String>,
     inspector: Option<Rc<inspection::Inspection>>,
     service: Option<Service>,
     peer: Option<Peer>,
@@ -556,6 +587,8 @@ async fn run_frames(
     let Connections {
         #[cfg(fluxr_dev_overlay)]
         source_path,
+        #[cfg(fluxr_dev_overlay)]
+        source_digest,
         inspector,
         mut service,
         peer,
@@ -569,6 +602,25 @@ async fn run_frames(
     let mut panel=super::development::Panel::new(source_path.display().to_string(),"native application",
         "Send the complete checked compact module assembled from the program manifest. Preserve its interface. A preview is evaluated against the current state before activation.".into())?;
     #[cfg(fluxr_dev_overlay)]
+    let mut snapshot = if panel.session.config.preview_protocol == 2 {
+        use crate::dev_overlay::{HostSnapshot, executable_digest, protocol::*};
+        Some(HostSnapshot {
+            code: CodePin {
+                generation: 1,
+                source_sha256: source_digest
+                    .ok_or("Version 2 requires loading the authored source")?,
+                native_digest: sha256(b"fluxr-native-bindings-v1\0"),
+                compiler_sha256: executable_digest()?,
+            },
+            module: None,
+            state_revision: None,
+            presentation: None,
+            format: PayloadFormat::ModuleSource,
+        })
+    } else {
+        None
+    };
+    #[cfg(fluxr_dev_overlay)]
     let mut last_input = None;
     #[cfg(fluxr_dev_overlay)]
     let mut last_draws = Arc::new(Vec::new());
@@ -577,21 +629,45 @@ async fn run_frames(
     loop {
         #[cfg(fluxr_dev_overlay)]
         {
-            let result = panel.session.poll_patch(|source| {
-                let mut frame = preview::PreviewFrame {
-                    program: &mut program,
-                    state: &state,
-                    labels,
-                    font,
-                    mixer: mixer.as_deref_mut(),
-                    meshes,
-                    geometry_key: &mut geometry_key,
-                };
-                frame
-                    .apply(source, last_input.as_ref())
-                    .map(|draws| last_draws = draws)
-                    .map_err(|e| e.to_string())
+            if let Some(snapshot) = &mut snapshot {
+                snapshot.state_revision = Some(index.to_string());
+                panel.session.bind_report(snapshot.clone());
+            }
+            let live = snapshot.clone();
+            let result = panel.session.patch_ready().then(|| {
+                panel.session.apply_candidate(
+                    |_| live.ok_or_else(|| "Missing application identity".into()),
+                    |source, _| {
+                        let next = snapshot
+                            .as_ref()
+                            .map(|s| crate::dev_overlay::protocol::next_counter(s.code.generation))
+                            .transpose()?;
+                        let mut frame = preview::PreviewFrame {
+                            program: &mut program,
+                            state: &state,
+                            labels,
+                            font,
+                            mixer: mixer.as_deref_mut(),
+                            meshes,
+                            geometry_key: &mut geometry_key,
+                        };
+                        frame
+                            .apply(source, last_input.as_ref())
+                            .map(|draws| last_draws = draws)
+                            .map_err(|e| e.to_string())?;
+                        if let (Some(s), Some(next)) = (&mut snapshot, next) {
+                            s.code.generation = next;
+                            s.code.source_sha256 =
+                                crate::dev_overlay::protocol::sha256(source.as_bytes());
+                            s.presentation = None;
+                        }
+                        Ok(snapshot.as_ref().map(|s| s.code.clone()))
+                    },
+                )
             });
+            if let Some(s) = &snapshot {
+                panel.session.bind_report(s.clone());
+            }
             if let Some(result) = result {
                 if result.is_ok() {
                     panel.update_components(&last_draws, labels, font, index);
@@ -608,6 +684,11 @@ async fn run_frames(
                 }
                 panel.draw();
                 next_frame().await;
+                if !last_draws.is_empty()
+                    && let Some(s) = &mut snapshot
+                {
+                    s.presentation = Some(format!("frame-{index}-code-{}", s.code.generation));
+                }
                 continue;
             }
         }
@@ -897,5 +978,9 @@ async fn run_frames(
         #[cfg(fluxr_dev_overlay)]
         panel.draw();
         next_frame().await;
+        #[cfg(fluxr_dev_overlay)]
+        if let Some(s) = &mut snapshot {
+            s.presentation = Some(format!("frame-{index}-code-{}", s.code.generation));
+        }
     }
 }

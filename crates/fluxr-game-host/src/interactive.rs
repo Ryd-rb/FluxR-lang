@@ -1,7 +1,7 @@
 use super::{Fault, Game, Segment, emit, run_frames};
 use fluxr::native_runtime::development::Panel;
 use fluxr_game_host::{
-    publication::{Bounds, Coordinator, PrepareRequest},
+    publication::{Bounds, Coordinator, PrepareRequest, overlay_snapshot as snapshot},
     simulation::Effects,
 };
 use serde_json::json;
@@ -31,14 +31,38 @@ pub(super) async fn run(game: Game, manifest: &Path) -> Result<(Game, Result<boo
             .await;
         match segment {
             Ok(Ok(Segment::Preview)) => {
-                let result = panel.session.apply_ready(|text| {
-                    let request: PrepareRequest =
-                        serde_json::from_str(text).map_err(|e| e.to_string())?;
-                    saved.1 = owner
-                        .interactive_preview(request, compiler, &mut effects)
-                        .map_err(|e| e.to_string())?;
-                    Ok(())
-                });
+                let live = snapshot(owner.generation().world.pin());
+                let result = panel.session.apply_candidate(
+                    |_| live,
+                    |text, bound| {
+                        let mut request: PrepareRequest =
+                            serde_json::from_str(text).map_err(|e| e.to_string())?;
+                        if let Some(r) = bound {
+                            use fluxr::dev_overlay::protocol::{StatePolicy, next_counter};
+                            next_counter(r.expected_code.generation)?;
+                            let expected = match &r.state {
+                                StatePolicy::CodeIndependent {} => None,
+                                StatePolicy::ExactState { state_revision } => {
+                                    Some(state_revision.clone())
+                                }
+                            };
+                            if request.state_revision.is_some()
+                                && request.state_revision != expected
+                            {
+                                return Err("Game body state fence differs from envelope".into());
+                            }
+                            request.state_revision = expected;
+                        }
+                        saved.1 = owner
+                            .interactive_preview(request, compiler, &mut effects)
+                            .map_err(|e| e.to_string())?;
+                        if bound.is_some() {
+                            Ok(Some(snapshot(owner.generation().world.pin())?.code))
+                        } else {
+                            Ok(None)
+                        }
+                    },
+                );
                 if result.is_ok() {
                     panel.update_components(&saved.1, &[], None, owner.generation().world.tick());
                 }

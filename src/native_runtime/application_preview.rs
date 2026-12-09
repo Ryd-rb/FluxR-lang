@@ -99,6 +99,8 @@ mod tests {
         };
         let good = source.replace("(+ s 1)", "(+ s 2)");
         assert!(preview.apply(&good, Some(&input)).unwrap().is_empty());
+        let newer = source.replace("(+ s 1)", "(+ s 3)");
+        assert!(preview.apply(&newer, Some(&input)).unwrap().is_empty());
         let bad = source.replace("(list i64) (new Mix", "(list i64 123) (new Mix");
         assert!(preview.apply(&bad, Some(&input)).is_err());
         let Value::Record(frame) = preview
@@ -108,7 +110,7 @@ mod tests {
         else {
             panic!("expected frame")
         };
-        assert_eq!(frame[0], Value::I64(42));
+        assert_eq!(frame[0], Value::I64(43));
         assert_eq!(state, Value::I64(40));
     }
 }

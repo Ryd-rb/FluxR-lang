@@ -5,7 +5,7 @@ use std::{collections::VecDeque, path::PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 mod session;
 #[cfg(not(target_arch = "wasm32"))]
-pub use session::Session;
+pub use session::{Delivery, HostSnapshot, Session, executable_digest};
 #[cfg(target_arch = "wasm32")]
 mod browser;
 
@@ -17,6 +17,7 @@ const PROMPT: &str = "Use the selected components and their recent events to und
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub preview_protocol: u8,
     pub pause_key: String,
     pub report_dir: PathBuf,
     pub history_limit: usize,
@@ -30,6 +31,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            preview_protocol: 1,
             pause_key: "F12".into(),
             report_dir: ".fluxr-dev".into(),
             history_limit: 64,
@@ -44,7 +46,8 @@ impl Default for Config {
 }
 impl Config {
     fn validate(self) -> Result<Self, String> {
-        if !(1..=12).any(|n| self.pause_key == format!("F{n}"))
+        if !matches!(self.preview_protocol, 1 | 2)
+            || !(1..=12).any(|n| self.pause_key == format!("F{n}"))
             || self.history_limit > 512
             || self.sampled_draws > 256
             || !(50..=5000).contains(&self.sample_ms)

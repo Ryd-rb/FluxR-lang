@@ -406,6 +406,7 @@ struct Development {
     watching: bool,
     session: fluxr::dev_overlay::Session,
     source_path: String,
+    generation: u64,
     loaded_source: Option<(String, String)>,
     paused: Arc<AtomicBool>,
 }
@@ -429,6 +430,7 @@ impl Development {
         );
         Ok(Self {
             watching: false,
+            generation: 1,
             session,
             source_path,
             loaded_source: None,
@@ -444,6 +446,26 @@ impl Development {
         self.source_path = path.to_owned();
         self.loaded_source = Some((path.to_owned(), revision.clone()));
         Ok((source, revision))
+    }
+    fn snapshot(
+        app: &App,
+        path: &str,
+        generation: u64,
+    ) -> Result<fluxr::dev_overlay::HostSnapshot> {
+        use fluxr::dev_overlay::{HostSnapshot, executable_digest, protocol::*};
+        let source = app.dev_source(path)?;
+        Ok(HostSnapshot {
+            code: CodePin {
+                generation,
+                source_sha256: source_revision(&source),
+                native_digest: fluxr::structured::SourceDocument::parse(&source)?.native_digest,
+                compiler_sha256: executable_digest().map_err(anyhow::Error::msg)?,
+            },
+            module: Some(path.into()),
+            state_revision: None,
+            presentation: None,
+            format: PayloadFormat::ModuleSource,
+        })
     }
     fn instructions(bundle: &Path, module: &str) -> String {
         format!(
@@ -491,6 +513,8 @@ impl Desktop {
                 "Loaded source is stale; Load selected module before previewing again"
             );
         }
+        let next = fluxr::dev_overlay::protocol::next_counter(self.development.generation)
+            .map_err(anyhow::Error::msg)?;
         let (view, frame) = app.dev_replace(module, source, |app| {
             let view = app.invoke(
                 exports["view"].as_str().context("Missing view export")?,
@@ -508,6 +532,7 @@ impl Desktop {
             fluxr_win32::validate_frame(&frame)?;
             Ok((view, frame))
         })?;
+        self.development.generation = next;
         self.view = view;
         self.frame = frame;
         Ok(())
@@ -584,6 +609,14 @@ impl Desktop {
                             &self.app.lock().unwrap().bundle,
                             &self.development.source_path,
                         ));
+                    if self.development.session.config.preview_protocol == 2 {
+                        let snapshot = Development::snapshot(
+                            &self.app.lock().unwrap(),
+                            &self.development.source_path,
+                            self.development.generation,
+                        )?;
+                        self.development.session.bind_report(snapshot);
+                    }
                     let report = self
                         .development
                         .session
@@ -652,18 +685,47 @@ impl Desktop {
             String::new(),
         );
         let mut session = std::mem::replace(&mut self.development.session, placeholder);
-        let outcome = session.apply_ready(|source| {
-            let (header, source) = source.split_once('\n').ok_or(
-                "Expected module <bundle-relative path> header then complete FluxR source",
-            )?;
-            let module = header
-                .trim_end_matches('\r')
-                .strip_prefix("module ")
-                .filter(|s| !s.is_empty())
-                .ok_or("Expected module <bundle-relative path> header")?;
-            self.development_replace_module(module, Some(source), None)
-                .map_err(|e| format!("{e:#}"))
-        });
+        let app = self.app.clone();
+        let generation = self.development.generation;
+        let outcome = session.apply_candidate(
+            |r| {
+                Development::snapshot(
+                    &app.lock().unwrap(),
+                    r.module.as_deref().ok_or("Missing module")?,
+                    generation,
+                )
+                .map_err(|e| e.to_string())
+            },
+            |source, request| {
+                if let Some(r) = request {
+                    let module = r.module.as_deref().ok_or("Missing module")?;
+                    let mut code = r.expected_code.clone();
+                    code.generation = fluxr::dev_overlay::protocol::next_counter(generation)?;
+                    code.source_sha256 = source_revision(source);
+                    code.native_digest = fluxr::structured::SourceDocument::parse(source)
+                        .map_err(|e| e.to_string())?
+                        .native_digest;
+                    self.development_replace_module(
+                        module,
+                        Some(source),
+                        Some(&r.expected_code.source_sha256),
+                    )
+                    .map_err(|e| format!("{e:#}"))?;
+                    return Ok(Some(code));
+                }
+                let (header, source) = source.split_once('\n').ok_or(
+                    "Expected module <bundle-relative path> header then complete FluxR source",
+                )?;
+                let module = header
+                    .trim_end_matches('\r')
+                    .strip_prefix("module ")
+                    .filter(|s| !s.is_empty())
+                    .ok_or("Expected module <bundle-relative path> header")?;
+                self.development_replace_module(module, Some(source), None)
+                    .map(|_| None)
+                    .map_err(|e| format!("{e:#}"))
+            },
+        );
         self.development.session = session;
         let status = match outcome {
             Ok(()) => "Agent preview applied; state retained".into(),
@@ -693,6 +755,7 @@ mod tests {
         let mut app = App::open(&bundle, &temporary.path().join("data"))?;
         let mut development = Development {
             watching: false,
+            generation: 1,
             session: fluxr::dev_overlay::Session::new(
                 fluxr::dev_overlay::Config::default(),
                 bundle.display().to_string(),
@@ -718,6 +781,8 @@ mod tests {
             Some(("b.fluxr".into(), source_revision(b)))
         );
 
+        let before = Development::snapshot(&app, "b.fluxr", 1)?;
+        assert_eq!(before.code.source_sha256, source_revision(b));
         // Loading reads the running snapshot, while Reload bundle admits authored disk changes.
         let authored = b.replace("ret 1u", "ret 2u");
         std::fs::write(bundle.join("b.fluxr"), &authored)?;
@@ -729,6 +794,54 @@ mod tests {
         assert_eq!(app.dev_source("b.fluxr")?, b);
         app.dev_replace("b.fluxr", None, |_| Ok(()))?;
         assert_eq!(development.load_source(&app, "b.fluxr")?.0, authored);
+        let after = Development::snapshot(&app, "b.fluxr", 2)?;
+        use fluxr::dev_overlay::{Region, protocol::*};
+        development.session.config.preview_protocol = 2;
+        development.session.config.report_dir = temporary.path().into();
+        development.session.bind_report(before);
+        let path = development
+            .session
+            .submit(Region::from_points((0., 0.), (2., 2.)), "move", &[], "app")
+            .map_err(anyhow::Error::msg)?;
+        let dir = path.parent().unwrap();
+        let Message::Report(report) =
+            Message::decode(&std::fs::read(path.clone())?).map_err(anyhow::Error::msg)?
+        else {
+            panic!()
+        };
+        let r = Request {
+            session: report.session,
+            report: report.report,
+            attempt: 1,
+            candidate: "late edit".into(),
+            module: report.module,
+            expected_code: report.code,
+            state: StatePolicy::CodeIndependent {},
+            payload_format: PayloadFormat::ModuleSource,
+            payload: b.into(),
+            payload_sha256: source_revision(b),
+        };
+        std::fs::write(
+            dir.join("preview-1.json"),
+            Message::Request(r).encode().map_err(anyhow::Error::msg)?,
+        )?;
+        assert!(
+            development
+                .session
+                .apply_candidate(
+                    |_| Ok(after.clone()),
+                    |_, _| panic!("stale editor source must not publish")
+                )
+                .is_err()
+        );
+        let Message::Receipt(receipt) =
+            Message::decode(&std::fs::read(dir.join("receipt-1.json"))?)
+                .map_err(anyhow::Error::msg)?
+        else {
+            panic!()
+        };
+        assert_eq!(receipt.error.unwrap().code, ErrorCode::StaleCode);
+        assert_eq!(after.code.source_sha256, source_revision(&authored));
         Ok(())
     }
 

@@ -1,4 +1,7 @@
 use super::*;
+use protocol::{CodePin, Message, PayloadFormat, Problem, Request};
+mod bound;
+pub use bound::{Delivery, HostSnapshot, executable_digest};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -30,10 +33,14 @@ impl Config {
     }
 }
 fn publish(path: &Path, value: &serde_json::Value) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)?;
+    publish_bytes(path, &bytes)
+}
+fn publish_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("pending");
     let mut file = fs::File::create_new(&tmp)?;
     let result = (|| {
-        serde_json::to_writer_pretty(&mut file, value)?;
+        file.write_all(bytes)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         drop(file);
@@ -51,9 +58,11 @@ pub struct Session {
     host: &'static str,
     instructions: String,
     history: History,
+    bound: bound::Ledger,
     dir: Option<PathBuf>,
     sequence: u64,
     attempt: u64,
+    in_flight: Option<u64>,
     pending_receipt: Option<(PathBuf, serde_json::Value)>,
     next_poll: Instant,
 }
@@ -65,9 +74,11 @@ impl Session {
             host,
             instructions,
             history: History::default(),
+            bound: Default::default(),
             dir: None,
             sequence: 0,
             attempt: 1,
+            in_flight: None,
             pending_receipt: None,
             next_poll: Instant::now(),
         }
@@ -79,6 +90,9 @@ impl Session {
         self.instructions = instructions;
     }
     pub fn last_preview_attempt(&self) -> Option<u64> {
+        if self.config.preview_protocol == 2 {
+            return self.bound.last_attempt;
+        }
         (self.attempt > 1).then(|| self.attempt - 1)
     }
     fn directory(&mut self) -> Result<PathBuf, String> {
@@ -111,17 +125,33 @@ impl Session {
             .history
             .report(&self.config, area, note, components, target)?;
         let dir = self.directory()?;
-        self.sequence += 1;
+        let sequence = protocol::next_counter(self.sequence)?;
         report["app"] = serde_json::json!(self.app);
         report["host"] = serde_json::json!(self.host);
         report["preview"] = serde_json::json!({"directory":dir,"next_file":format!("preview-{}.fluxr",self.attempt),"format":self.instructions,
             "delivery":"Write a temporary file in this directory and rename it to next_file. Read receipt-N.json for the outcome and the next filename."});
-        let path = dir.join(format!("report-{}.json", self.sequence));
+        if self.config.preview_protocol == 2 {
+            let path = self
+                .bound
+                .report(&dir, sequence, self.host, self.attempt, report)?;
+            self.sequence = sequence;
+            return Ok(path);
+        }
+        report["preview"]["guarantee"] = "legacy_unpinned".into();
+        let path = dir.join(format!("report-{sequence}.json"));
         publish(&path, &report).map_err(|e| e.to_string())?;
+        self.sequence = sequence;
         Ok(path)
+    }
+    pub fn bind_report(&mut self, snapshot: HostSnapshot) {
+        self.observe_snapshot(&snapshot);
+        self.bound.current = Some(snapshot);
     }
     /// The caller can leave an outstanding simulation borrow only when work exists.
     pub fn patch_ready(&mut self) -> bool {
+        if self.in_flight.is_some() {
+            return false;
+        }
         let Some(dir) = &self.dir else { return false };
         let now = Instant::now();
         if now < self.next_poll {
@@ -134,7 +164,12 @@ impl Session {
             }
             self.pending_receipt = None;
         }
-        dir.join(format!("preview-{}.fluxr", self.attempt))
+        let extension = if self.config.preview_protocol == 2 {
+            "json"
+        } else {
+            "fluxr"
+        };
+        dir.join(format!("preview-{}.{extension}", self.attempt))
             .is_file()
     }
     pub fn poll_patch(
@@ -150,19 +185,13 @@ impl Session {
         &mut self,
         apply: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), String> {
-        let dir = self.dir.as_ref().ok_or("Submit a report first")?;
-        let n = self.attempt;
-        let path = dir.join(format!("preview-{n}.fluxr"));
-        let source = read_text(&path, 1024 * 1024);
-        self.attempt += 1;
-        let result = source.and_then(|s| apply(s.strip_prefix('\u{feff}').unwrap_or(&s)));
-        let receipt = serde_json::json!({"accepted":result.is_ok(),"error":result.as_ref().err(),"next_file":format!("preview-{}.fluxr",self.attempt)});
-        let receipt_path = dir.join(format!("receipt-{n}.json"));
-        if let Err(e) = publish(&receipt_path, &receipt) {
-            self.pending_receipt = Some((receipt_path, receipt));
-            eprintln!("FluxR preview {n} evaluated. Retrying receipt delivery: {e}");
+        if self.config.preview_protocol != 1 {
+            return Err("Version 2 requires a bound host adapter".into());
         }
-        result
+        self.apply_candidate(
+            |_| Err("Expected legacy source".into()),
+            |s, _| apply(s).map(|_| None),
+        )
     }
 }
 #[cfg(test)]

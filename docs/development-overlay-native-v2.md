@@ -1,0 +1,11 @@
+# Native preview files
+
+Set `"preview_protocol": 2` in the JSON file selected by `FLUXR_OVERLAY_CONFIG` to enable the [version 2 protocol](development-overlay-protocol-v2.md). The default is version 1. Its source files and receipts use the legacy unpinned contract.
+
+The host creates a private session directory for each run. Its report contains the host-issued code identity, the selected module where applicable, the annotation, capabilities and next delivery filename. Copy the expected code and correlation fields from that report. A Win32 module request puts the selected bundle path in `module` and only the complete authored module text in `payload`. Native canvas applications take their assembled compact module. Games take the existing JSON body-edit request serialized as the payload string. The game state fence in the body, if present, must agree with the envelope.
+
+Atomically rename one UTF-8 envelope to `preview-N.json` in that directory. Read `receipt-N.json`, then use delivery number N + 1. The delivery number identifies a file. The logical attempt ID identifies the immutable request across retries. A malformed envelope without trustworthy correlation produces `receipt-N.error.json`. Report and completed-attempt retention are each capped at 64. Restarting creates a new session.
+
+An activation receipt identifies code admitted by the publication owner. A game or native canvas host can later write `presentation-A.json` for logical attempt A after presenting that generation. Win32 exposes a null presentation identity until it has an observation from the window thread. A preparation controller can publish `prepared-A.json` before owner-lane admission. Neither milestone changes the original activation decision. Normal final-receipt publication retries retain the original result.
+
+The synchronous adapter is `Session::apply_candidate`. Staged adapters call `Session::begin_candidate`, retain its opaque `Delivery`, call `Delivery::recheck` against current owner pins before activation, and return the checked result through `Session::finish_candidate`. Every host samples report identity through `Session::bind_report`. Games derive it from `publication::overlay_snapshot`. A game activation still requires the opaque prepared patch and the coordinator's publication checks.

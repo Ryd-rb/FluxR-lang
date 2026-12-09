@@ -46,6 +46,8 @@ async fn run_frames(
     effects: &mut fluxr_game_host::simulation::Effects,
     #[cfg(fluxr_dev_overlay)] panel: &mut fluxr::native_runtime::development::Panel,
 ) -> Result<Segment, Fault> {
+    #[cfg(fluxr_dev_overlay)]
+    let mut presented = None;
     let mut previous = std::time::Instant::now();
     loop {
         if is_quit_requested() {
@@ -61,6 +63,13 @@ async fn run_frames(
             if panel.session.patch_ready() {
                 return Ok(Segment::Preview);
             }
+            if panel.session.config.preview_protocol == 2 {
+                let mut snapshot =
+                    fluxr_game_host::publication::overlay_snapshot(simulation.world().pin())
+                        .map_err(|e| Fault::new("identity", "overlay", e))?;
+                snapshot.presentation = presented.clone();
+                panel.session.bind_report(snapshot);
+            }
             if panel.input(
                 simulation.presentation(),
                 &[],
@@ -70,6 +79,11 @@ async fn run_frames(
                 simulation.present(effects)?;
                 panel.draw();
                 next_frame().await;
+                presented = Some(format!(
+                    "tick-{}-epoch-{}",
+                    simulation.world().tick(),
+                    simulation.world().pin().publication_epoch
+                ));
                 previous = std::time::Instant::now();
                 continue;
             }
@@ -100,6 +114,14 @@ async fn run_frames(
         #[cfg(fluxr_dev_overlay)]
         panel.draw();
         next_frame().await;
+        #[cfg(fluxr_dev_overlay)]
+        {
+            presented = Some(format!(
+                "tick-{}-epoch-{}",
+                simulation.world().tick(),
+                simulation.world().pin().publication_epoch
+            ));
+        }
         for tick in &outcome.step.ticks {
             emit(
                 "frame_completed",

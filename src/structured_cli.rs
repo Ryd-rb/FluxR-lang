@@ -177,9 +177,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                     _ => break,
                 }
             }
-            let app = fluxr::native_runtime::Application::load(Path::new(path), |path| {
-                Ok(Module::compile_compact(&manifest(path)?)?)
-            })?;
+            let app = fluxr::native_runtime::Application::load_source(Path::new(path), manifest)?;
             app.run_with_peer(integers(args)?, captures, peer)?;
         }
         [command, path, export, args @ ..] if command == "call" => {

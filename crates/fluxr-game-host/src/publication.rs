@@ -415,6 +415,35 @@ pub struct Coordinator {
     accepted: u64,
     rejected: u64,
 }
+#[cfg(fluxr_dev_overlay)]
+pub fn overlay_snapshot(
+    pin: &WorldPin,
+) -> std::result::Result<fluxr::dev_overlay::HostSnapshot, String> {
+    use fluxr::dev_overlay::{HostSnapshot, protocol::*};
+    let [module] = pin.code_revision.modules.as_slice() else {
+        return Err("Expected one admitted game module".into());
+    };
+    let generation = next_counter(
+        pin.publication_epoch
+            .parse::<u64>()
+            .map_err(|e| e.to_string())?,
+    )?;
+    Ok(HostSnapshot {
+        code: CodePin {
+            generation,
+            source_sha256: module.source_sha256.clone(),
+            native_digest: module
+                .native_digest
+                .clone()
+                .unwrap_or_else(|| sha256(b"fluxr-native-bindings-v1\0")),
+            compiler_sha256: sha256(env!("FLUXR_RUNTIME_ID").as_bytes()),
+        },
+        state_revision: Some(pin.state_revision.clone()),
+        module: None,
+        presentation: None,
+        format: PayloadFormat::GameEdit,
+    })
+}
 impl Coordinator {
     /// Trial-evaluate on a captured world. Keep the draw list for paused presentation
     /// and discard the trial state, RNG and staged service commands.
