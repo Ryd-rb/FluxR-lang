@@ -1,0 +1,18 @@
+{
+  "format": "fluxr-overlay-benchmark-config-v1",
+  "samples": 25,
+  "warmup": 5,
+  "startup_samples": 5,
+  "scene_batch": 8192,
+  "small_components": 32,
+  "large_components": 4096,
+  "history_events": 2048,
+  "positive_delay_ms": 2,
+  "http_delay_ms": 10,
+  "idle_connections": 4,
+  "retained_reports": 64,
+  "retained_sessions": 64,
+  "kernel_warmup_batches": 64,
+  "small_scene_tracks": 1,
+  "large_scene_tracks": 128
+}
