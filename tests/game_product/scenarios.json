@@ -1,0 +1,105 @@
+{
+  "schema": "fluxr-game-product-scenarios-v1",
+  "platform": "x86_64-pc-windows-msvc",
+  "host_sha256": "30382f99689bf633307850878d17e00365268cf6cf23315de4be06e27ce74344",
+  "native_source_commit": "25322c41e648092d11f99bd090945c7f3a5f9d46",
+  "native_identity": "c87591514f7b3aa58711f9f4b63d76f0e468f51c6b87acb766751341c1cdd9ac",
+  "game_source_sha256": "4f55ecb53e4156cca0d60f38a5d35e771d7b511ebbf30736d8c6cc7bf9a4658a",
+  "endpoint": [
+    "bootstrap",
+    "game-win",
+    "game-lose_restart",
+    "game-cover_occlusion",
+    "sealed-win",
+    "sealed-lose_restart",
+    "sealed-cover_occlusion",
+    "parallel-cas-isolation",
+    "invalid-source-effects-budget",
+    "migration-rollback",
+    "asset-replacement",
+    "eof-shutdown"
+  ],
+  "fixtures": [
+    "production_providers",
+    "state_transactions",
+    "experiments",
+    "game_inspection",
+    "author_transport",
+    "live_input",
+    "publication",
+    "lifecycle",
+    "fixed_step",
+    "presentation_assets",
+    "composed_cue_providers"
+  ],
+  "rendered": [
+    "regular-entry",
+    "target-contract"
+  ],
+  "coverage": {
+    "bootstrap": "Four authenticated persistent sockets, exact source/assets/runtime identity before gameplay; bad identity fails admission.",
+    "game-*": "Original independent mechanics/scene/win/lose/restart/cover predicates, no altered game rules.",
+    "sealed-*": "All three complete recorded inputs, every semantic tick and final independent outcome.",
+    "parallel-cas-isolation": "Simultaneous independent edits and shared CAS proposals, private world rejection, quota saturation and bounded control beside long work.",
+    "invalid-source-effects-budget": "Parse/type rejection, invalid frame effects and checked fuel fault preserve last-good state; terminal partial progress inspected.",
+    "migration-rollback": "Boundary-state schema migration and failure, logical rollback with new generations; excludes emitted effects.",
+    "asset-replacement": "Actual semantic CPU provider valid/missing/corrupt replacement, generation publication and preserved last-good roots.",
+    "eof-shutdown": "Actual normal stdio EOF path, captured terminal code zero, one process creation, no child/compiler launches, bounded cleanup.",
+    "production_providers": "Shared production physics/assets fixture including checkpoint/fork/rollback, late asset completion and cancellation retirement.",
+    "state_transactions": "Existing rollback fixtures, pending native jobs and stale completion generations; conformance tickets explicitly distinct from production assets.",
+    "experiments": "Bounded persistent tasks, fair principal dispatch, scope isolation and all quota dimensions.",
+    "game_inspection": "Cancellation exact prefix, stale pins, partial progress, foreign sessions, admission bounds and native ticket lifecycle.",
+    "author_transport": "Bounded stdio bootstrap/envelopes and disconnect/retirement contracts.",
+    "live_input": "Actual host key mapping semantics without OS input injection.",
+    "publication": "Safe-point code/dependency/state CAS and stale task results.",
+    "lifecycle": "Admission, checked traps, complete invalid frame effect transaction and teardown.",
+    "fixed_step": "Fixed tick input, independent deterministic simulation and render separation.",
+    "regular-entry": "Actual interactive GAME.json render and device audio path; only checked close rule bounded at eight ticks.",
+    "target-contract": "Actual render target calls, camera/pass/depth/layout restoration and cancellation before readback, no image tests.",
+    "task_control": "Existing barrier-blocked worker, FIFO/fair dispatch, native timeout/cancel/late completion and truthful reservation tests; root manifest graph separate from game host.",
+    "task_steps": "Revision-pinned checked task state machine, terminal fuel and stale results; no hidden suspension.",
+    "presentation_assets": "Actual checked cue/mesh frame rejection and state/asset preservation.",
+    "composed_cue_providers": "Production muted cue continuation through rollback, fork and asset publication.",
+    "process-admission": "Actual malformed bootstrap, source parse, native identity, schema, budget and stale replay provenance failures exit 1 before any tick/window activation.",
+    "structured_diagnostics": "Accepted hosted recovery: checked source spans and platform-specific fallback classifications."
+  },
+  "limits": {
+    "command_seconds": 600,
+    "cleanup_seconds": 10,
+    "output_bytes": 33554432
+  },
+  "unexecuted_targets": [
+    "Linux",
+    "macOS",
+    "remote or clean device deployment",
+    "human keyboard play"
+  ],
+  "task_fixtures": [
+    "task_control",
+    "task_steps",
+    "structured_diagnostics"
+  ],
+  "fixture_exclusions": {
+    "lifecycle": [
+      "prebuilt_host_runs_consecutive_games_and_distinguishes_failure_from_close"
+    ],
+    "fixed_step": [
+      "matched_release_host_step_baseline",
+      "prebuilt_rendered_trace_matches_headless_at_multiple_rates"
+    ],
+    "presentation_assets": [
+      "native_"
+    ],
+    "composed_cue_providers": [
+      "authenticated_render_projection_replacement_and_capture_retirement_are_draw_only"
+    ]
+  },
+  "sealed_inputs": {
+    "win": "9daa6b74ac0f789863158036b780091132199f6e35a4fcaa657b694f2afdd548",
+    "lose_restart": "eab792da119e5d4fa359ec2c05ce01c5ccb2d2d87512f39143579fe768b8376f",
+    "cover_occlusion": "7891b5699f69621f379ae0aa7433a8878b024046d902033486fbf3fed06b3af0"
+  },
+  "process_cases": [
+    "process-admission"
+  ]
+}

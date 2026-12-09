@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fluxr-game-product-v1",
+  "title": "Complete product qualification record (verify CLI supplies semantic gates)",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "profile",
+    "identity",
+    "commands",
+    "outcomes",
+    "unexecuted_targets",
+    "device_gate"
+  ],
+  "properties": {
+    "schema": {
+      "const": "fluxr-game-product-v1"
+    },
+    "status": {
+      "enum": [
+        "passed",
+        "failed"
+      ]
+    },
+    "profile": {
+      "enum": [
+        "headless",
+        "rendered"
+      ]
+    },
+    "identity": {
+      "type": "object",
+      "required": [
+        "run_id",
+        "source_commit",
+        "source_inventory_sha256",
+        "host_sha256",
+        "target",
+        "scenario_manifest_sha256",
+        "game_source_sha256",
+        "sealed_inputs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "source_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "source_inventory_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "const": "unavailable"
+            }
+          ]
+        },
+        "host_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scenario_manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "game_source_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sealed_inputs": {
+          "type": "object",
+          "required": [
+            "win",
+            "lose_restart",
+            "cover_occlusion"
+          ],
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "command",
+          "exit_code",
+          "terminal",
+          "log",
+          "log_sha256"
+        ]
+      }
+    },
+    "outcomes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "scenario",
+          "status",
+          "run_id",
+          "evidence",
+          "evidence_sha256"
+        ],
+        "properties": {
+          "status": {
+            "const": "passed"
+          },
+          "scenario": {
+            "type": "string",
+            "minLength": 1
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "unexecuted_targets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "device_gate": {
+      "enum": [
+        "unexecuted",
+        "required",
+        "executed_non_image_contracts"
+      ]
+    },
+    "completion": {
+      "type": "object",
+      "required": [
+        "run_id",
+        "scenario_count",
+        "terminal"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "scenario_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "terminal": {
+          "const": true
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "kind",
+        "detail"
+      ]
+    },
+    "supporting_evidence": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "passed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "completion"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": false
+}
