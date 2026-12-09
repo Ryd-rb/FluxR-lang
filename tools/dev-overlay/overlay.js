@@ -285,7 +285,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         const rows = inspection?.components ?? [];
         const query = search.value.toLowerCase().slice(0, 256);
         const matches = rows.filter(row => `${row.id} ${row.kind} ${row.metadata.parent ?? ''}`.toLowerCase().includes(query));
-        if (rebuildList) list.innerHTML = matches.slice(0, 512).map(row => `<option value="${escapeText(row.id)}"${selectedIds?.has(row.id) ? ' selected' : ''}>${escapeText(row.metadata.parent ? row.metadata.parent + ' / ' : '')}${escapeText(row.id)} Â· ${escapeText(row.kind)} Â· ${escapeText(row.metadata.bounds_method)}</option>`).join('');
+        if (rebuildList) list.innerHTML = matches.slice(0, 512).map(row => `<option value="${escapeText(row.id)}"${selectedIds?.has(row.id) ? ' selected' : ''}>${escapeText(row.metadata.parent ? row.metadata.parent + ' / ' : '')}${escapeText(row.id)} · ${escapeText(row.kind)} · ${escapeText(row.metadata.bounds_method)}</option>`).join('');
         list.disabled = !inspectionReady || sending || Boolean(v2?.pendingReport);
         eventsToggle.disabled = Boolean(v2?.pendingReport);
         inventory.textContent = !inspectionReady ? 'Loading snapshot; selection unavailable.' :
@@ -362,7 +362,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         const result = noteBudget(note.value, config.note_limit);
         if (disposed) return result;
         budget.textContent = `${result.bytes}/${config.note_limit} UTF-8 bytes` +
-            (result.bytes === 0 ? ' â€” enter a note' : result.bytes > config.note_limit ? ' â€” over limit' : '');
+            (result.bytes === 0 ? ' — enter a note' : result.bytes > config.note_limit ? ' — over limit' : '');
         send.disabled = sending || composing || !result.valid;
         return result;
     }
@@ -451,7 +451,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             }
             renderInspector();
             current();
-            status.textContent = v2 ? 'Drag an area Â· revision-pinned previews' : 'Drag an area Â· legacy unpinned previews';
+            status.textContent = v2 ? 'Drag an area · revision-pinned previews' : 'Drag an area · legacy unpinned previews';
             note.hidden = send.hidden = region.hidden = true;
             target = 'app';
             releasePointer();
