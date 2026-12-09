@@ -61,7 +61,9 @@ class OverlayBridgeTest(unittest.TestCase):
 
                     data = {"app": "/", "instructions": "timeline", "report": {
                         "schema": "fluxr-development-report-v1", "request": "Lower the bucket"}}
-                    self.assertEqual(request("POST", "report", data, "http://elsewhere")[0], 403)
+                    # Check rejection before body admission. Sending no body also
+                    # avoids an unread-body WinSock reset obscuring the HTTP 403.
+                    self.assertEqual(request("POST", "report", None, "http://elsewhere")[0], 403)
                     with patch.object(Path, "replace", side_effect=OSError("report rename")):
                         self.assertEqual(request("POST", "report", data)[0], 500)
                     self.assertFalse(server.sessions)
@@ -219,11 +221,13 @@ class OverlayV2Test(unittest.TestCase):
         self.assertEqual(self.request("POST", f"v2/{name}/report", report)[0], 200)
         request = self.candidate(info)
         self.assertEqual(self.request("POST", f"v2/{other['session']}/preview", request)[0], 409)
-        self.assertEqual(self.request("POST", f"v2/{name}/preview", request, origin="http://elsewhere")[0], 403)
+        # Header-only rejection must return a real 403 without waiting for or
+        # draining an untrusted body; the production Origin check remains first.
+        self.assertEqual(self.request("POST", f"v2/{name}/preview", origin="http://elsewhere")[0], 403)
         self.assertIsNone(self.server.v2.sessions[name]["pending"])
         malformed = copy.deepcopy(request); malformed["attempt"] = True
         self.assertEqual(self.request("POST", f"v2/{name}/preview", malformed)[0], 400)
-        self.assertEqual(self.request("POST", f"v2/{name}/preview", raw=b"{}", headers={"Content-Length": str(overlay_protocol.MAX_WIRE + 1)})[0], 400)
+        self.assertEqual(self.request("POST", f"v2/{name}/preview", raw=b"", headers={"Content-Length": str(overlay_protocol.MAX_WIRE + 1)})[0], 400)
         self.assertEqual(self.request("POST", f"v2/{name}/preview", request)[0], 200)
         changed = copy.deepcopy(request); changed["payload"] += "\n"; changed["payload_sha256"] = hashlib.sha256(changed["payload"].encode()).hexdigest()
         self.assertEqual(self.request("POST", f"v2/{name}/preview", changed)[0], 409)
