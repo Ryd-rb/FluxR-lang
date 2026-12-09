@@ -103,8 +103,8 @@ native Relay Yard implementation is qualified, so Rust edit/build/run is absent.
 | --- | --- |
 | FLX-011 | Repeated checking/linking/preparation phases materially dominate accepted edit episodes, with exact unchanged/reused body scope. |
 | FLX-029 | Actual integer/float native/interpreter routes and fallback causes dominate representative accepted gameplay; a source eligibility count is insufficient. |
-| FLX-030 | Measured repeated snapshot/SoA adapter allocations or copy costs on the same game and resource policy. |
-| FLX-031 | Profiler/debugger-backed retained memory/allocation pressure, repeated collections or GC pauses; a memory reservation is not a GC profile. |
+| FLX-030 | Recurring real-author math/collection failures, missing operations, API discoverability or confusing notation/diagnostics, including total context, edits, retries and accepted-task cost. These tuning suites do not cover new inventory/list or targeting algorithms. |
+| FLX-031 | Measured errors/cost of authoring explicit bounded step/state machines against a matched syntax/template alternative. Reloading existing state is not such an authoring comparison; this hypothesis remains untested. |
 
 When a required phase or profiler sample is unavailable, the decision is
 unresolved/defer measurement, never an inferred optimization win. This task
@@ -113,3 +113,29 @@ fixture results, measured live outcomes, regressions, unknowns, unexecuted gates
 and proposed targets, with exact sample/artifact counts and all four suites in
 the denominator. `distribution()` computes per-sample n/median/p95 only for
 actual retained scalar observations, without treating batch means as calls.
+
+Structured publication decisions separately expose measured `preparation_ns`,
+`publication_ns` and `preparation_scope`; ready asset receipts expose snapshot,
+decode, upload and importer-publication nanoseconds. Keep these real samples
+even when the telemetry summary has zero duration samples. Separate the trusted
+bug injection from candidate preparation. An aggregate structural/runtime
+candidate time does not identify individual body-check/link costs, and headless
+asset staging does not measure a GPU upload or graphics-present latency.
+
+`tools/game_agent_analysis.py` summarizes the independently authenticated audit,
+external episode timestamps and all retained execution records. It never grants
+acceptance. Its output includes per-operation request sample counts/quantiles,
+first-observer timestamps, actual process IDs, raw route/phase availability,
+sampled memory, full campaign elapsed throughput and explicit unknown usage.
+Run it after the evaluator verifies the audit:
+
+```text
+python -B tools/game_agent_analysis.py --audit INDEPENDENT_AUDIT_JSON --episodes EPISODES_JSON --output NEW_ANALYSIS_JSON EXECUTION_JSONS...
+```
+
+Each episode row names `trial` and actual UTC nanosecond fields
+`dispatch_utc_ns`, `graded_utc_ns`, and optional `edit_complete_utc_ns` and
+`submitted_utc_ns`. Additional queue, intervention and transcript references are
+preserved. Missing timestamps remain unknown; a file modification time is not
+silently treated as an author edit-completion timestamp. Artifact identity and
+the independent audit's authentication are reviewed separately from analysis.
