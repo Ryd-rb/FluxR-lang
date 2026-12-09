@@ -89,6 +89,43 @@ class VerificationTests(unittest.TestCase):
         self.assertTrue(all(c["temporary_directory_removed"] for c in report["checks"]))
         self.assertEqual(self.git("status", "--porcelain"), b"")
 
+    def test_child_environment_overrides_preserve_empty_values_and_owned_temp(self):
+        before=dict(os.environ)
+        self.output.mkdir()
+        code=("import os,json;print(json.dumps({k:os.environ.get(k) for k in "
+              "['FLUXR_OVERRIDE_TEST','FLUXR_EMPTY_TEST','TMPDIR','TMP','TEMP']}))")
+        check=self.check("env-child",code)
+        record=driver.run_check(check,self.repository,self.output/"env.log",5,4096,
+            env_overrides={"FLUXR_OVERRIDE_TEST":"child only","FLUXR_EMPTY_TEST":"",
+                           "TMPDIR":"caller temp","TMP":"caller temp","TEMP":"caller temp"})
+        self.assertEqual("passed",record["terminal"])
+        child=json.loads((self.output/"env.log").read_text())
+        self.assertEqual("child only",child["FLUXR_OVERRIDE_TEST"])
+        self.assertEqual("",child["FLUXR_EMPTY_TEST"])
+        self.assertEqual({record["temporary_directory"]},{child[k] for k in ['TMPDIR','TMP','TEMP']})
+        self.assertEqual(before,dict(os.environ))
+
+    def test_parallel_child_environment_overrides_do_not_cross_or_mutate_parent(self):
+        from concurrent.futures import ThreadPoolExecutor
+        before=dict(os.environ);self.output.mkdir()
+        code="import os,json;print(json.dumps([os.environ['FLUXR_CHILD_TEST'],os.environ['FLUXR_EMPTY_TEST']]))"
+        def run(value):
+            record=driver.run_check(self.check(value,code),self.repository,self.output/(value+'.log'),5,4096,
+                env_overrides={"FLUXR_CHILD_TEST":value,"FLUXR_EMPTY_TEST":""})
+            return record,json.loads((self.output/(value+'.log')).read_text())
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(run,['first','second']))
+        self.assertEqual([['first',''],['second','']],[child for record,child in results])
+        self.assertTrue(all(record['terminal']=='passed' for record,child in results))
+        self.assertEqual(before,dict(os.environ))
+
+    def test_invalid_child_environment_override_refuses_before_launch(self):
+        self.output.mkdir()
+        with self.assertRaisesRegex(ValueError,"environment overrides"):
+            driver.run_check(self.check('invalid-env','raise SystemExit(99)'),self.repository,self.output/'env.log',5,4096,
+                             env_overrides={'invalid':None})
+        self.assertFalse((self.output/'env.log').exists())
+
     def test_failed_command_cleans_private_temporary_directory(self):
         code = ("import tempfile;from pathlib import Path;"
                 "(Path(tempfile.gettempdir())/'failure').write_text('retained only in log');"
@@ -286,6 +323,41 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(report["status"], "passed")
         for left, right in zip(report["checks"], report["checks"][1:]):
             self.assertLessEqual(left["completed_at"], right["started_at"])
+
+    def test_standalone_exporter_waits_for_built_compiler_and_records_selection(self):
+        tools = self.repository / "tools"
+        tools.mkdir()
+        (tools / "test_export_multicore_submission.py").write_text("# profile discovery fixture\n")
+        self.git("add", "."); self.git("commit", "--quiet", "-m", "profile fixture")
+        with mock.patch.object(driver.platform, "system", return_value="Linux"):
+            planned, _ = driver.profile_checks(self.repository, "debug")
+        exporter = next(c for c in planned if c.name == "standalone-exporter")
+        self.assertIn("cargo-target", exporter.resources)
+        target = self.root / "external-target"
+        compiler = target / "debug" / ("fluxr-cli.exe" if os.name == "nt" else "fluxr-cli")
+        producer = ("from pathlib import Path;"
+                    f"p=Path({str(compiler)!r});p.parent.mkdir(parents=True);p.write_text('built')")
+        consumer = ("import os;from pathlib import Path;"
+                    f"assert os.environ['FLUXR_COMPILER']=={str(compiler)!r};"
+                    "assert Path(os.environ['FLUXR_COMPILER']).read_text()=='built'")
+        checks = [driver.Check("cargo-debug", (sys.executable,"-c",producer),"scheduler_fixture",("cargo-target",)),
+                  driver.Check(exporter.name,(sys.executable,"-c",consumer),"scheduler_fixture",exporter.resources)]
+        with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR":str(target),"FLUXR_COMPILER":"","FLUXR_TEST_COMPILER":""}):
+            report = self.verify(checks,jobs=4)
+        self.assertEqual("passed",report["status"])
+        first,second=report["checks"]
+        self.assertLessEqual(first["completed_at"],second["started_at"])
+        self.assertEqual({"FLUXR_COMPILER":str(compiler)},second["selected_environment"])
+
+    def test_standalone_exporter_preserves_explicit_compiler_selection(self):
+        selected = self.root / "installed compiler"
+        code="import os;print(os.environ['FLUXR_COMPILER'])"
+        check=driver.Check("standalone-exporter",(sys.executable,"-c",code),"environment_fixture")
+        with mock.patch.dict(os.environ,{"FLUXR_COMPILER":str(selected),"FLUXR_TEST_COMPILER":""}):
+            report=self.verify([check])
+        self.assertEqual("passed",report["status"])
+        self.assertEqual({"FLUXR_COMPILER":str(selected)},report["checks"][0]["selected_environment"])
+        self.assertEqual(str(selected),(self.output/report["checks"][0]["log"]).read_text().strip())
 
     def test_parallel_drift_cancels_running_checks_and_refuses_new_admission(self):
         started, forbidden = self.root / "started", self.root / "forbidden"
