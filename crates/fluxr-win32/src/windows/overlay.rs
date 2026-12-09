@@ -1,6 +1,9 @@
 //! Development-only native controls. The message pump owns capture, so clicks
 //! selected for a report cannot also activate application controls.
 use super::*;
+#[path = "../../../../src/dev_overlay/windows_hotkey.rs"]
+mod windows_hotkey;
+use windows_hotkey::{Hotkey, hotkey};
 #[path = "../source_buffer.rs"]
 mod source_buffer;
 use source_buffer::SourceBuffer;
@@ -46,9 +49,12 @@ pub(super) fn retain_config(config: &mut Value, data: &Value) {
 }
 
 pub(super) fn starts(msg: &MSG, config: &Value) -> bool {
-    msg.message == WM_KEYDOWN
-        && msg.wParam == pause_key(config).unwrap_or(VK_F12 as usize)
-        && msg.lParam as usize & (1 << 30) == 0
+    hotkey(
+        msg.message,
+        msg.wParam,
+        msg.lParam,
+        pause_key(config).unwrap_or(VK_F12 as usize),
+    ) == Hotkey::Press
 }
 
 pub(super) struct Overlay {
@@ -511,8 +517,9 @@ impl Overlay {
 
     pub(super) fn pump(&mut self, msg: &MSG, widgets: &HashMap<String, Widget>) -> bool {
         unsafe {
-            if msg.message == WM_KEYDOWN && msg.wParam == self.pause_key {
-                if msg.lParam as usize & (1 << 30) == 0 {
+            let action = hotkey(msg.message, msg.wParam, msg.lParam, self.pause_key);
+            if action != Hotkey::Pass {
+                if action == Hotkey::Press {
                     self.visible = !self.visible;
                     if self.visible {
                         self.paused = true;
@@ -544,6 +551,9 @@ impl Overlay {
                     }
                 }
                 return true;
+            }
+            if matches!(msg.message, WM_SYSKEYDOWN | WM_SYSKEYUP) {
+                return false;
             }
             if msg.hwnd == self.panel || IsChild(self.panel, msg.hwnd) != 0 {
                 if matches!(msg.hwnd, h if h==self.note || h==self.source || h==self.path) {
@@ -1026,4 +1036,42 @@ unsafe extern "system" fn outline_proc(hwnd: HWND, msg: u32, wp: usize, lp: isiz
         return 0;
     }
     DefWindowProcW(hwnd, msg, wp, lp)
+}
+#[test]
+fn f10_system_message_starts_and_toggles_overlay_once() {
+    unsafe {
+        let root = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide("").as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            640,
+            480,
+            0,
+            0,
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert_ne!(root, 0);
+        let (outgoing, _events) = std::sync::mpsc::channel();
+        let config = json!({"pause_key":"F10"});
+        let mut msg: MSG = std::mem::zeroed();
+        msg.hwnd = root;
+        msg.message = WM_SYSKEYDOWN;
+        msg.wParam = 0x79;
+        assert!(starts(&msg, &config));
+        let mut overlay = Overlay::new(root, outgoing, 96).unwrap();
+        overlay.configure(&config);
+        let widgets = HashMap::new();
+        assert!(overlay.pump(&msg, &widgets) && overlay.paused());
+        msg.lParam = 1 << 30;
+        assert!(!starts(&msg, &config));
+        assert!(overlay.pump(&msg, &widgets) && overlay.paused());
+        msg.lParam = 0;
+        assert!(overlay.pump(&msg, &widgets) && !overlay.paused());
+        drop(overlay);
+        DestroyWindow(root);
+    }
 }

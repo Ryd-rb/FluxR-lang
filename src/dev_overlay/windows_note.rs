@@ -2,6 +2,8 @@
 //! editing, selection, clipboard, accessibility and IME composition.
 #![allow(unsafe_op_in_unsafe_fn)]
 use std::{ffi::c_void, ptr::null};
+#[path = "windows_hotkey.rs"]
+mod windows_hotkey;
 type Hwnd = isize;
 type Proc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 #[repr(C)]
@@ -324,11 +326,18 @@ unsafe extern "system" fn key_proc(
     _id: usize,
     data: usize,
 ) -> isize {
+    let state = data as *mut State;
+    match windows_hotkey::hotkey(msg, wp, lp, (*state).pause_key) {
+        windows_hotkey::Hotkey::Press => {
+            (*state).action = Some(Action::Cancel(text((*state).edit)));
+            return 0;
+        }
+        windows_hotkey::Hotkey::Consume => return 0,
+        windows_hotkey::Hotkey::Pass => {}
+    }
     if msg == 0x0100 {
-        let state = data as *const State;
-        let pause_key = (*state).pause_key;
         let controls = [(*state).edit, (*state).send, (*state).cancel];
-        if wp == 0x1b || wp == pause_key {
+        if wp == 0x1b {
             SendMessageW(GetParent(hwnd), 0x0111, 2, 0);
             return 0;
         }
@@ -348,4 +357,44 @@ unsafe extern "system" fn key_proc(
         }
     }
     DefSubclassProc(hwnd, msg, wp, lp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn composer_f10_system_message_cancels_once_with_draft() {
+        unsafe {
+            let edit = CreateWindowExW(
+                0,
+                wide("EDIT").as_ptr(),
+                wide("draft").as_ptr(),
+                0,
+                0,
+                0,
+                20,
+                20,
+                0,
+                0,
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert_ne!(edit, 0);
+            let mut state = State {
+                edit,
+                status: 0,
+                send: 0,
+                cancel: 0,
+                pause_key: 0x79,
+                action: None,
+            };
+            let data = (&mut state as *mut State) as usize;
+            key_proc(edit, 0x0104, 0x79, 0, 0, data);
+            assert!(matches!(state.action.take(),Some(Action::Cancel(draft)) if draft=="draft"));
+            key_proc(edit, 0x0104, 0x79, 1 << 30, 0, data);
+            key_proc(edit, 0x0105, 0x79, 0, 0, data);
+            assert!(state.action.is_none());
+            DestroyWindow(edit);
+        }
+    }
 }
