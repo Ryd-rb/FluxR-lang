@@ -28,6 +28,7 @@ pub fn executable_digest() -> Result<String, String> {
 #[derive(Default)]
 pub(super) struct Ledger {
     pub current: Option<HostSnapshot>,
+    pub game_controls: Option<bool>,
     reports: VecDeque<(Report, PayloadFormat)>,
     receipts: VecDeque<(String, Receipt)>,
     high_water: u64,
@@ -71,12 +72,12 @@ impl Ledger {
                     .as_array()
                     .is_some_and(|rows| rows.iter().any(|r| r["metadata"]["source"].is_object())),
                 state_observation: snapshot.state_revision.is_some(),
-                stepping: false,
-                replay: false,
-                checkpoints: false,
-                restore_code: false,
-                restore_state: false,
-                cancellation: false,
+                stepping: self.game_controls.is_some(),
+                replay: self.game_controls == Some(true),
+                checkpoints: self.game_controls == Some(true),
+                restore_code: self.game_controls.is_some(),
+                restore_state: self.game_controls == Some(true),
+                cancellation: self.game_controls.is_some(),
                 max_payload_bytes: protocol::MAX_PAYLOAD,
                 max_reports: protocol::RETAIN,
                 max_receipts: protocol::RETAIN,

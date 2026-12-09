@@ -52,10 +52,13 @@ fn bound_file_delivery_keeps_authority_and_original_outcome() {
     let Message::Report(report) = read_message(&report_path) else {
         panic!()
     };
-    assert!(matches!(
-        Message::decode(&serde_json::to_vec(&report.annotation["capabilities"]).unwrap()).unwrap(),
-        Message::Capabilities(_)
-    ));
+    let Message::Capabilities(ordinary) =
+        Message::decode(&serde_json::to_vec(&report.annotation["capabilities"]).unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    assert!(!ordinary.stepping && !ordinary.replay && !ordinary.restore_state);
+
     let original = request(&report);
     let send = |n, r: &Request| {
         fs::write(
@@ -158,6 +161,23 @@ fn bound_file_delivery_keeps_authority_and_original_outcome() {
             .is_err()
     );
     assert!(dir.join("receipt-7.error.json").is_file());
+    session.set_game_controls(true);
+    let game_report = session
+        .submit(
+            Region::from_points((0., 0.), (1., 1.)),
+            "controls",
+            &[],
+            "app",
+        )
+        .unwrap();
+    let Message::Report(game) = read_message(&game_report) else {
+        panic!()
+    };
+    let c = &game.annotation["capabilities"];
+    assert_eq!(c["stepping"], true);
+    assert_eq!(c["restore_state"], true);
+    assert_eq!(c["replay"], true);
+    fs::remove_file(game_report).unwrap();
     for name in [
         "report-1.json",
         "presentation-1.json",

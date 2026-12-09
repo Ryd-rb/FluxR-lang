@@ -96,6 +96,9 @@ impl Session {
     pub fn event(&mut self, id: &str, action: &str) {
         self.history.event(self.config.history_limit, id, action);
     }
+    pub fn set_game_controls(&mut self, state: bool) {
+        self.bound.game_controls = Some(state);
+    }
     pub fn set_instructions(&mut self, instructions: String) {
         self.instructions = instructions;
     }

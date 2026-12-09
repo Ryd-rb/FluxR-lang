@@ -8,10 +8,13 @@ use macroquad::prelude::*;
 
 #[path = "development_activity.rs"]
 mod activity;
+#[path = "development_game_controls.rs"]
+mod game_controls;
 #[path = "development_ids.rs"]
 mod ids;
 #[path = "development_inspector.rs"]
 mod inspector;
+pub use game_controls::GameCommand;
 #[cfg(windows)]
 #[path = "../dev_overlay/windows_keyboard.rs"]
 mod keyboard;
@@ -25,6 +28,7 @@ pub struct Panel {
     activity: activity::Activity,
     ids: ids::DrawIds,
     inspector: inspector::Inspector,
+    game: game_controls::Toolbar,
     producer: Option<crate::dev_overlay::inspection::SourceRef>,
     omitted: bool,
     outcomes: outcomes::Outcomes,
@@ -91,6 +95,7 @@ impl Panel {
             activity: Default::default(),
             ids: Default::default(),
             inspector: Default::default(),
+            game: Default::default(),
             producer: None,
             omitted: false,
             outcomes: Default::default(),
@@ -429,6 +434,9 @@ impl Panel {
             }
             return true;
         }
+        if self.game.input(p, pressed) {
+            return true;
+        }
         let editing = self.area.is_some();
         let mut submit = native_submit;
         if pressed {
@@ -496,8 +504,7 @@ impl Panel {
             if submit || enter {
                 let budget = NoteBudget::new(&self.note, self.session.config.note_limit);
                 if !budget.valid() {
-                    self.status =
-                        format!("Edit the note before sending · {}", budget.count());
+                    self.status = format!("Edit the note before sending · {}", budget.count());
                     return true;
                 }
                 let target = if self.overlay_target {
@@ -566,6 +573,8 @@ impl Panel {
         draw_rectangle(0., y, screen_width(), h, Color::from_rgba(19, 31, 37, 248));
         if self.inspector.open {
             self.inspector.draw(self.geometry);
+        } else {
+            self.game.draw();
         }
         let count;
         let status = if !self.status.is_empty() {
@@ -649,6 +658,20 @@ impl Panel {
                 if budget.valid() { WHITE } else { LIGHTGRAY },
             );
         }
+    }
+    /// Installs controls only for a host that owns a step-capable game coordinator.
+    pub fn configure_game_controls(&mut self, state: bool, has_artifact: bool, busy: bool) {
+        self.game.active = true;
+        self.game.can_state = state;
+        self.game.has_artifact = has_artifact;
+        self.game.busy = busy;
+        self.session.set_game_controls(state);
+    }
+    pub fn take_game_command(&mut self) -> Option<GameCommand> {
+        self.game.selected.take()
+    }
+    pub fn is_open(&self) -> bool {
+        self.open
     }
     pub fn progress(&mut self, title: &str, detail: &str) {
         self.outcomes.record(title.into(), detail);

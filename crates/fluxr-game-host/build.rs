@@ -63,6 +63,17 @@ fn native_identity() -> String {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     }
+    if env::var("PROFILE").as_deref() == Ok("debug") {
+        for bytes in [
+            include_bytes!("src/overlay_controls.rs").as_slice(),
+            include_bytes!("src/interactive.rs").as_slice(),
+            include_bytes!("src/interactive_worker.rs").as_slice(),
+            include_bytes!("../../src/native_runtime/development_game_controls.rs").as_slice(),
+        ] {
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+    }
     format!("{:x}", hash.finalize())
 }
 

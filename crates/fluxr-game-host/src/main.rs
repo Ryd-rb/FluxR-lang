@@ -29,6 +29,8 @@ enum Segment {
     Closed(bool),
     #[cfg(fluxr_dev_overlay)]
     Preview,
+    #[cfg(fluxr_dev_overlay)]
+    Control(interactive::ControlInput),
 }
 
 #[cfg(not(fluxr_dev_overlay))]
@@ -48,6 +50,7 @@ async fn run_frames(
     effects: &mut fluxr_game_host::simulation::Effects,
     #[cfg(fluxr_dev_overlay)] panel: &mut fluxr::native_runtime::development::Panel,
     #[cfg(fluxr_dev_overlay)] worker: &interactive_worker::Worker,
+    #[cfg(fluxr_dev_overlay)] control_pending: bool,
 ) -> Result<Segment, Fault> {
     #[cfg(fluxr_dev_overlay)]
     let mut presented = None;
@@ -55,6 +58,10 @@ async fn run_frames(
     loop {
         if is_quit_requested() {
             return Ok(Segment::Closed(true));
+        }
+        #[cfg(fluxr_dev_overlay)]
+        if simulation.is_closed() {
+            return Ok(Segment::Closed(false));
         }
         if !simulation.prepare_presentation(effects)? {
             next_frame().await;
@@ -69,7 +76,9 @@ async fn run_frames(
             {
                 worker.cancel();
             }
-            if worker.finished() || (!worker.pending() && panel.session.patch_ready()) {
+            if worker.finished()
+                || (!control_pending && !worker.pending() && panel.session.patch_ready())
+            {
                 return Ok(Segment::Preview);
             }
             if panel.session.config.preview_protocol == 2 {
@@ -79,21 +88,46 @@ async fn run_frames(
                 snapshot.presentation = presented.clone();
                 panel.session.bind_report(snapshot);
             }
-            if panel.input(
+            let consumed = panel.input(
                 simulation.presentation(),
                 &[],
                 None,
                 simulation.world().tick(),
-            ) {
+            );
+            if consumed || control_pending {
+                let command = panel.take_game_command();
+                let control = if control_pending && !panel.is_open() {
+                    Some(interactive::ControlInput::Cancel)
+                } else if let Some(command) = command {
+                    if worker.pending() {
+                        panel.progress(
+                            "Game control unavailable",
+                            "A checked preview is still being prepared",
+                        );
+                        None
+                    } else {
+                        Some(interactive::ControlInput::Start(
+                            command,
+                            simulation.world().pin().clone(),
+                        ))
+                    }
+                } else {
+                    control_pending.then_some(interactive::ControlInput::Continue)
+                };
                 simulation.present(effects)?;
                 panel.draw();
                 next_frame().await;
-                presented = Some(format!(
-                    "tick-{}-epoch-{}",
-                    simulation.world().tick(),
-                    simulation.world().pin().publication_epoch
-                ));
+                presented = (!simulation.presentation().is_empty()).then(|| {
+                    format!(
+                        "tick-{}-epoch-{}",
+                        simulation.world().tick(),
+                        simulation.world().pin().publication_epoch
+                    )
+                });
                 previous = std::time::Instant::now();
+                if let Some(c) = control {
+                    return Ok(Segment::Control(c));
+                }
                 continue;
             }
         }
@@ -125,11 +159,13 @@ async fn run_frames(
         next_frame().await;
         #[cfg(fluxr_dev_overlay)]
         {
-            presented = Some(format!(
-                "tick-{}-epoch-{}",
-                simulation.world().tick(),
-                simulation.world().pin().publication_epoch
-            ));
+            presented = (!simulation.presentation().is_empty()).then(|| {
+                format!(
+                    "tick-{}-epoch-{}",
+                    simulation.world().tick(),
+                    simulation.world().pin().publication_epoch
+                )
+            });
         }
         for tick in &outcome.step.ticks {
             emit(
