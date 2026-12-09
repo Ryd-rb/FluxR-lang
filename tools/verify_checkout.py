@@ -206,8 +206,12 @@ def profile_checks(repository, profile):
                 # explicit coverage gap, not an all-skipped suite success.
                 skipped.append({"name": name, "reason": "semantic_driver_not_configured"})
             else:
+                # This suite executes the already-built Rust frontend. Reuse
+                # the existing exclusion group so normal debug/full plans build
+                # it first and never relink it while exported builds inspect it.
+                resources = ("cargo-target",) if name == "standalone-exporter" else ()
                 checks.append(Check(name, (sys.executable, str(repository / "tools/run_python_suite.py"),
-                                           directory, pattern), "runtime_tests_with_platform_skips_recorded_in_log"))
+                                           directory, pattern), "runtime_tests_with_platform_skips_recorded_in_log", resources))
     return checks, skipped
 
 
@@ -261,10 +265,13 @@ def terminate(process):
     return group_signaled
 
 
-def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cancel_event=None):
+def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cancel_event=None, *, env_overrides=None):
     if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0
             or type(max_log_bytes) is not int or max_log_bytes < 1):
         raise ValueError("timeout and output cap must be positive")
+    overrides = {} if env_overrides is None else dict(env_overrides)
+    if any(type(key) is not str or type(value) is not str for key,value in overrides.items()):
+        raise ValueError("environment overrides must map string names to string values")
     started, started_ns = timestamp(), time.monotonic_ns()
     state = {"observed_bytes": 0, "written_bytes": 0, "read_error": None}
     overflow, done, stop = threading.Event(), threading.Event(), threading.Event()
@@ -278,7 +285,18 @@ def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cance
     # This is lifecycle management for trusted checks, not filesystem isolation.
     with tempfile.TemporaryDirectory(prefix=f".tmp-{check.name}-", dir=Path(log_path).parent) as temporary, \
             Path(log_path).open("xb") as log:
-        child_environment = {**os.environ, "TMPDIR": temporary, "TMP": temporary, "TEMP": temporary}
+        # Caller settings are copied per child, never installed in os.environ.
+        # The owned temporary directory always wins over a caller's temp paths.
+        child_environment = {**os.environ, **overrides, "TMPDIR": temporary, "TMP": temporary, "TEMP": temporary}
+        selected_environment = {}
+        if check.name == "standalone-exporter":
+            selected = child_environment.get("FLUXR_TEST_COMPILER") or child_environment.get("FLUXR_COMPILER")
+            if not selected:
+                target = Path(child_environment.get("CARGO_TARGET_DIR", "target"))
+                selected = target / "debug" / ("fluxr-cli.exe" if os.name == "nt" else "fluxr-cli")
+            compiler = (Path(repository) / selected).resolve()
+            child_environment["FLUXR_COMPILER"] = str(compiler)
+            selected_environment["FLUXR_COMPILER"] = str(compiler)
         try:
             kwargs = {"start_new_session": True} if os.name == "posix" else {
                 "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -372,6 +390,7 @@ def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cance
             terminal = "failed"
     return {
         "name": check.name, "argv": list(check.argv), "cwd": str(repository), "scope": check.scope,
+        "selected_environment": selected_environment,
         "temporary_directory": temporary, "temporary_directory_removed": not Path(temporary).exists(),
         "started_at": started, "completed_at": timestamp(),
         "duration_seconds": (time.monotonic_ns() - started_ns) / 1_000_000_000,
