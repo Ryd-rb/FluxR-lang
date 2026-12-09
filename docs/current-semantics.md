@@ -1,10 +1,9 @@
 # Checked semantics and implementation contracts
 
 This guide describes the checked compiler, portable VM, compatibility readers
-and local coordination primitives delivered in this source tree. The
+and runtime publication rules. The
 [FluxR 1 guide](unified-runtime-v1.md) defines the current application language
-and runtime API. The [requirements](requirements.json) describe the complete
-implementation program; [current status](current-status.md) records its limits.
+and runtime API. The [requirements](requirements.json) list public source-distribution checks; [current status](current-status.md) records its limits.
 Protocol labels such as FSM v2, FXH v1 and FA1 identify compatibility formats,
 not separate current application languages.
 
@@ -312,52 +311,6 @@ A budget failure returns no intermediate state; retry starts from the prior
 checkpoint. The independent checker uses absolute positions and sparse memory,
 including halting, bounded nonhalting and multi-symbol machines.
 
-## Local agent tooling invariants
-
-The [pipeline guide](agent-pipeline.md), [concurrent verification](concurrent-verification.md)
-and [fair dispatch](agent-fair-dispatch.md) specify the full APIs. These properties
-also constrain integration:
-
-- Canonical action/evidence JSON is budgeted and copied to owned containers
-  before serialization or identity calculation. Type, depth, cycle, string and
-  aggregate-byte errors refuse within bounds. Path labels have byte/component
-  limits and reject drive-qualified paths. Validation and hashing use the same
-  immutable payload.
-- Active scopes are stored transactionally with ownership. Dispatch reads
-  control metadata and indexed conflicts instead of all immutable packets.
-  Pending-dependency counts and reverse indexes identify ready jobs. Only a
-  successful current parent completion releases child edges in the same
-  transaction; failure, cancellation, retry, stale tokens and duplicate
-  completion cannot release them early or twice. Expiry requires explicit
-  reconciliation and does not discard scope authority.
-- Required authority tables, clock-floor state and schema-specific counters
-  cannot be silently recreated when missing. Default schema 4 supports explicit
-  migration to schema 5 for fair dispatch. Stop old controllers, make a
-  consistent database/evidence backup and test migration on a copy. No in-place
-  downgrade is provided; restore must not revive old worker authority.
-- The content store accepts bounded streams and verifies existing bytes without
-  a second full-blob allocation. Qualified duplicate insertion rechecks and
-  synchronizes the existing object. A retry of a failed job requires the stored
-  receipt and referenced failure artifacts. Hashes alone do not authenticate a
-  producer; garbage-collection leases and distributed consensus are separate
-  capabilities.
-- Contract fragments have stable ownership keys, exact dependency digests,
-  exports and invariant descriptions. Duplicate ownership, stale/missing
-  requirements and guarded replacement conflicts reject before the complete
-  proposed result is accepted. Independent edits commute only while their full
-  preconditions hold. A retained consumer prevents provider deletion. Invariant
-  prose is not executed, and structural validity is not publication authority.
-- Evaluation bounds case count and aggregate ledger bytes, freezes each expected
-  observation before advancing its iterable, and streams canonical identity.
-  Provider items follow started/updated/completed lifecycles; unfinished,
-  rebound and late events are rejected, and attempted tools remain visible.
-  A complete-only compatibility adapter keeps its explicit contract.
-
-The queue is a single-host SQLite implementation with one writer. Fan-out costs
-work per affected edge; scope-blocked ready jobs can require scanning. It does
-not provide multi-host filesystem deployment, production authentication,
-hermetic execution, distributed publication or automatic semantic merge.
-
 ## Verification and measurement contracts
 
 The checkout driver admits 1–32 independent commands with bounded per-command
@@ -373,13 +326,6 @@ The driver runs trusted source and inherits its environment. Endpoint source
 checks are not hermetic execution or hostile-process isolation. Internal compiler
 threads and test concurrency remain part of resource planning. An impact-query
 result does not grant permission to omit unqualified test coverage.
-
-`benchmarks/cases.toml` is an executable fixture admission boundary. Adding an
-experimental token catalog through `bench_tokens.py --manifest` must not add an
-executable replay case. Arbitrary generated Rust replay remains disabled until
-the separately qualified compilation/execution sandbox and complete adapters
-exist. Benchmark composition/repair protocols bind exact full drafts and
-context; stale drafts or ambiguous edit spans reject.
 
 For performance, freeze case identities, source, seeds/distributions, outputs,
 checked semantics, toolchain, target features, optimization, instrumentation and

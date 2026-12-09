@@ -60,7 +60,7 @@ patches, restoring Git metadata or retrieving an earlier pack.
 ## Clean payload policy
 
 The admitted source roots are `.github/`, `src/`, `crates/`, `tools/`, `tests/`,
-`docs/`, `examples/`, `benchmarks/`, `third_party/`, `web/` and `syntaxes/`.
+`docs/`, `examples/`, `benchmarks/`, `third_party/`, `web/`, `syntaxes/` and `schemas/`.
 Admitted root files are `AGENTS.md`, `Cargo.toml`, `Cargo.lock`, `LICENSE`,
 `README.md`, `rust-toolchain.toml`, `requirements-dev.txt`, `.gitignore`,
 `.gitattributes`, `build.rs`, `NOTICE` and `COPYING`, plus `LICENSE`, `NOTICE` or `COPYING`
@@ -78,6 +78,11 @@ Retained product material includes:
 - Rust implementation, Cargo configuration and every required lockfile;
   Python tools, declared dependency pins and reusable validation suites.
 - Current documentation, requirements, CI and syntax/browser support.
+  `tools/verification-plan.json` declares the repository edition and its required
+  Python suites; the same verifier validates public and private editions. New
+  source-pack creation requires this declaration. Legacy v25 archives without a
+  declaration remain valid for validation and extraction; a supplied declaration
+  must satisfy its edition contract.
 - Functional examples, semantic oracles, compatibility fixtures and benchmark
   inputs, including runtime checkpoint and evidence-processing behavior.
 - The root `LICENSE`, `examples/multicore-server/LICENSE.upstream`,
@@ -103,9 +108,11 @@ keep generated work in the excluded locations or outside the source. Binary and
 log suffixes are not blanket exclusions, because required fixtures may use
 them. Inventory review remains necessary. For example,
 `src/cpu_compute/stream/stateful/checkpoint.rs`, `tests/cpu_checkpoint.rs`,
-`tools/agent_pipeline/evidence.py`, `tests/test_agent_evidence.py`,
-`tools/bench_agent_dispatch.py` and `docs/agent-fair-dispatch.md` are functional
-product files and remain eligible. The pinned third-party inventory may contain
+`tests/fixtures/evidence.json` and `tools/verify_checkout.py` are functional
+product files and remain eligible. The public showcase omits experimental agent
+coordination and trial infrastructure; the private development edition retains
+those sources and declares their additional suites in its verification plan.
+The pinned third-party inventory may contain
 upstream historical-looking filenames; its exact retained bytes remain binding.
 If any multicore example files are retained, their `LICENSE.upstream` is required.
 

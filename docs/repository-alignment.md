@@ -14,4 +14,18 @@ This policy applies to work in either FluxR repository. Keep the accepted langua
 3. Apply each accepted change to both repositories, including fixes first made in public. Preserve each history and its repository-specific files. Public presentation and private experiment material may differ. Never mirror an entire repository to promote a feature.
 4. Before calling shared work complete, compare the affected shared files and run equivalent checks from each checkout. Record both revisions, test results and any intentional differences. For a publication task, push normally to each `main` and verify both remote heads. Report any outstanding difference as unfinished work.
 
+## What to compare
+
+For shared implementation, schemas, fixtures, examples and supported tools,
+compare the Git object IDs and modes at both published revisions. Include the
+tests that exercise the shared behavior. The README, integration and status
+guides, requirements catalog and verification suite list can differ by audience.
+Keep public commands runnable from a public checkout and keep private study
+inputs, draft designs and task records in private FluxR.
+
+When retiring material from public `main`, first verify that the original paths,
+bytes and modes are reachable on private `main`. Check imports, build-time
+includes, documentation links and source packages before removing a path.
+Promote an individual file or feature only after reviewing its dependencies.
+
 Maintain this policy at the same path with identical contents in both repositories. Each root `AGENTS.md` directs agents here.

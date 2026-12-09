@@ -27,6 +27,7 @@ import zlib
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_requirements
+import verify_checkout as checkout_verification
 
 PACK_VERSION = "25"
 SCHEMA = "fluxr-source-release-v1"
@@ -48,7 +49,7 @@ ROOT_FILES = REQUIRED_FILES | frozenset({
 })
 SOURCE_ROOTS = frozenset({
     ".github", "src", "crates", "tools", "tests", "docs", "examples",
-    "benchmarks", "third_party", "web", "syntaxes",
+    "benchmarks", "third_party", "web", "syntaxes", "schemas",
 })
 # Scope work-record exclusions to their actual locations. In particular, never
 # blacklist the words evidence/history/checkpoint/dispatch within source names.
@@ -231,8 +232,13 @@ def _validate_product(payload):
     require(not missing, "missing required product files: " + ", ".join(sorted(missing)))
     try:
         check_requirements.validate(_json(payload["docs/requirements.json"][0], "requirements"))
+        # Legacy source packs predate edition declarations. Keep their reader
+        # contract; when supplied, a plan must satisfy the current edition gates.
+        if "tools/verification-plan.json" in payload:
+            checkout_verification.validate_verification_plan(
+                _json(payload["tools/verification-plan.json"][0], "verification plan"))
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-        raise ReleasePackError("requirements invalid: " + str(error)) from error
+        raise ReleasePackError("requirements or verification plan invalid: " + str(error)) from error
     if any(name.startswith("examples/multicore-server/") for name in payload):
         require("examples/multicore-server/LICENSE.upstream" in payload,
                 "missing attributed multicore example license")
@@ -269,7 +275,7 @@ def _validate_product(payload):
         require(sha256(decoded) == FR1_ALPHABET_SHA256, "FR1 vocabulary pin mismatch")
 
 
-def snapshot_source(source):
+def snapshot_source(source, *, require_verification_plan=False):
     """Return selected bytes and canonical modes; excluded trees are never followed."""
     source = checked_local_path(source)
     require(source.is_dir(), "source must be a directory")
@@ -299,6 +305,9 @@ def snapshot_source(source):
                 payload[name] = (data, "0755" if mode & 0o111 else "0644")
     visit(source)
     unique_paths(payload)
+    if require_verification_plan:
+        require("tools/verification-plan.json" in payload,
+                "new source packs require tools/verification-plan.json")
     _validate_product(payload)
     return payload
 
@@ -469,12 +478,12 @@ def create_archive(source, archive, pack_version=PACK_VERSION):
     require(not archive.is_relative_to(source), "archive output must be outside source")
     require(archive.parent.is_dir(), "archive parent must already exist")
     require(not archive.exists(), "archive output must not exist")
-    payload = snapshot_source(source)
+    payload = snapshot_source(source, require_verification_plan=True)
     manifest, manifest_bytes = _manifest(payload, pack_version)
     first = _encode_archive(payload, manifest_bytes)
     # Take a new source snapshot and build into a new ZIP writer. File mtimes,
     # traversal order and output filenames do not contribute to archive identity.
-    again = snapshot_source(source)
+    again = snapshot_source(source, require_verification_plan=True)
     require(again == payload, "source changed between archive builds")
     require(_encode_archive(again, _manifest(again, pack_version)[1]) == first,
             "repeated archive bytes differ")

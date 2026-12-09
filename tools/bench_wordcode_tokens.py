@@ -8,7 +8,6 @@ admits frozen replay. A completed measurement can legitimately fail the retained
 from __future__ import annotations
 
 import argparse
-import ast
 from fractions import Fraction
 import gc
 import json
@@ -254,13 +253,8 @@ def load_inputs(args):
     inputs.text("core_dictionary", core, "actual_worker_dictionary_json", "dictionary_observation.dictionary_json")
     inputs.source_text("wk1_protocol", catalog["protocol"], "authored_WK1_protocol_retrieval")
     inputs.source_text("rust_library", catalog["rust_shared_library"], "whole_shared_Rust_library_retrieval")
-    card_source = inputs.file("inherited_fa1_card_source", "tools/bench_agent_syntax.py", source=True)
-    cards = [ast.literal_eval(node.value) for node in ast.parse(card_source).body
-             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "AGENT_CARD"
-                                                    for t in node.targets)]
-    if len(cards) != 1 or not isinstance(cards[0], str):
-        raise ValueError("exact inherited FA1 card not found")
-    inputs.text("fa1_protocol", cards[0], "inherited_FA1_reference_card", "tools/bench_agent_syntax.py:AGENT_CARD")
+    inputs.source_text("fa1_protocol", "benchmarks/wordcode-v14/fa1-protocol.txt",
+                       "inherited_FA1_reference_card")
     inputs.text("rust_protocol", RUST_PROTOCOL, "authored_Rust_scenario_protocol", "this_tool:RUST_PROTOCOL")
     core_binding = {"profile": "wk1", "binding": "core", "dictionary_sha256": core_sha}
     inputs.text("core_binding", json.dumps(core_binding, separators=(",", ":")), "dictionary_identity_setup")

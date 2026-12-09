@@ -31,6 +31,45 @@ PROFILES = ("debug", "release", "all-features", "native-runtime", "native-runtim
 SMOKE_TEST = "native_runtime::render_smoke::renders_bounded_scene"
 SMOKE_MARKER = "FLUXR_NATIVE_RENDER_COMPLETE frames=3"
 MAX_LOG_BYTES = 16 * 1024 * 1024
+VERIFICATION_PLAN_PATH = "tools/verification-plan.json"
+VERIFICATION_PLAN_SCHEMA = "fluxr-verification-plan-v1"
+PYTHON_SUITES = (
+    ('verification-driver', 'tests', 'test_verify_checkout.py', False),
+    ('ci-coverage', 'tests', 'test_ci_coverage.py', False),
+    ('overlay-server', 'tools/tests', 'test_overlay_web.py', False),
+    ('release-pack', 'tests', 'test_release_pack.py', False),
+    ('resource-guard', 'tests', 'test_resource_guard.py', True),
+    ('context-token-accounting', 'tools', 'test_context_token_accounting.py', False),
+    ('jit-performance-contract', 'tests', 'test_jit_performance_contract.py', False),
+    ('fragment-performance', 'tests', 'test_fragment_performance.py', False),
+    ('source-performance', 'tests', 'test_source_performance.py', False),
+    ('semantic-model', 'tests', 'test_semantic_campaign.py', False),
+    ('semantic-campaign', 'tests', 'test_semantic_campaign_cli.py', True),
+    ('semantic-native', 'tests', 'test_semantic_campaign_native.py', True),
+    ('wordcode-token-accounting', 'tools', 'test_wordcode_token_accounting.py', False),
+    ('canonical-frontend', 'tools', 'test_fluxr_native.py', True),
+    ('standalone-exporter', 'tools', 'test_export_multicore_submission.py', True),
+    ('multicore-qualification', 'tools', 'test_qualify_multicore.py', True),
+    ('agent-pipeline', 'tests', 'test_agent_pipeline.py', True),
+    ('agent-dispatch', 'tests', 'test_agent_dispatch.py', True),
+    ('agent-ready', 'tests', 'test_agent_ready.py', True),
+    ('agent-fair', 'tests', 'test_agent_fair.py', True),
+    ('agent-snapshot', 'tests', 'test_agent_snapshot.py', True),
+    ('agent-contracts', 'tests', 'test_agent_contracts.py', False),
+    ('agent-contracts-v2', 'tests', 'test_agent_contracts_v2.py', False),
+    ('agent-shadow', 'tests', 'test_agent_shadow.py', False),
+    ('vulkan-registry', 'tests', 'test_vulkan_registry.py', False),
+    ('compute-verification', 'tests', 'test_compute_verification.py', False),
+    ('native-qualification', 'tests', 'test_native_qualification.py', False),
+    ('native-stream-qualification', 'tests', 'test_native_stream_qualification.py', True),
+    ('wordcode-tiering', 'tests', 'test_wordcode_tiering.py', True),
+    ('agent-planning', 'tests', 'test_agent_planning_index.py', True),
+    ('agent-store-faults', 'tests', 'test_agent_store_faults.py', True),
+    ('test-impact', 'tests', 'test_agent_impact.py', False),
+    ('evidence-policy', 'tests', 'test_agent_evidence.py', False),
+    ('evaluation-control', 'tools/eval/tests', 'test_*.py', False),
+)
+RESEARCH_PYTHON_SUITES = frozenset(('agent-contracts', 'agent-contracts-v2', 'agent-dispatch', 'agent-fair', 'agent-pipeline', 'agent-planning', 'agent-ready', 'agent-shadow', 'agent-snapshot', 'agent-store-faults', 'evaluation-control', 'evidence-policy', 'test-impact'))
 
 
 def timestamp():
@@ -136,6 +175,42 @@ class Check:
     require_rust_test_count: bool = True
 
 
+def validate_verification_plan(document):
+    """Admit an explicit repository edition without silently dropping its gates."""
+    if not isinstance(document, dict) or set(document) != {"schema", "edition", "python_suites"}:
+        raise ValueError("invalid verification plan fields")
+    if document["schema"] != VERIFICATION_PLAN_SCHEMA:
+        raise ValueError("unsupported verification plan schema")
+    edition = document["edition"]
+    if edition not in ("public-showcase", "private-development"):
+        raise ValueError("unknown verification plan edition")
+    names = document["python_suites"]
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError("verification suites must be an array of names")
+    expected = [row[0] for row in PYTHON_SUITES
+                if edition == "private-development" or row[0] not in RESEARCH_PYTHON_SUITES]
+    if names != expected:
+        raise ValueError("verification suites differ from the declared edition contract")
+    by_name = {row[0]: row for row in PYTHON_SUITES}
+    return [by_name[name] for name in names]
+
+
+def python_suites(repository):
+    path = Path(repository) / VERIFICATION_PLAN_PATH
+    with path.open("rb") as stream:
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise ValueError("verification plan exceeds 16 KiB")
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate verification plan field: " + key)
+            result[key] = value
+        return result
+    return validate_verification_plan(json.loads(raw, object_pairs_hook=unique_fields))
+
+
 def profile_checks(repository, profile):
     if profile not in PROFILES:
         raise ValueError("unknown verification profile")
@@ -169,42 +244,7 @@ def profile_checks(repository, profile):
         checks.append(Check("native-render-smoke", (*smoke, "--nocapture"), "window_render_execution",
                             ("cargo-target",), required_marker=SMOKE_MARKER, require_rust_test_count=True))
     if profile in ("debug", "python", "full"):
-        suites = [
-            ("verification-driver", "tests", "test_verify_checkout.py", False),
-            ("ci-coverage", "tests", "test_ci_coverage.py", False),
-            ("overlay-server", "tools/tests", "test_overlay_web.py", False),
-            ("release-pack", "tests", "test_release_pack.py", False),
-            ("resource-guard", "tests", "test_resource_guard.py", True),
-            ("context-token-accounting", "tools", "test_context_token_accounting.py", False),
-            ("jit-performance-contract", "tests", "test_jit_performance_contract.py", False),
-            ("fragment-performance", "tests", "test_fragment_performance.py", False),
-            ("source-performance", "tests", "test_source_performance.py", False),
-            ("semantic-model", "tests", "test_semantic_campaign.py", False),
-            ("semantic-campaign", "tests", "test_semantic_campaign_cli.py", True),
-            ("semantic-native", "tests", "test_semantic_campaign_native.py", True),
-            ("wordcode-token-accounting", "tools", "test_wordcode_token_accounting.py", False),
-            ("canonical-frontend", "tools", "test_fluxr_native.py", True),
-            ("standalone-exporter", "tools", "test_export_multicore_submission.py", True),
-            ("multicore-qualification", "tools", "test_qualify_multicore.py", True),
-            ("agent-pipeline", "tests", "test_agent_pipeline.py", True),
-            ("agent-dispatch", "tests", "test_agent_dispatch.py", True),
-            ("agent-ready", "tests", "test_agent_ready.py", True),
-            ("agent-fair", "tests", "test_agent_fair.py", True),
-            ("agent-snapshot", "tests", "test_agent_snapshot.py", True),
-            ("agent-contracts", "tests", "test_agent_contracts.py", False),
-            ("agent-contracts-v2", "tests", "test_agent_contracts_v2.py", False),
-            ("agent-shadow", "tests", "test_agent_shadow.py", False),
-            ("vulkan-registry", "tests", "test_vulkan_registry.py", False),
-            ("compute-verification", "tests", "test_compute_verification.py", False),
-            ("native-qualification", "tests", "test_native_qualification.py", False),
-            ("native-stream-qualification", "tests", "test_native_stream_qualification.py", True),
-            ("wordcode-tiering", "tests", "test_wordcode_tiering.py", True),
-            ("agent-planning", "tests", "test_agent_planning_index.py", True),
-            ("agent-store-faults", "tests", "test_agent_store_faults.py", True),
-            ("test-impact", "tests", "test_agent_impact.py", False),
-            ("evidence-policy", "tests", "test_agent_evidence.py", False),
-            ("evaluation-control", "tools/eval/tests", "test_*.py", False),
-        ]
+        suites = python_suites(repository)
         for name, directory, pattern, linux_only in suites:
             if not list((repository / directory).glob(pattern)):
                 skipped.append({"name": name, "reason": "files_not_present", "required": True})

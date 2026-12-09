@@ -33,17 +33,13 @@ yaw and millionth scale. Audio stages checked intents and dispatches only after
 commit; experiments retain muted logical cue receipts. Staging tickets are not
 stored in game state.
 
-The preregistered mechanics, independent-author protocol and scope drafts are
-in `DESIGN.md`, `PROTOCOL.md`, `agent-exercise.json` and `author-briefs.json`.
-`tests/endpoint.py` reuses the qualified upstream authoring client. Its unit
-fixtures validate the driver only. The retained FLX-027 evidence qualifies the
-game, production-provider composition and four actual overlapping authors on
-Windows x64 release. See `QUALIFICATION.md` for exact scopes and limitations.
+The endpoint driver in `tests/endpoint.py` connects to a running host. See the
+[qualification record](QUALIFICATION.md) for the frozen executable, source
+identity and expected outcomes of the three replay scenarios.
 
 Final tuning is 0.18 m/tick movement, a 0.25 aim dead zone, a camera following
 35% of player translation, a 10-tick attack cooldown, healing of at most four
-health, and a 30-tick enemy attack interval. The real scene author moved cover
-to (1,1,0.75) and published the taller blue beacon. Placement edits take effect
+health, and a 30-tick enemy attack interval. Cover is at (1,1,0.75) and the scene uses the taller blue beacon. Placement edits take effect
 when checked scene creation runs on transition/restart; code publication itself
 preserves current state. The original beacon remains as a licensed baseline
 variant; the startup catalog selects `beacon-scene-assets.glb`.

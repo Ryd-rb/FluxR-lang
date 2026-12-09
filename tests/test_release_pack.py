@@ -70,17 +70,19 @@ class ReleasePackTests(unittest.TestCase):
         for name in ("AGENTS.md", "Cargo.toml", "Cargo.lock", "LICENSE", "README.md",
                      "rust-toolchain.toml", "requirements-dev.txt", ".gitignore",
                      "tools/check_requirements.py", "tools/release_pack.py",
+                     "tools/verify_checkout.py", "tools/verification-plan.json",
                      "crates/fluxr-entry/Cargo.toml", "crates/fluxr-entry/src/lib.rs"):
             self.put(name, (BASE / name).read_bytes())
         self.put("docs/requirements.json", canonical(tiny_requirements()))
         self.put("src/lib.rs", b"pub fn answer() -> u32 { 42 }\n")
         self.put("src/main.rs", b"fn main() {}\n")
+        self.put("schemas/game-contract.json", b'{"type":"object"}\n')
         self.put("tests/fixtures/history.json", b'{"fixture":"history"}\n')
         self.put("tests/fixtures/evidence.json", b'{"fixture":"evidence"}\n')
         self.put("tests/fixtures/checkpoint.json", b'{"fixture":"checkpoint"}\n')
-        self.put("tools/agent_pipeline/evidence.py", b"def evidence(): return 42\n")
+        self.put("tools/evidence_reader.py", b"def evidence(): return 42\n")
         self.put("src/checkpoint.rs", b"pub fn checkpoint() {}\n")
-        self.put("docs/agent-fair-dispatch.md", b"Functional dispatch API documentation.\n")
+        self.put("docs/checkpoint-api.md", b"Functional checkpoint API documentation.\n")
         self.counter = 0
 
     def put(self, name, data, mode=0o644, source=None):
@@ -265,10 +267,29 @@ class ReleasePackTests(unittest.TestCase):
             for name in ("LICENSE", "Cargo.lock", "rust-toolchain.toml", "requirements-dev.txt",
                          "tests/fixtures/history.json", "tests/fixtures/evidence.json",
                          "tests/fixtures/checkpoint.json", "src/checkpoint.rs",
-                         "tools/agent_pipeline/evidence.py", "docs/agent-fair-dispatch.md",
-                         "tests/fixtures/build.log"):
+                         "tools/evidence_reader.py", "docs/checkpoint-api.md",
+                         "tests/fixtures/build.log", "schemas/game-contract.json"):
                 self.assertEqual(stream.read(name), (self.source / name).read_bytes())
         release.validate_archive(archive, source=self.source)
+
+    def test_legacy_pack_without_edition_plan_still_validates_and_extracts(self):
+        archive = self.pack()
+        legacy = self.bind_members([(info, data) for info, data in self.payload(archive)
+                                    if info.filename != "tools/verification-plan.json"])
+        (self.source / "tools/verification-plan.json").unlink()
+        release.validate_archive(legacy, source=self.source, pack_version="25")
+        destination = self.root / "legacy-extracted"
+        release.extract_archive(legacy, destination, source=self.source, pack_version="25")
+        self.assertFalse((destination / "tools/verification-plan.json").exists())
+        with self.assertRaisesRegex(release.ReleasePackError, "new source packs require"):
+            self.pack()
+
+    def test_verification_plan_cannot_drop_declared_edition_checks(self):
+        plan = json.loads((BASE / "tools/verification-plan.json").read_text())
+        plan["python_suites"].remove("semantic-model")
+        self.put("tools/verification-plan.json", canonical(plan))
+        with self.assertRaisesRegex(release.ReleasePackError, "verification plan"):
+            self.pack()
 
     def test_actual_pinned_third_party_and_tokenizer_inputs_survive_exactly(self):
         pins = json.loads((BASE / "benchmarks/multicore-reference.json").read_text())

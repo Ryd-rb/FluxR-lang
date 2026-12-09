@@ -39,7 +39,10 @@ class VerificationTests(unittest.TestCase):
         self.git("config", "user.name", "FluxR verification fixture")
         self.git("config", "user.email", "fixture@localhost")
         (self.repository / "tracked.txt").write_text("original\n")
-        self.git("add", "tracked.txt")
+        (self.repository / "tools").mkdir()
+        (self.repository / driver.VERIFICATION_PLAN_PATH).write_bytes(
+            Path(driver.__file__).with_name("verification-plan.json").read_bytes())
+        self.git("add", "tracked.txt", driver.VERIFICATION_PLAN_PATH)
         self.git("commit", "--quiet", "-m", "fixture baseline")
         self.output = self.root / "evidence"
 
@@ -216,14 +219,46 @@ class VerificationTests(unittest.TestCase):
             driver.verify(self.repository, self.repository / "evidence")
         self.assertFalse((self.repository / "evidence").exists())
 
-    def test_missing_optional_suites_are_explicit_and_no_checks_is_not_success(self):
+    def test_missing_declared_suites_are_explicit_and_no_checks_is_not_success(self):
         checks, skipped = driver.profile_checks(self.repository, "python")
         self.assertEqual(checks, [])
-        self.assertEqual({s["name"] for s in skipped}, {"verification-driver", "ci-coverage", "overlay-server", "release-pack", "resource-guard", "context-token-accounting", "jit-performance-contract", "fragment-performance", "source-performance", "wordcode-token-accounting", "canonical-frontend", "standalone-exporter", "multicore-qualification", "wordcode-tiering", "agent-pipeline", "agent-dispatch",
-                         "agent-planning", "agent-store-faults", "test-impact", "evidence-policy", "evaluation-control",
-                         "agent-ready", "agent-fair", "agent-snapshot", "agent-contracts", "agent-contracts-v2", "agent-shadow", "vulkan-registry", "compute-verification", "native-qualification", "native-stream-qualification", "semantic-model", "semantic-campaign", "semantic-native"})
+        self.assertEqual({s["name"] for s in skipped},
+                         {row[0] for row in driver.python_suites(self.repository)})
         report = driver.verify(self.repository, self.output, "python")
         self.assertEqual(report["status"], "no_checks_available")
+
+    def test_repository_editions_keep_public_gates_and_private_research_explicit(self):
+        common = {"overlay-server", "semantic-model", "semantic-campaign", "semantic-native",
+                  "canonical-frontend", "wordcode-token-accounting", "standalone-exporter"}
+        research = {"agent-pipeline", "agent-dispatch", "agent-ready", "agent-fair", "agent-snapshot",
+                    "agent-contracts", "agent-contracts-v2", "agent-shadow", "agent-planning",
+                    "agent-store-faults", "test-impact", "evidence-policy", "evaluation-control"}
+        for edition in ("public-showcase", "private-development"):
+            names = [row[0] for row in driver.PYTHON_SUITES
+                     if edition == "private-development" or row[0] not in research]
+            document = {"schema": "fluxr-verification-plan-v1", "edition": edition,
+                        "python_suites": names}
+            (self.repository / driver.VERIFICATION_PLAN_PATH).write_text(json.dumps(document))
+            _, skipped = driver.profile_checks(self.repository, "python")
+            missing = {item["name"] for item in skipped if item.get("required")}
+            self.assertTrue(common <= missing)
+            self.assertEqual(missing & research, research if edition == "private-development" else set())
+            for invalid in ({**document, "python_suites": names[:-1]},
+                            {**document, "python_suites": names + [names[0]]},
+                            {**document, "python_suites": names + ["unknown"]},
+                            {**document, "edition": "undeclared"},
+                            {**document, "schema": "unknown"}):
+                with self.assertRaises(ValueError):
+                    driver.validate_verification_plan(invalid)
+
+    def test_missing_edition_plan_and_duplicate_fields_refuse(self):
+        path = self.repository / driver.VERIFICATION_PLAN_PATH
+        path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            driver.profile_checks(self.repository, "python")
+        path.write_text('{"schema":"fluxr-verification-plan-v1","schema":"other"}')
+        with self.assertRaisesRegex(ValueError, "duplicate verification plan field"):
+            driver.profile_checks(self.repository, "python")
 
     def test_overlay_server_suite_is_required_even_when_missing(self):
         for profile in ("debug", "python", "full"):
@@ -344,7 +379,7 @@ class VerificationTests(unittest.TestCase):
 
     def test_standalone_exporter_waits_for_built_compiler_and_records_selection(self):
         tools = self.repository / "tools"
-        tools.mkdir()
+        tools.mkdir(exist_ok=True)
         (tools / "test_export_multicore_submission.py").write_text("# profile discovery fixture\n")
         self.git("add", "."); self.git("commit", "--quiet", "-m", "profile fixture")
         with mock.patch.object(driver.platform, "system", return_value="Linux"):

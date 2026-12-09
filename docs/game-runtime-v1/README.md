@@ -1,7 +1,7 @@
 # Game runtime v1 contract fixtures
 
-These are proposed interface fixtures for FLX-001. Read the
-[RFC](../game-runtime-contract-v1.md) and [handoff map](integration.md) first.
+These schema and scenario fixtures exercise the [game runtime contract](../game-runtime-contract-v1.md).
+For the executable host and sealed game replays, see [game qualification](../game-qualification-v1.md).
 
 - `protocol.schema.json`: JSON Schema draft 2020-12; strict versioned envelopes,
   world/task pins, step outcomes, candidate guards and service snapshots.

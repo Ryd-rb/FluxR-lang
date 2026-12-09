@@ -1,16 +1,13 @@
 # Complete game qualification v1
 
 `tools/qualify_game_product.py` qualifies the actual Relay Yard game, its three
-sealed input streams and the accepted authoring endpoint. It consumes the
-FLX-007 distinction between compilation, display-free tests and actual device
-execution. Existing CI profiles and compatibility gates remain independent.
+sealed input streams and the accepted authoring endpoint. It distinguishes compilation, display-free tests and actual device execution. Existing CI profiles and compatibility gates remain independent.
 
 The historical exact inventory is `tests/game_product/scenarios.json`. Its endpoint,
 provider/task and rendered arrays are required sets, not optional suggestions.
 The coverage map names the owning contracts. Gameplay rules and the original
 independent scenario assertions are imported unchanged. Four authenticated socket
 clients are deterministic fixtures; this profile does not invent real agent work.
-The four real author episodes remain FLX-027 evidence.
 
 ## Execute a prebuilt artifact
 
@@ -225,16 +222,8 @@ preserves the process status across PowerShell log pipes. Artifact upload runs
 even after failure. Hosted execution is not established by this workflow's text;
 retain its exact run/job outcome separately.
 
-FLX-026 consumes the exact qualified executable and full game tree, source/build
-identities and `product.json`, plus explicit unresolved target/device gates.
-A headless passed record is only headless qualification; it explicitly marks the
-render gate unexecuted. Windows x64 is the declared target. Linux, macOS, remote
-devices, human keyboard play and clean offline deployment are unexecuted here.
-
-A fresh CI job provides an isolated workspace for qualification and can download
-the exact retained artifact for a downstream clean-target probe. A hosted Windows
-runner is not proof of a clean machine without Rust/Python: those tools may be
-preinstalled. No local Sandbox, container engine, WSL or VM runner is assumed.
-FLX-026 must obtain an available isolated guest/container with its own supported
-device execution, or explicitly leave that gate blocked. This task changes no
-runner configuration, permissions, quotas, billing or global settings.
+When packaging the game, retain the exact executable, game tree, source and build
+identities, and `product.json`. A successful headless run covers Windows x64
+gameplay and services. Render/audio and clean offline deployment have their own
+checks. See the [distribution guide](game-distribution-v1.md) for the target
+environment, package contents and installation procedure.

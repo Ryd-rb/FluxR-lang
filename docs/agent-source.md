@@ -129,37 +129,16 @@ copy-on-write identity, and exact float literal bits. Counts and declaration ord
 survive the projection. Binary32 values print as bits so NaN payloads and signed
 zero do not depend on decimal formatting.
 
-## Measurement and admission
+## Verify the reader and its runtime behavior
+
+Run the integration tests for FA1 and the unit tests for its reader from the repository root.
 
 ```sh
 cargo test --locked --test agent_source
 cargo test --locked --lib structured::agent
-cargo build --locked --release --bin fluxr-cli
-python3 tools/bench_agent_syntax.py --output ../fa1-token-report.json
-python3 tools/audit_agent_vocabulary.py --output ../fa1-vocabulary-report.json
-python3 tools/bench_tokens.py --manifest benchmarks/agent-syntax.toml
 cargo run --locked --release --example bench_agent_source
 ```
 
-The token harness verifies byte-identical FSM artifacts for all 14 corpus cases
-before counting authored compact source, canonical compact source and FA1 on the
-six pinned tokenizers in `benchmarks/token-panel.toml`. It reports exact bytes,
-source/artifact hashes, per-case wins and losses, and illustrative syntax-card
-amortization. It does not silently replace authored compact programs with a larger
-canonical rendering to inflate a saving. It leaves the source corpus unchanged.
-The vocabulary audit measures the existing FR1 65,536-codeword alphabet across
-the same panel. A single token carrying a bit chunk is a transport property;
-semantic understanding by a pretrained model is a different, unmeasured property.
-
-A punctuation character is not invariably one model token: adjacent punctuation,
-whitespace and keywords can merge. A long keyword is not invariably one token
-either. This implementation deliberately leaves default authoring policy open:
-benchmark complete task context, generated edits, failed attempts and repairs,
-semantic success, reviewer effort, and accepted work per elapsed second before
-promoting a source format. A valid parse is only the first admission gate.
-
-The FA1 fixture and source-pair catalog is `benchmarks/agent-syntax.toml`. The
-legacy in-process replay pins the entire `benchmarks/cases.toml` file as reviewed
-executable evidence, so that file remains byte-for-byte unchanged. The separate
-FA1 catalog is usable for source counting and artifact equality checks; it does
-not add any case to the executable replay allowlist or authorize generated Rust.
+The [FA1 syntax card](../benchmarks/wordcode-v14/fa1-protocol.txt) lists the notation used by
+the accounting fixtures. See [wordcode token accounting](wordcode-token-accounting.md)
+for its comparison inputs, tokenizer panel and measurement limits.

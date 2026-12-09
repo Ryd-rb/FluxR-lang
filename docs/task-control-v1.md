@@ -169,6 +169,5 @@ current-status consolidation belongs to FLX-032.
 request/byte/task saturation, owner/world opportunity oracles, pinned ABA,
 framing, slow-client reserved-lane checks, output/fuel faults, native terminal
 and unknown states, cancellation ordering, dedup and result/tombstone expiry.
-The task-local evidence directory records actual commands, profiles and results.
 Broader platform, hostile-network, production game-host and latency qualification
 are not established by these fixtures.

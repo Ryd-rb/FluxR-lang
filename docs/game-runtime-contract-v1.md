@@ -1,14 +1,9 @@
-# Game runtime contract v1 — FLX-001
+# Game runtime contract v1
 
-Status: **proposed implementation contract**, reviewed against
-`b21f2052241b64affa58bc98290e027b434bd7f4`. The fixtures exercise a contract
-model, not a running game host. No platform or performance qualification is
-claimed. The normative words MUST and MUST NOT describe downstream obligations.
-
-The contract artifacts are [schemas and examples](game-runtime-v1/README.md),
-[compatibility and ownership](game-runtime-v1/integration.md), and the
-[race table](game-runtime-v1/races.json). These files define one first-milestone
-contract; implementers must change its version before incompatible wire changes.
+The [schema and scenario fixtures](game-runtime-v1/README.md) and
+[race table](game-runtime-v1/races.json) specify the versioned model for worlds,
+tasks, publication and recovery. The [game qualification guide](game-qualification-v1.md)
+describes the checks that exercise the executable host.
 
 ## Existing guarantees and the missing boundary
 
@@ -162,8 +157,7 @@ cancellation versus completion, duplicate requests, removal and migration.
 
 The initial task is an ordinary checked `step(state, input)` export repeatedly
 called against a retained code snapshot. This is contract notation, not new
-FluxR syntax. The exact Value codec and generated type wrappers are supplied by
-FLX-013/017; state bytes must match a pinned schema descriptor.
+FluxR syntax. State bytes must match a pinned schema descriptor. The [task step contract](task-steps-v1.md) defines the continuation and command boundary.
 
 - `Continue(next_state, commands)` commits next state and becomes runnable.
 - `Waiting(next_state, event, commands)` commits next state and becomes waiting
@@ -346,24 +340,10 @@ phase. Missing fields are explicit null plus reason, never zero or an inferred
 native route. Visual output requires manual review; semantic tests must not use
 automated image comparisons or raster metadata.
 
-## First-milestone acceptance and decisions
+## Compatibility limits
 
-- [ ] Four real agent clients use one unchanged host executable and process.
-- [ ] One live world and at least two isolated experiments share immutable code
-  and assets without sharing mutable game/native/task/RNG state.
-- [ ] Bounded explicit tasks survive successful steps; fuel traps stay terminal.
-- [ ] Competing checked patches produce one CAS winner and one explicit conflict;
-  stale worker results are rejected, with migration/rollback preserving invariants.
-- [ ] Ordinary checked gameplay and asset edits run without Cargo/rustc; native
-  ABI changes require a separate host build.
-- [ ] Each platform passes its own headless/service/teardown qualification and
-  manual windowed review. Performance targets are measured separately.
-
-Decisions frozen for v1: full-world state CAS; no task-ID reuse; code-only default
-promotion; in-process deduplication; quiescent service snapshots; optional device
-readiness; existing runtime/collaboration identities. Deferred: active-stack
-rewriting, crash recovery, distributed replication, semantic auto-merge,
-cross-platform deterministic physics, durable external exactly-once effects,
-read-set speculative commits and hard real-time guarantees. Native physics
-backend and generated game command catalog are FLX-013/021 decisions within this
-ABI; new capabilities or incompatible semantics require a new ABI/profile.
+V1 uses full-world compare-and-swap, session-scoped task identifiers, quiescent
+service snapshots and code-only default promotion. Active-stack rewriting,
+crash recovery, distributed replication, cross-platform deterministic physics
+and durable exactly-once external effects are outside this contract. New native
+capabilities or incompatible semantics require a new ABI or negotiated profile.

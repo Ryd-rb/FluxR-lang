@@ -1,0 +1,27 @@
+{
+  "schema": "fluxr-verification-plan-v1",
+  "edition": "public-showcase",
+  "python_suites": [
+    "verification-driver",
+    "ci-coverage",
+    "overlay-server",
+    "release-pack",
+    "resource-guard",
+    "context-token-accounting",
+    "jit-performance-contract",
+    "fragment-performance",
+    "source-performance",
+    "semantic-model",
+    "semantic-campaign",
+    "semantic-native",
+    "wordcode-token-accounting",
+    "canonical-frontend",
+    "standalone-exporter",
+    "multicore-qualification",
+    "vulkan-registry",
+    "compute-verification",
+    "native-qualification",
+    "native-stream-qualification",
+    "wordcode-tiering"
+  ]
+}
