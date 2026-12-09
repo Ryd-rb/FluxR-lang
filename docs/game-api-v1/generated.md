@@ -16,6 +16,7 @@ Generated from `schemas/game-api-v1.json`. Conformance bodies are bounded in-mem
 | `game_random_next` | `() -> uint` | Transaction | gameplay |
 | `game_physics_impulse` | `(entity uint x float y float z float) -> unit` | Transaction | physics |
 | `game_physics_query` | `(x float y float z float radius float) -> list uint` | Snapshot | physics |
+| `game_asset_lookup` | `(asset_id uint) -> uint` | Snapshot | assets |
 | `game_asset_request` | `(asset_id uint) -> uint` | Job | assets |
 | `game_job_poll` | `(ticket uint) -> uint` | Snapshot | jobs |
 | `game_asset_resolve` | `(ticket uint) -> uint` | Transaction | assets |
@@ -105,6 +106,12 @@ Example arguments: `["entity", 0.5, 0.5, 0.5]`.
 Radius >=0 metres; bounded sphere query sorted by logical entity ID.
 
 Example arguments: `[0.5, 0.5, 0.5, 0.5]`.
+
+### `game_asset_lookup`
+
+Look up an already committed catalog resource in the captured world. Absent/loading resources fail explicitly. This bounded query performs no import, I/O, device operation or job launch.
+
+Example arguments: `[1]`.
 
 ### `game_asset_request`
 

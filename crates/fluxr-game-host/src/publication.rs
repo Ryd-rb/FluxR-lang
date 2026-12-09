@@ -87,6 +87,9 @@ pub struct TaskObservation {
     pub terminal_result: Option<Vec<i64>>,
 }
 impl Generation {
+    pub(crate) fn assets(&self) -> Option<&crate::assets::RetainedBindings> {
+        self._assets.as_deref()
+    }
     pub fn task_world(&self) -> tasks::WorldPin {
         task_world(self.world.pin())
     }
@@ -496,7 +499,7 @@ impl Coordinator {
             }
         }
     }
-    pub fn new(game: Game, bounds: Bounds) -> Result<Self> {
+    pub fn new(mut game: Game, bounds: Bounds) -> Result<Self> {
         if bounds.queued == 0
             || bounds.queued > 64
             || bounds.retained_generations < 2
@@ -533,7 +536,14 @@ impl Coordinator {
         {
             return Err(fault("resource_limit", "initial code/state reservation"));
         }
-        let checkpoints = state::Control::new(bounds.queued);
+        let ledger = game
+            .services
+            .lock()
+            .map_err(|_| fault("poisoned", "service lock"))?
+            .presentation
+            .ledger();
+        let mut checkpoints = state::Control::new(bounds.queued, ledger);
+        checkpoints.asset_provider = game.startup_asset_provider.take();
         Ok(Self {
             checkpoints,
             game,
@@ -867,15 +877,20 @@ impl Coordinator {
     }
     /// Delayed frames retain their exact generation; stale/duplicate commits
     /// fail before renderer admission or any world mutation.
-    pub fn commit_frame(&mut self, frame: crate::CandidateFrame) -> Result<bool> {
+    pub fn commit_frame(&mut self, mut frame: crate::CandidateFrame) -> Result<bool> {
         self.reserve()?;
         if frame.base != self.game.world.pin {
             return Err(fault("stale_result", "frame generation changed"));
         }
         // This additive path is device-free. Rendered ticks use Simulation.
-        fluxr::native_runtime::game_renderer::Renderer::default()
-            .validate(&frame.draws)
-            .map_err(|e| fault("render_prepare", e.to_string()))?;
+        let mut effects = crate::simulation::Effects::headless();
+        if !effects.prepare_assets(self.game.world.pin(), self.game.semantic_assets.as_deref())? {
+            return Err(fault("not_ready", "CPU asset projection pending"));
+        }
+        effects.present_recorded(&frame.draws)?;
+        // This API has no cue delivery route. Consume reversible intents with
+        // the accepted candidate; an empty committed batch is quiescent.
+        frame.cues.clear();
         let close = self.game.world.commit(frame)?;
         self.refresh(self.active.memory.clone(), self.active.events.clone());
         Ok(close)

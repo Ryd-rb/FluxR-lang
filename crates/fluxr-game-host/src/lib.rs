@@ -3,14 +3,17 @@
 //! uses the same generation boundary through the publication coordinator.
 mod asset_workers;
 pub mod assets;
+pub mod author_transport;
 pub mod checkpoint;
 pub mod experiments;
 pub use experiments::inspection;
 pub mod input;
 pub mod inspection_transport;
+pub mod live_input;
 pub mod manifest;
 pub mod migration;
 pub mod physics;
+pub mod presentation;
 pub mod publication;
 pub mod replay;
 pub mod retention;
@@ -38,6 +41,9 @@ use std::{
 pub const HOST_PROFILE: &str = "fluxr-game-host-v1";
 pub const CAPABILITIES: &[&str] = &[
     "render.primitives",
+    "assets.catalog",
+    "game_asset_lookup",
+    "game_audio_play",
     "game_input_snapshot",
     "game_random_next",
     "game_entity_create",
@@ -68,7 +74,7 @@ pub fn native_identity() -> String {
 }
 
 pub fn capabilities() -> serde_json::Value {
-    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities(), "experiments": experiments::capabilities()})
+    serde_json::json!({"host_version": env!("CARGO_PKG_VERSION"), "profile": HOST_PROFILE, "language_version": 1, "abi_version": ABI_VERSION, "native_identity": native_identity(), "capabilities": CAPABILITIES, "physics": physics::capabilities(), "experiments": experiments::capabilities(), "presentation": presentation::capabilities(), "authoring": author_transport::capabilities()})
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -160,6 +166,9 @@ pub struct WorldGeneration {
     closed: bool,
     configuration: Option<simulation::Configuration>,
     state_entities: Arc<Vec<Vec<usize>>>,
+    resource_schema: Option<Arc<state_schema::Schema>>,
+    asset_logicals: Arc<BTreeMap<u64, u64>>,
+    asset_catalog: Arc<presentation::Catalog>,
     physics: Arc<physics::Observation>,
     writable: bool,
 }
@@ -177,6 +186,9 @@ impl Clone for WorldGeneration {
             closed: self.closed,
             configuration: self.configuration.clone(),
             state_entities: self.state_entities.clone(),
+            resource_schema: self.resource_schema.clone(),
+            asset_logicals: self.asset_logicals.clone(),
+            asset_catalog: self.asset_catalog.clone(),
             physics: self.physics.clone(),
             writable: false,
         }
@@ -188,6 +200,7 @@ pub struct Game {
     pub world: WorldGeneration,
     pub assets: manifest::Assets,
     semantic_assets: Option<Arc<assets::RetainedBindings>>,
+    pub(crate) startup_asset_provider: Option<assets::Assets>,
     staging: Arc<Mutex<Runtime>>,
     services: Arc<Mutex<services::Services>>,
     limits: Limits,
@@ -254,13 +267,23 @@ impl Host {
         limits: Limits,
         asset_bytes: usize,
     ) -> Result<Game> {
-        self.load_seeded_with_bounds(path, seed, Some((limits, asset_bytes)))
+        self.load_seeded_with_bounds(path, seed, Some((limits, asset_bytes, 0)))
+    }
+    pub(crate) fn load_seeded_with_asset_workspace(
+        &mut self,
+        path: &Path,
+        seed: u64,
+        limits: Limits,
+        asset_bytes: usize,
+        asset_import_bytes: usize,
+    ) -> Result<Game> {
+        self.load_seeded_with_bounds(path, seed, Some((limits, asset_bytes, asset_import_bytes)))
     }
     fn load_seeded_with_bounds(
         &mut self,
         path: &Path,
         seed: u64,
-        bounds: Option<(Limits, usize)>,
+        bounds: Option<(Limits, usize, usize)>,
     ) -> Result<Game> {
         if seed == 0 {
             return Err(Fault::new(
@@ -290,7 +313,7 @@ impl Host {
             .ok_or_else(|| Fault::new("exhausted", "load", "world identities exhausted"))?;
         // Failed admissions consume the ID too. No removed identity is reused.
         let (manifest, source, assets) = manifest::Manifest::load(path)?;
-        if bounds.is_some_and(|(limits, bytes)| {
+        if bounds.is_some_and(|(limits, bytes, _)| {
             manifest.frame_instructions > limits.instructions
                 || manifest.frame_cells > limits.cells
                 || limits.frames < 64
@@ -389,6 +412,19 @@ impl Host {
         let init = snapshot
             .prepare_export("game_init")
             .map_err(Fault::runtime)?;
+        let mut bootstrap = presentation::bootstrap(
+            owner.clone(),
+            &assets,
+            bounds.map(|(_, retained, workspace)| (retained, workspace)),
+        )?;
+        let catalog = Arc::new(presentation::Catalog::from_bindings(
+            bootstrap.as_ref().map(|b| b.bindings.as_ref()),
+        )?);
+        services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "load", "service lock poisoned"))?
+            .presentation
+            .configure(catalog.clone());
         let state = init.call(&[], &[], limits).map_err(Fault::runtime)?.value;
         let physics = services
             .lock()
@@ -411,11 +447,25 @@ impl Host {
             state_revision: "0".into(),
             tick: "0".into(),
             state_schema_id: manifest.state_schema_id,
-            asset_revision: digest(&assets.catalog),
+            asset_revision: bootstrap.as_ref().map_or_else(
+                || digest(&assets.catalog),
+                |b| {
+                    digest(
+                        &serde_json::to_vec(&(
+                            digest(&assets.catalog),
+                            b.bindings.semantic_revision(),
+                        ))
+                        .expect("asset manifest"),
+                    )
+                },
+            ),
             resource_generation: physics.resource_generation.to_string(),
             abi_version: ABI_VERSION.into(),
         };
         let alive = Arc::new(AtomicBool::new(true));
+        if let Some(b) = bootstrap.as_mut() {
+            b.provider.bind_lifetime(&alive);
+        }
         self.active = Some((Arc::downgrade(&alive), Arc::downgrade(&services)));
         self.schemas
             .insert(pin.state_schema_id.clone(), descriptor_digest);
@@ -442,11 +492,20 @@ impl Host {
                 closed: false,
                 configuration: None,
                 state_entities: Arc::new(manifest.state_entities),
+                resource_schema: None,
+                asset_logicals: Arc::new(
+                    bootstrap
+                        .as_ref()
+                        .map(|b| b.bindings.logical_handles())
+                        .unwrap_or_default(),
+                ),
+                asset_catalog: catalog,
                 physics,
                 writable: true,
             },
             assets,
-            semantic_assets: None,
+            semantic_assets: bootstrap.as_ref().map(|b| b.bindings.clone()),
+            startup_asset_provider: bootstrap.map(|b| b.provider),
             staging: Arc::new(Mutex::new(runtime)),
             services,
             limits,
@@ -548,6 +607,7 @@ pub struct CandidateFrame {
     state: Value,
     pub draws: Arc<Vec<Value>>,
     pub close: bool,
+    pub(crate) cues: Vec<presentation::Cue>,
     base: WorldPin,
     rng: u64,
     input: input::InputSnapshot,
@@ -653,11 +713,13 @@ impl PreparedGame<'_> {
             .lock()
             .map_err(|_| Fault::new("poisoned", "vm", "service lock poisoned"))?;
         let (physics, observation) = services.finish_tick()?;
+        let cues = services.presentation.finish();
         replay::project_state(state, &world.state_entities, &observation.logical_resources)?;
         Ok(CandidateFrame {
             state: state.clone(),
             draws: draws.clone(),
             close: *close,
+            cues,
             base: world.pin.clone(),
             rng: services.rng,
             input: services.input_snapshot.clone(),
@@ -721,10 +783,17 @@ impl WorldGeneration {
             .ok()
             .and_then(|v| v.checked_add(1))
             .ok_or_else(|| Fault::new("exhausted", "commit", "state revision exhausted"))?;
-        candidate
+        if let Some(schema) = &self.resource_schema {
+            schema.project_assets(&candidate.state, &self.asset_logicals)?;
+            if !candidate.observation.logical_resources.is_empty() {
+                schema.validate_entity_paths(&candidate.state, &self.state_entities)?;
+            }
+        }
+        let mut services = candidate
             .services
             .lock()
-            .map_err(|_| Fault::new("poisoned", "commit", "service lock poisoned"))?
+            .map_err(|_| Fault::new("poisoned", "commit", "service lock poisoned"))?;
+        services
             .physics
             .commit(candidate.physics)
             .map_err(Fault::api)?;
@@ -744,6 +813,9 @@ impl WorldGeneration {
         self.tick = next;
         self.pin.tick = next.to_string();
         self.pin.state_revision = revision.to_string();
+        services
+            .presentation
+            .commit(self.pin.clone(), candidate.cues);
         Ok(candidate.close)
     }
 }
@@ -766,6 +838,7 @@ impl Game {
             ));
         }
         let retained = assets.retain_bindings(assets::PinReason::World)?;
+        let catalog = Arc::new(presentation::Catalog::from_bindings(Some(&retained))?);
         let state_revision = self
             .world
             .pin
@@ -782,11 +855,24 @@ impl Game {
             .ok()
             .and_then(|n| n.checked_add(1))
             .ok_or_else(|| Fault::new("exhausted", "assets", "resource generation exhausted"))?;
+        let mut services = self
+            .services
+            .lock()
+            .map_err(|_| Fault::new("poisoned", "assets", "service lock poisoned"))?;
         let imported_revision = assets.freeze_semantic()?;
+        services.presentation.configure(catalog.clone());
+        self.world.asset_catalog = catalog;
         let revision = digest(
             &serde_json::to_vec(&(digest(&self.assets.catalog), imported_revision)).unwrap(),
         );
         self.semantic_assets = Some(Arc::new(retained));
+        let mut logicals = self
+            .semantic_assets
+            .as_ref()
+            .expect("admitted bindings")
+            .logical_handles();
+        logicals.insert(services.primitive.to_wire(), 0);
+        self.world.asset_logicals = Arc::new(logicals);
         self.world.pin.asset_revision = revision;
         self.world.pin.state_revision = state_revision.to_string();
         self.world.pin.resource_generation = resource_generation.to_string();
@@ -842,6 +928,9 @@ impl Game {
                 services.cleanup();
             }
             self.semantic_assets = None;
+            if let Some(mut provider) = self.startup_asset_provider.take() {
+                provider.close();
+            }
             self.stopped = true;
         }
     }

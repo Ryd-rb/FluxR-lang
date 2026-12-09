@@ -11,6 +11,7 @@ pub game_audio_play 2 asset uint gain float uint ret host game_audio_play uint 2
 pub game_random_next 0 uint ret host game_random_next uint 0
 pub game_physics_impulse 4 entity uint x float y float z float unit ret host game_physics_impulse unit 4 uint entity float x float y float z
 pub game_physics_query 4 x float y float z float radius float list uint ret host game_physics_query list uint 4 float x float y float z float radius
+pub game_asset_lookup 1 asset_id uint uint ret host game_asset_lookup uint 1 uint asset_id
 pub game_asset_request 1 asset_id uint uint ret host game_asset_request uint 1 uint asset_id
 pub game_job_poll 1 ticket uint uint ret host game_job_poll uint 1 uint ticket
 pub game_asset_resolve 1 ticket uint uint ret host game_asset_resolve uint 1 uint ticket

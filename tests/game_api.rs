@@ -22,6 +22,29 @@ fn snapshot(world: &MemoryService) -> Vec<u8> {
 }
 
 #[test]
+fn generated_catalog_lookup_observes_only_resolved_assets_without_allocating() {
+    let mut w = world("catalog");
+    assert_eq!(
+        Client::new(&mut w).game_asset_lookup(44),
+        Err(ApiError::StaleHandle)
+    );
+    let ticket = Client::new(&mut w).game_asset_request(44).unwrap();
+    assert_eq!(
+        Client::new(&mut w).game_asset_lookup(44),
+        Err(ApiError::StaleHandle)
+    );
+    w.complete_job(ticket).unwrap();
+    let asset = Client::new(&mut w).game_asset_resolve(ticket).unwrap();
+    let before = snapshot(&w);
+    assert_eq!(Client::new(&mut w).game_asset_lookup(44).unwrap(), asset);
+    assert_eq!(
+        Client::new(&mut w).game_asset_lookup(45),
+        Err(ApiError::StaleHandle)
+    );
+    assert_eq!(snapshot(&w), before);
+}
+
+#[test]
 fn generated_signatures_compile_and_register_and_checked_program_uses_them() {
     let runtime = Runtime::new();
     let staged = Arc::new(Mutex::new(world("checked")));

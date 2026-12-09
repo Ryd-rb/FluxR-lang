@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub const TRACE_SCHEMA: &str = "fluxr-tick-trace-v1";
-pub const STATE_SCHEMA: &str = "fluxr-semantic-state-v2";
+pub const STATE_SCHEMA: &str = "fluxr-semantic-state-v3";
 pub const RNG: &str = "fluxr-game-xorshift64-13-7-17-v1";
 pub const MAX_TRACE_TICKS: usize = crate::simulation::MAX_STEP_TICKS;
 
@@ -182,8 +182,17 @@ pub fn semantic_hash(world: &WorldGeneration, provenance: &Provenance) -> String
     hash.update(world.rng.to_le_bytes());
     hash.update(world.event_cursor.to_le_bytes());
     hash.update([world.closed as u8]);
+    let assets = world
+        .resource_schema
+        .as_ref()
+        .map(|schema| {
+            schema
+                .project_assets(&world.state, &world.asset_logicals)
+                .expect("committed asset references validated")
+        })
+        .unwrap_or_else(|| world.state.clone());
     let logical = project_state(
-        &world.state,
+        &assets,
         &world.state_entities,
         &world.physics.logical_resources,
     )

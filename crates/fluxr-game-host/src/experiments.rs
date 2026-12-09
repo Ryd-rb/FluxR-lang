@@ -38,9 +38,9 @@ pub fn capabilities() -> serde_json::Value {
     serde_json::json!({"contract":"fluxr-experiments-v1", "isolation":"same-process checked-world logical isolation",
         "authenticated_broker":true,"native_fault_sandbox":false,"owner_lane":"native asset/device pins remain on their owner thread",
         "private_effects":"muted_recorded","interactive_world":"explicit selection",
-        "fork_providers":{"flx-013-conformance":true,"production_physics_world":false,"production_assets_world":false},
-        "production_provider_gate":"FLX-027/025 actual service body qualification required",
-        "native_jobs":0,"per_world_gpu_uploads":0})
+        "fork_providers":{"flx-013-conformance":true,"production_physics_world":true,"production_assets_world":true},
+        "production_provider_profile":"pinned Rapier plus semantic CPU mesh/audio; device/playback/texture state excluded",
+        "native_jobs":1,"per_world_gpu_uploads":0})
 }
 fn lock<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
     m.lock()
@@ -79,6 +79,8 @@ pub struct Budget {
     pub checkpoint_bytes: usize,
     pub native_jobs: usize,
     pub asset_bytes: usize,
+    /// Private source/decode workspace; committed CPU pins charge state roots.
+    pub asset_import_bytes: usize,
     pub gpu_bytes: usize,
     pub global_reserved_bytes: usize,
     pub bytes_per_agent: usize,
@@ -117,10 +119,10 @@ impl Default for Budget {
             output_bytes: 64 * 1024 * 1024,
             checkpoints: 2,
             checkpoint_bytes: 16 * 1024 * 1024,
-            // This coordinator admits no asynchronous native jobs or GPU uploads.
-            // Adding such a route requires production provider admission hooks.
-            native_jobs: 0,
-            asset_bytes: 65_536,
+            // One authenticated, private CPU-asset preparation; no VM job route.
+            native_jobs: 1,
+            asset_bytes: 4 * 1024 * 1024,
+            asset_import_bytes: 80 * 1024 * 1024,
             gpu_bytes: 0,
             global_reserved_bytes: 3 * 1024 * 1024 * 1024,
             bytes_per_agent: 768 * 1024 * 1024,
@@ -141,6 +143,7 @@ impl Budget {
             )
             .saturating_add(self.checkpoint_bytes)
             .saturating_add(self.asset_bytes)
+            .saturating_add(self.native_jobs.saturating_mul(self.asset_import_bytes))
             .saturating_add(self.output_bytes.min(usize::MAX as u64) as usize)
             .saturating_add(self.checked_quantum.cells.saturating_mul(128))
             .saturating_add(crate::physics::MAX_BYTES * 8)
@@ -163,7 +166,7 @@ impl Budget {
             || self.checked_quantum.cells > 65_536
             || self.checked_quantum.frames == 0
             || self.checked_quantum.frames > 64
-            || self.native_jobs != 0
+            || self.native_jobs > 1
             || self.gpu_bytes != 0
             || self.checkpoints == 0
             || self.checkpoints > 64
@@ -264,6 +267,12 @@ pub struct Pressure {
     pub reserved_tasks: usize,
     pub outstanding_quanta: u64,
     pub rejected: u64,
+}
+#[derive(Debug, Serialize)]
+pub struct ProviderRetention {
+    pub retained_state_bytes: usize,
+    pub retained_generations: usize,
+    pub state_limit_bytes: usize,
 }
 struct Registry {
     worlds: Vec<Weak<Lifetime>>,
@@ -494,6 +503,7 @@ impl Manager {
             tasks: self.budget.coordinator.tasks,
             draws: Mutex::new(Arc::new(vec![])),
         });
+        c.bind_asset_retention(life.clone());
         r.worlds.push(Arc::downgrade(&life));
         let root = Arc::new(Root {
             life,
@@ -519,12 +529,22 @@ impl Manager {
             let mut host = Host::new();
             // Validate the same manifest/source read before its initializer;
             // never precheck a file then reread it under a different allowance.
-            let game = host.load_seeded_bounded(
-                manifest,
-                seed,
-                self.budget.checked_quantum,
-                self.budget.asset_bytes,
-            )?;
+            let game = if self.budget.native_jobs == 0 {
+                host.load_seeded_bounded(
+                    manifest,
+                    seed,
+                    self.budget.checked_quantum,
+                    self.budget.asset_bytes,
+                )?
+            } else {
+                host.load_seeded_with_asset_workspace(
+                    manifest,
+                    seed,
+                    self.budget.checked_quantum,
+                    self.budget.asset_bytes,
+                    self.budget.asset_import_bytes,
+                )?
+            };
             Ok((
                 host,
                 Coordinator::new(game, self.budget.coordinator.clone())?,
@@ -704,6 +724,7 @@ impl Manager {
             owned.coordinator.enable_conformance_checkpoints()?;
             owned.coordinator.mute_conformance_jobs()?;
         }
+        self.update(world, &owned.coordinator)?;
         Ok(())
     }
     pub fn checkpoint(&self, client: &Client, world: &World) -> Result<Checkpoint> {
@@ -713,6 +734,144 @@ impl Manager {
             world: world.clone(),
             checkpoint,
         })
+    }
+    /// Authenticated private preparation. The bound full pin is rechecked at
+    /// publication; asynchronous completion never modifies committed aliases.
+    pub fn semantic_asset_request(
+        &self,
+        client: &Client,
+        world: &World,
+        expected: &WorldPin,
+        asset_id: u64,
+        source: crate::assets::Source,
+    ) -> Result<String> {
+        self.authorize(client, world)?;
+        if self.budget.native_jobs == 0 {
+            return Err(crate::checkpoint::unsupported(
+                "native asset preparation disabled by world budget",
+            ));
+        }
+        let mut owned = try_lock(&world.0.owned)?;
+        if owned.coordinator.game.world.pin() != expected {
+            return Err(fault("state_conflict", "asset request input pin changed"));
+        }
+        charge(&world.0.revisions, 1, self.budget.revisions)?;
+        let _running = self.quantum(world, self.budget.checked_quantum.instructions)?;
+        let source_bytes = (self.budget.asset_import_bytes / 5).min(32 << 20);
+        let cpu_bytes = self.budget.asset_import_bytes.saturating_sub(source_bytes);
+        let budget = crate::assets::Budget {
+            total: fluxr::native_runtime::asset_data::Charge {
+                source: source_bytes,
+                cpu: cpu_bytes,
+                device: 0,
+            },
+            per_asset: fluxr::native_runtime::asset_data::Charge {
+                source: source_bytes,
+                // Leave aggregate room for the imported current bindings.
+                cpu: cpu_bytes / 4 * 3,
+                device: 0,
+            },
+            tickets: 32,
+            workers: 1,
+            queue: 1,
+            uploads: 1,
+            upload_bytes: 0,
+        };
+        tracked(
+            world,
+            owned
+                .coordinator
+                .asset_request(expected, asset_id, source, budget),
+        )
+    }
+    /// Read-only with respect to the world. Completion collection affects only
+    /// the private candidate; the returned receipt is not a publication token.
+    pub fn semantic_asset_status(
+        &self,
+        client: &Client,
+        world: &World,
+        ticket: &str,
+    ) -> Result<crate::assets::Receipt> {
+        self.authorize(client, world)?;
+        charge(&world.0.output, 16 * 1024, self.budget.output_bytes)?;
+        tracked(
+            world,
+            try_lock(&world.0.owned)?.coordinator.asset_status(ticket),
+        )
+    }
+    pub fn semantic_asset_cancel(
+        &self,
+        client: &Client,
+        world: &World,
+        ticket: &str,
+    ) -> Result<()> {
+        self.authorize(client, world)?;
+        tracked(
+            world,
+            try_lock(&world.0.owned)?.coordinator.asset_cancel(ticket),
+        )
+    }
+    pub fn semantic_asset_publish(
+        &self,
+        client: &Client,
+        world: &World,
+        expected: &WorldPin,
+        ticket: &str,
+    ) -> Result<WorldPin> {
+        self.authorize(client, world)?;
+        let mut owned = try_lock(&world.0.owned)?;
+        // Fence the inspection cache BEFORE the coordinator's publication CAS.
+        // Readers cannot combine old intents with the newly committed pin.
+        let mut draws = lock(&world.0.draws)?;
+        let mut cached = lock(&world.0.cached)?;
+        let empty = Arc::new(vec![]);
+        let pin = tracked(world, owned.coordinator.asset_publish(expected, ticket))?;
+        *draws = empty;
+        *cached = observe(&owned.coordinator, world.0.reserved);
+        Ok(pin)
+    }
+    pub fn semantic_asset_binding(
+        &self,
+        client: &Client,
+        world: &World,
+        asset_id: u64,
+    ) -> Result<(fluxr::game_api::Handle, crate::assets::Pin)> {
+        self.authorize(client, world)?;
+        try_lock(&world.0.owned)?.coordinator.asset_pin(asset_id)
+    }
+    pub fn provider_retention(&self, client: &Client, world: &World) -> Result<ProviderRetention> {
+        self.authorize(client, world)?;
+        let owned = try_lock(&world.0.owned)?;
+        let inspection = owned.coordinator.inspect();
+        Ok(ProviderRetention {
+            retained_state_bytes: inspection.retained_state_bytes,
+            retained_generations: inspection.retained_generations,
+            state_limit_bytes: self.budget.coordinator.retained_state_bytes,
+        })
+    }
+    pub fn validate_semantic_asset(
+        &self,
+        client: &Client,
+        world: &World,
+        handle: fluxr::game_api::Handle,
+    ) -> Result<()> {
+        self.authorize(client, world)?;
+        try_lock(&world.0.owned)?.coordinator.validate_asset(handle)
+    }
+    /// Exact-pin, read-only view of the last committed intents. Asset/code/state
+    /// publication must clear this cache before exposing its new observation.
+    pub fn committed_scene(
+        &self,
+        client: &Client,
+        world: &World,
+        expected: &WorldPin,
+    ) -> Result<Arc<Vec<Value>>> {
+        self.authorize(client, world)?;
+        let owned = try_lock(&world.0.owned)?;
+        if owned.coordinator.game.world.pin() != expected {
+            return Err(fault("state_conflict", "scene input pin changed"));
+        }
+        Ok(lock(&world.0.draws)?.clone())
     }
     pub fn fork(&self, client: &Client, checkpoint: &Checkpoint) -> Result<World> {
         self.fork_with_provider(client, checkpoint, ForkProvider::QualifiedCheckpoint)
@@ -727,9 +886,19 @@ impl Manager {
         match provider {
             ForkProvider::QualifiedCheckpoint => (),
             ForkProvider::ProductionPhysics => {
-                return Err(crate::checkpoint::unsupported("physics"));
+                if checkpoint.checkpoint.value.physics_resources() == 0 {
+                    return Err(crate::checkpoint::unsupported(
+                        "empty production physics profile",
+                    ));
+                }
             }
-            ForkProvider::ProductionAssets => return Err(crate::checkpoint::unsupported("assets")),
+            ForkProvider::ProductionAssets => {
+                if checkpoint.checkpoint.value.asset_resources() == 0 {
+                    return Err(crate::checkpoint::unsupported(
+                        "empty production asset profile",
+                    ));
+                }
+            }
         }
         self.admit(client, || {
             Coordinator::fork_checkpoint(&checkpoint.checkpoint, self.budget.coordinator.clone())
@@ -741,12 +910,15 @@ impl Manager {
             return Err(fault("foreign_world", "foreign checkpoint"));
         }
         let mut owned = try_lock(&world.0.owned)?;
+        let mut draws = lock(&world.0.draws)?;
+        let mut cached = lock(&world.0.cached)?;
+        let empty = Arc::new(vec![]);
         owned
             .coordinator
             .rollback(&checkpoint.checkpoint, RollbackMode::LogicalState)?;
-        owned.coordinator.mute_conformance_jobs()?;
-        *lock(&world.0.draws)? = Arc::new(vec![]);
-        self.update(world, &owned.coordinator)
+        *draws = empty;
+        *cached = observe(&owned.coordinator, world.0.reserved);
+        Ok(())
     }
     /// State transitions retain FLX-019 preparation, classification and CAS.
     pub fn transition_capture(&self, client: &Client, world: &World) -> Result<StateDraft> {
@@ -772,12 +944,14 @@ impl Manager {
         }
         let _running = self.quantum(world, 4_000_000)?;
         let mut owned = try_lock(&world.0.owned)?;
+        let mut draws = lock(&world.0.draws)?;
+        let mut cached = lock(&world.0.cached)?;
+        let empty = Arc::new(vec![]);
         let receipt = owned
             .coordinator
             .migrate(proposal.transition, cancellation, progress)?;
-        owned.coordinator.mute_conformance_jobs()?;
-        *lock(&world.0.draws)? = Arc::new(vec![]);
-        self.update(world, &owned.coordinator)?;
+        *draws = empty;
+        *cached = observe(&owned.coordinator, world.0.reserved);
         Ok(receipt)
     }
     /// An owner grants only proposal authority, never the mutable registry or
@@ -917,6 +1091,10 @@ impl Manager {
                 "select the interactive world explicitly",
             ));
         }
+        let owned = try_lock(&world.0.owned)?;
+        if !effects.prepare_provider_generation(owned.coordinator.generation())? {
+            return Err(fault("not_ready", "device asset projection pending"));
+        }
         let draws = lock(&world.0.draws)?.clone();
         effects.present_recorded(&draws)?;
         Ok(())
@@ -925,6 +1103,7 @@ impl Manager {
         &self,
         client: &Client,
         world: &World,
+        expected: &WorldPin,
         effects: &mut Effects,
         width: u32,
         height: u32,
@@ -939,6 +1118,19 @@ impl Manager {
                 "effect_route",
                 "select the interactive world explicitly",
             ));
+        }
+        // Inspection drops its prior guard before entering here. Recheck the
+        // original full pin while owning this guard, before any projection or
+        // render admission can consume the scene.
+        let owned = try_lock(&world.0.owned)?;
+        if owned.coordinator.game.world.pin() != expected {
+            return Err(fault(
+                "state_conflict",
+                "capture input pin changed before projection",
+            ));
+        }
+        if !effects.prepare_provider_generation(owned.coordinator.generation())? {
+            return Err(fault("not_ready", "device asset projection pending"));
         }
         let draws = lock(&world.0.draws)?.clone();
         effects.render_capture_target(&draws, width, height)
@@ -1099,5 +1291,59 @@ impl Drop for Manager {
                 world.alive.store(false, Ordering::Release);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    #[test]
+    fn capture_rechecks_the_original_full_pin_before_device_admission() {
+        // The standalone example requests more cells than this experiment
+        // profile. Retain an external fixture with the admitted cell limit.
+        let root = std::path::PathBuf::from(std::env::var_os("FLUXR_GAME_TEST_ROOT").unwrap())
+            .join(format!("capture-pin-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(
+            root.join("game.fluxr"),
+            include_bytes!("../examples/minimal/game.fluxr"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("assets/catalog.json"),
+            include_bytes!("../examples/minimal/assets/catalog.json"),
+        )
+        .unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../examples/minimal/game.json")).unwrap();
+        manifest["frame_cells"] = 8192.into();
+        std::fs::write(
+            root.join("game.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let m = Manager::new(
+            BTreeMap::from([("owner".into(), b"production-owner-key".to_vec())]),
+            Budget::default(),
+        )
+        .unwrap();
+        let a = m.authenticate("owner", b"production-owner-key").unwrap();
+        let w = m.create(&a, &root.join("game.json"), 17).unwrap();
+        let old = m.inspect(&a, &w).unwrap().world;
+        m.pause(&a, &w, false).unwrap();
+        m.step(&a, &w, &[Default::default()]).unwrap();
+        m.select_interactive(&a, &w).unwrap();
+        let current = m.inspect(&a, &w).unwrap().world;
+        let mut effects = Effects::headless();
+        // No capture/render/image operation runs: stale admission must precede
+        // the headless renderer's unsupported-device check.
+        assert_eq!(
+            m.capture_target(&a, &w, &old, &mut effects, 1, 1)
+                .err()
+                .unwrap()
+                .code,
+            "state_conflict"
+        );
+        assert_eq!(m.inspect(&a, &w).unwrap().world, current);
     }
 }

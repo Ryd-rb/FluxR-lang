@@ -1,5 +1,5 @@
 //! Cross-world restore is an explicit trusted capability operation. It does not
-//! relax FLX-019's production restore exclusions or accept executable JSON.
+//! accept executable JSON or share mutable native roots.
 use super::*;
 
 fn bind_code(
@@ -59,11 +59,6 @@ impl Coordinator {
                 "retained root differs from checkpoint",
             ));
         }
-        if !retained.value.state_entities.is_empty()
-            || old._assets.as_ref().is_some_and(|a| !a.is_empty())
-        {
-            return Err(checkpoint::unsupported("physics/assets"));
-        }
         // Check the source service closure too; no native state is substituted
         // by a conformance provider or silently recreated by an initializer.
         for name in old
@@ -74,7 +69,7 @@ impl Coordinator {
             .host_requirements
             .keys()
         {
-            if !matches!(name.as_str(), "game_random_next" | "game_input_snapshot") {
+            if !crate::services::checkpoint_supported(name) {
                 return Err(checkpoint::unsupported(name));
             }
         }
@@ -91,9 +86,6 @@ impl Coordinator {
             crate::physics::MAX_BYTES,
         )
         .map_err(Fault::api)?;
-        if !native.translation.is_empty() {
-            return Err(checkpoint::unsupported("physics"));
-        }
         let provider = data
             .providers
             .first()
@@ -103,16 +95,32 @@ impl Coordinator {
             .as_ref()
             .map(|p| p.translation.clone())
             .unwrap_or_default();
+        translation.extend(native.translation.iter().map(|(a, b)| (*a, *b)));
+        let staged_assets = retained
+            .value
+            .asset_capture
+            .as_ref()
+            .map(|a| a.stage(owner.clone()))
+            .transpose()?;
+        if let Some((_, _, map)) = &staged_assets {
+            translation.extend(map.iter().map(|(a, b)| (*a, *b)));
+        }
         let services = Arc::new(Mutex::new(crate::services::Services::new(
             owner.clone(),
             data.world.seed,
         )?));
+        let asset_catalog = Arc::new(crate::presentation::Catalog::from_bindings(
+            staged_assets
+                .as_ref()
+                .map(|(_, snapshot, _)| snapshot.as_ref()),
+        )?);
         {
             let mut s = services
                 .lock()
                 .map_err(|_| fault("poisoned", "fork services"))?;
             s.physics = native.world;
             s.discard_native_transaction();
+            s.presentation.configure(asset_catalog.clone());
             // The primitive is an immutable built-in resource, but its handle
             // still belongs to the new arena, never the parent's arena.
             let old_primitive = retained
@@ -136,6 +144,33 @@ impl Coordinator {
                 .map_err(Fault::api)?,
         );
         let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut state = data.schema.remap(&data.world.state, &translation)?;
+        let mut entity_translation = native.translation.clone();
+        entity_translation.extend(native.translation.values().map(|h| (*h, *h)));
+        crate::replay::remap_state(
+            &mut state,
+            &retained.value.state_entities,
+            &entity_translation,
+        )?;
+        if !physics.logical_resources.is_empty() {
+            data.schema
+                .validate_entity_paths(&state, &retained.value.state_entities)?;
+        }
+        crate::replay::project_state(
+            &state,
+            &retained.value.state_entities,
+            &physics.logical_resources,
+        )?;
+        let primitive = services
+            .lock()
+            .map_err(|_| fault("poisoned", "fork services"))?
+            .primitive
+            .to_wire();
+        let asset_logicals = Arc::new(asset_logicals(
+            staged_assets.as_ref().map(|(_, s, _)| s.as_ref()),
+            primitive,
+        ));
+        data.schema.project_assets(&state, &asset_logicals)?;
         let world = WorldGeneration {
             pin: WorldPin {
                 session_id: owner.session_id.clone(),
@@ -149,7 +184,7 @@ impl Coordinator {
                 resource_generation: "1".into(),
                 abi_version: data.world.pin.abi_version.clone(),
             },
-            state: data.schema.remap(&data.world.state, &translation)?,
+            state,
             tick: data.world.pin.tick,
             alive: alive.clone(),
             seed: data.world.seed,
@@ -159,6 +194,9 @@ impl Coordinator {
             closed: data.world.closed,
             configuration: data.world.configuration.clone(),
             state_entities: retained.value.state_entities.clone(),
+            resource_schema: Some(Arc::new(data.schema.clone())),
+            asset_logicals,
+            asset_catalog,
             physics,
             writable: true,
         };
@@ -166,13 +204,15 @@ impl Coordinator {
             code,
             world,
             assets: retained.value.assets.clone(),
-            semantic_assets: None,
+            semantic_assets: staged_assets.as_ref().map(|(_, s, _)| s.clone()),
+            startup_asset_provider: None,
             staging,
             services: services.clone(),
             limits: retained.value.limits,
             stopped: false,
         };
         let mut result = Self::new(game, bounds)?;
+        result.checkpoints.asset_provider = staged_assets.map(|(p, _, _)| p);
         let mut shapes = BTreeMap::new();
         for (old_id, mut image) in data.tasks {
             let shape = &data.task_shapes[&old_id];

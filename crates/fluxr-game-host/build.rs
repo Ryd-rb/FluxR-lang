@@ -27,6 +27,7 @@ fn native_identity() -> String {
         include_bytes!("src/lib.rs").as_slice(),
         include_bytes!("src/main.rs").as_slice(),
         include_bytes!("src/services.rs").as_slice(),
+        include_bytes!("src/presentation.rs").as_slice(),
         include_bytes!("src/physics.rs").as_slice(),
         include_bytes!("Cargo.lock").as_slice(),
         include_bytes!("src/input.rs").as_slice(),
@@ -41,7 +42,11 @@ fn native_identity() -> String {
         include_bytes!("src/inspection.rs").as_slice(),
         include_bytes!("src/inspection_capture.rs").as_slice(),
         include_bytes!("src/inspection_transport.rs").as_slice(),
+        include_bytes!("src/inspection_authoring.rs").as_slice(),
+        include_bytes!("src/author_transport.rs").as_slice(),
+        include_bytes!("src/live_input.rs").as_slice(),
         include_bytes!("src/publication_fork.rs").as_slice(),
+        include_bytes!("src/publication_assets.rs").as_slice(),
         include_bytes!("src/migration.rs").as_slice(),
         include_bytes!("src/state_schema.rs").as_slice(),
         include_bytes!("src/retention.rs").as_slice(),
@@ -53,6 +58,7 @@ fn native_identity() -> String {
         include_bytes!("../../src/native_runtime/mesh.rs").as_slice(),
         include_bytes!("../../schemas/game-api-v1.json").as_slice(),
         include_bytes!("../../schemas/game-agent-tools-v1.json").as_slice(),
+        include_bytes!("../../schemas/game-authoring-v1.json").as_slice(),
     ] {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
@@ -87,6 +93,7 @@ fn main() {
         repo.join("crates/fluxr-entry/Cargo.toml"),
         repo.join("schemas/game-api-v1.json"),
         repo.join("schemas/game-agent-tools-v1.json"),
+        repo.join("schemas/game-authoring-v1.json"),
         root.join("Cargo.toml"),
         root.join("Cargo.lock"),
         root.join("build.rs"),

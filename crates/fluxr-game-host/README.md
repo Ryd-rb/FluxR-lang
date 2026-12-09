@@ -67,7 +67,7 @@ Each invocation has manifest instruction/cell limits (1..=1,000,000) and at most
 
 `Draw` uses the existing native canvas's ordered tags and payloads: 0 clear RGBA
 integer, 4 camera, 5 box, 6 line, 7 overlay. See the example for camera/box record
-layouts. Reserved tags 1Ã¢â‚¬â€œ3 are unsupported; every command is decoded and validated
+layouts. Reserved tags 1ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ3 are unsupported; every command is decoded and validated
 before state publication. The existing limit is 32,768 draws. Preloaded assets
 are explicitly limited to catalog
 `{"schema":"fluxr-game-primitives-v1","resources":["unit-box"]}`. No asset I/O
@@ -95,8 +95,9 @@ executable's own digest can be retained separately for deployment qualification.
 active game; stop is idempotent and expires its FLX-013 arena, releasing all
 resource slots. A fresh arena scope rejects old handles in the next session.
 Host shutdown/drop also invalidates a retained game's lease and resources.
-The publication module supplies local typed mutation handlers; network authority
-and a negotiated agent transport remain downstream.
+The publication module supplies local typed mutation handlers. The trusted-local
+[authoring front door](AUTHORING.md) exposes the accepted Manager/Tools APIs to
+authenticated local clients. Remote network authority remains downstream.
 
 `Game` retains `CodeGeneration`, `WorldGeneration`, immutable source/catalog bytes,
 the canonical asset root, typed service bindings and a primitive resource identity.
@@ -124,9 +125,11 @@ projection into the unchanged generated ABI, RNG, pause/step/reset/replay,
 provenance, state hashing, partial-progress receipts, catch-up overload and the
 explicit downstream boundary for FLX-018/019/020/021/024. Production effects must
 stage every service and reserve bounded resources before publication. Shared
-service roots, multiple worlds, migration, checkpoint recovery,
-checkpoint migration, experiment orchestration and an agent transport remain
-downstream work. Native physics hooks are implemented as described in PHYSICS.md.
+provider admission remains governed by [STATE.md](STATE.md) and
+[PROVIDER_PROFILE.md](PROVIDER_PROFILE.md). Multiple isolated worlds use
+[EXPERIMENTS.md](EXPERIMENTS.md); the additive [AUTHORING.md](AUTHORING.md) adapter
+provides checked patches/migrations, checkpoint/rollback and semantic assets over
+one bounded stdio owner pump. Native physics is described in PHYSICS.md.
 
 ## Outcomes and validation
 
@@ -155,6 +158,15 @@ Linux/macOS, visual appearance, audio and performance equivalence are unqualifie
 FLX-032 owns shared README/requirements/status reconciliation.
 
 Staged asset imports, generation lifetimes, headless admission and the no-build
-replacement fixture are documented in [ASSETS.md](ASSETS.md). The base executable
-manifest remains the primitive profile; native coordinators use the additive
-asset/Effects API without changing checked draw encodings.
+replacement fixture are documented in [ASSETS.md](ASSETS.md). The regular GAME.json
+path also accepts the bounded rigid/audio catalog and checked cue services in
+[PRESENTATION.md](PRESENTATION.md), using the existing commit and render boundaries.
+
+The executable accepts `--authoring CONFIG.json [--render]`. Four independently
+authenticated local clients can use one unchanged prebuilt host; the standard
+library broker, persistent SDK, CLI and external wire fixture are in
+`examples/authoring/`. This is trusted local development with logical world
+isolation, not a native fault sandbox. Normal playable `GAME.json` controls are
+D/A, W/S, Right/Left and Space/R on axes 0-3. Authoring/Tools worlds always use
+recorded input, including in rendered mode. See AUTHORING.md for bounds, exact
+key bits, credentials and provider/render qualification exclusions.

@@ -10,28 +10,15 @@ fn emit(event: &str, data: serde_json::Value) {
     );
 }
 
-fn physical_input() -> fluxr_game_host::input::InputSnapshot {
-    use fluxr_game_host::input::InputSnapshot;
-    let keys = [KeyCode::D, KeyCode::A, KeyCode::W, KeyCode::S];
-    let held = keys
+fn physical_input(previous_held: u64) -> fluxr_game_host::input::InputSnapshot {
+    let held = fluxr_game_host::live_input::KEY_CODES
         .iter()
         .enumerate()
-        .fold(0, |mask, (n, key)| mask | ((is_key_down(*key) as u64) << n));
-    let axis =
-        |positive, negative| (is_key_down(positive) as i32 - is_key_down(negative) as i32) as f32;
+        .fold(0u8, |mask, (n, key)| {
+            mask | ((is_key_down(*key) as u8) << n)
+        });
     let (x, y) = mouse_position();
-    InputSnapshot {
-        axes: [
-            axis(KeyCode::D, KeyCode::A),
-            axis(KeyCode::W, KeyCode::S),
-            0.,
-            0.,
-        ]
-        .map(f32::to_bits),
-        held,
-        pointer: [x.to_bits(), y.to_bits()],
-        ..Default::default()
-    }
+    fluxr_game_host::live_input::snapshot(held, previous_held, [x.to_bits(), y.to_bits()])
 }
 
 #[cfg(fluxr_dev_overlay)]
@@ -64,6 +51,11 @@ async fn run_frames(
         if is_quit_requested() {
             return Ok(Segment::Closed(true));
         }
+        if !simulation.prepare_presentation(effects)? {
+            next_frame().await;
+            previous = std::time::Instant::now();
+            continue;
+        }
         #[cfg(fluxr_dev_overlay)]
         {
             if panel.session.patch_ready() {
@@ -86,8 +78,11 @@ async fn run_frames(
             return Ok(Segment::Closed(true));
         }
         let now = std::time::Instant::now();
-        let outcome =
-            simulation.advance_realtime(now.duration_since(previous), physical_input(), effects);
+        let outcome = simulation.advance_realtime(
+            now.duration_since(previous),
+            physical_input(simulation.input().held),
+            effects,
+        );
         previous = now;
         if outcome.discarded_tick_units > 0 {
             emit(
@@ -107,7 +102,7 @@ async fn run_frames(
             emit(
                 "frame_completed",
                 json!({"world_id": tick.world.world_id, "tick": tick.world.tick,
-                    "semantic_hash": tick.semantic_hash, "camera": tick.camera, "draw_intents": tick.draw_intents}),
+                    "semantic_hash": tick.semantic_hash, "camera": tick.camera, "mesh_draws": tick.mesh_draws, "draw_intents": tick.draw_intents, "cues": tick.cues}),
             );
         }
         if outcome.step.ticks.last().is_some_and(|tick| tick.close) {
@@ -160,9 +155,12 @@ async fn replay_rendered(
     };
     let mut simulation = Simulation::new(game, trace.provenance.configuration.clone())?;
     simulation.validate_replay(trace)?;
-    let mut effects = Effects::rendered();
+    let mut effects = Effects::rendered_muted();
+    while !simulation.prepare_presentation(&mut effects)? {
+        next_frame().await;
+    }
     for (n, recorded) in trace.inputs.iter().enumerate() {
-        let input = input::authoritative(recorded, physical_input);
+        let input = input::authoritative(recorded, || physical_input(0));
         let result = simulation.step(&[input], &mut effects);
         emit("tick_completed", json!(&result));
         if let Some(fault) = result.fault {
@@ -245,6 +243,26 @@ fn main() {
         .skip(1)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
+    if paths
+        .first()
+        .is_some_and(|p| p == std::path::Path::new("--authoring"))
+    {
+        let rendered = paths.len() == 3 && paths[2] == std::path::Path::new("--render");
+        let result = if paths.len() == 2 || rendered {
+            fluxr_game_host::author_transport::serve(paths[1].clone(), rendered)
+        } else {
+            Err(Fault::new(
+                "usage",
+                "author_transport",
+                "usage: --authoring CONFIG.json [--render]",
+            ))
+        };
+        if let Err(fault) = result {
+            emit("fault", json!(fault));
+            std::process::exit(1);
+        }
+        return;
+    }
     if paths
         .first()
         .is_some_and(|p| p == std::path::Path::new("--agent-tools"))

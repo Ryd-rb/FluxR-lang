@@ -135,15 +135,121 @@ struct Request {
 /// A pin is an immutable generation reference. Keeping one for a draw, playback,
 /// checkpoint, prepared patch or fork retains its entire CPU/device reservation.
 #[derive(Clone)]
-pub struct Pin(Rc<Generation>);
+pub struct Pin(Rc<Generation>, Option<Arc<dyn std::any::Any>>);
+/// Explicit interactive-device allowance, separate from CPU checkpoint budgets.
+/// Construct on the actual device owner thread; Rc prevents cross-thread use.
+pub struct PresentationBudget {
+    ledger: Arc<Mutex<Ledger>>,
+    per_asset: usize,
+    owner: std::thread::ThreadId,
+    uploading: std::cell::Cell<bool>,
+    _thread: std::marker::PhantomData<Rc<()>>,
+}
+impl PresentationBudget {
+    pub fn new(total_bytes: usize, per_asset_bytes: usize) -> Result<Self> {
+        if total_bytes == 0
+            || total_bytes > 128 << 20
+            || per_asset_bytes == 0
+            || per_asset_bytes > total_bytes
+            || per_asset_bytes > 32 << 20
+        {
+            return Err(fault("asset_budget", "invalid presentation device budget"));
+        }
+        Ok(Self {
+            ledger: Arc::new(Mutex::new(Ledger {
+                used: Charge::default(),
+                max: Charge {
+                    device: total_bytes,
+                    ..Charge::default()
+                },
+            })),
+            per_asset: per_asset_bytes,
+            owner: std::thread::current().id(),
+            uploading: std::cell::Cell::new(false),
+            _thread: std::marker::PhantomData,
+        })
+    }
+    pub fn used_bytes(&self) -> usize {
+        self.ledger.lock().unwrap().used.device
+    }
+}
 pub struct Generation {
     pub receipt: Receipt,
     cpu: Rc<CpuAsset>,
     device: Option<Rc<DeviceAsset>>,
     _lease: Lease,
+    presentation_bytes: usize,
+    _cpu_owner: Option<Pin>,
     playing: std::cell::Cell<bool>,
+    retention: std::cell::RefCell<Option<Arc<dyn std::any::Any + Send + Sync>>>,
 }
 impl Pin {
+    pub(crate) fn retain_root(mut self, root: Arc<crate::publication::Generation>) -> Self {
+        // This anchor belongs only to an exported Pin, never to the Pin stored
+        // inside that publication root; otherwise it would form an owner cycle.
+        self.1 = Some(root);
+        self
+    }
+    /// Upload immutable CPU data without replacing the world's CPU root. The
+    /// returned device pin owns an independent device lease and the CPU lease.
+    /// Call before frame preparation, inside an initialized device context.
+    pub async fn prepare_presentation(&self, budget: &PresentationBudget) -> Result<Pin> {
+        if self.0.device.is_some() {
+            return Err(fault(
+                "asset_precondition",
+                "presentation requires a CPU-only pin",
+            ));
+        }
+        if budget.owner != std::thread::current().id() {
+            return Err(fault(
+                "asset_precondition",
+                "presentation device owner thread required",
+            ));
+        }
+        if self.0.presentation_bytes > budget.per_asset {
+            return Err(fault("busy", "presentation per-asset device budget"));
+        }
+        if budget.uploading.replace(true) {
+            return Err(fault("busy", "one presentation upload at a time"));
+        }
+        struct Upload<'a>(&'a std::cell::Cell<bool>);
+        impl Drop for Upload<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _upload = Upload(&budget.uploading);
+        let lease = Lease::reserve(
+            &budget.ledger,
+            Charge {
+                device: self.0.presentation_bytes,
+                ..Charge::default()
+            },
+        )?;
+        let started = Instant::now();
+        let device = self
+            .0
+            .cpu
+            .upload()
+            .await
+            .map_err(|e| fault("asset_device", e))?;
+        let mut receipt = self.0.receipt.clone();
+        receipt.device_ready = true;
+        receipt.upload_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        Ok(Pin(
+            Rc::new(Generation {
+                receipt,
+                cpu: self.0.cpu.clone(),
+                device: Some(Rc::new(device)),
+                _lease: lease,
+                presentation_bytes: self.0.presentation_bytes,
+                _cpu_owner: Some(self.clone()),
+                playing: std::cell::Cell::new(false),
+                retention: std::cell::RefCell::new(self.0.retention.borrow().clone()),
+            }),
+            None,
+        ))
+    }
     pub fn generation(&self) -> &Generation {
         &self.0
     }
@@ -229,11 +335,106 @@ pub struct Assets {
     semantic_frozen: bool,
     closed: bool,
     lifetime: Option<std::sync::Weak<AtomicBool>>,
+    retention: Option<Arc<dyn std::any::Any + Send + Sync>>,
+}
+#[derive(Clone)]
+pub(crate) struct ProviderConfig {
+    pub root: PathBuf,
+    pub budget: Budget,
 }
 fn fault(code: &str, message: impl Into<String>) -> Fault {
     Fault::new(code, "assets", message)
 }
 impl Assets {
+    pub(crate) fn bind_lifetime(&mut self, alive: &Arc<AtomicBool>) {
+        self.lifetime = Some(Arc::downgrade(alive));
+    }
+    pub(crate) fn bind_retention(&mut self, lease: Arc<dyn std::any::Any + Send + Sync>) {
+        for (_, _, _, slot) in self.arena.iter() {
+            if let Slot::Asset(pin) = slot {
+                *pin.0.retention.borrow_mut() = Some(lease.clone());
+            }
+        }
+        self.retention = Some(lease);
+    }
+    pub(crate) fn provider_config(&self) -> Result<ProviderConfig> {
+        self.live()?;
+        if self.device {
+            return Err(fault(
+                "game_unsupported",
+                "checkpoint profile excludes device registrations and playback",
+            ));
+        }
+        Ok(ProviderConfig {
+            root: self.root.clone(),
+            budget: self.budget,
+        })
+    }
+    /// Only private, unpublished preparations may thaw an imported alias set.
+    pub(crate) fn prepare_from(
+        owner: Owner,
+        config: &ProviderConfig,
+        snapshot: Option<&RetainedBindings>,
+    ) -> Result<Self> {
+        let mut result = Self::new(owner, config.root.clone(), config.budget, false)?;
+        if let Some(snapshot) = snapshot {
+            result.import_fork(snapshot)?;
+        }
+        Ok(result)
+    }
+    pub(crate) fn invalidate_requests(&mut self) {
+        for request in self.requests.values() {
+            request.cancel.store(true, Ordering::Release);
+        }
+    }
+    /// CPU-only publication has no suspension/device operation. Status callers
+    /// may collect a private candidate without publishing any world state.
+    pub fn publish_cpu_boundary(&mut self) -> Result<usize> {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        if self.device {
+            return Err(fault(
+                "game_unsupported",
+                "CPU boundary cannot upload devices",
+            ));
+        }
+        let mut future = Box::pin(self.publish_boundary());
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(value) => value,
+            Poll::Pending => Err(fault("busy", "CPU publication unexpectedly suspended")),
+        }
+    }
+    pub(crate) fn qualified_bindings(&self, reason: PinReason) -> Result<RetainedBindings> {
+        self.provider_config()?;
+        let snapshot = self.retain_bindings(reason)?;
+        if snapshot.entries.values().any(|(pin, semantic)| {
+            !semantic
+                || pin.0.device.is_some()
+                || pin.0.playing.get()
+                || matches!(pin.0.cpu.as_ref(), CpuAsset::Texture(_))
+        }) {
+            return Err(fault(
+                "game_unsupported",
+                "qualified profile requires semantic CPU mesh/audio data, no texture/device/playback state",
+            ));
+        }
+        Ok(snapshot)
+    }
+    pub fn binding_handle(&self, id: u64) -> Result<Handle> {
+        self.live()?;
+        let handle = self
+            .bindings
+            .get(&id)
+            .and_then(|b| b.active)
+            .ok_or_else(|| fault("not_ready", "asset binding unavailable"))?;
+        self.pin(handle)?;
+        Ok(handle)
+    }
     pub fn new(owner: Owner, root: PathBuf, budget: Budget, device: bool) -> Result<Self> {
         if !(1..=2).contains(&budget.workers)
             || !(1..=64).contains(&budget.queue)
@@ -268,6 +469,7 @@ impl Assets {
             semantic_frozen: false,
             closed: false,
             lifetime: None,
+            retention: None,
         })
     }
     /// Production construction binds authorization to the actual live host world.
@@ -363,6 +565,7 @@ impl Assets {
             .workers
             .submit(Job {
                 id,
+                device: self.device,
                 root: self.root.clone(),
                 source: source.clone(),
                 cancel: cancel.clone(),
@@ -563,13 +766,19 @@ impl Assets {
             let mut receipt = r.receipt.clone();
             receipt.status = Status::Ready;
             receipt.device_ready = self.device;
-            let pin = Pin(Rc::new(Generation {
-                receipt: receipt.clone(),
-                cpu: Rc::new(imported.cpu),
-                device,
-                _lease: imported.lease,
-                playing: std::cell::Cell::new(false),
-            }));
+            let pin = Pin(
+                Rc::new(Generation {
+                    receipt: receipt.clone(),
+                    cpu: Rc::new(imported.cpu),
+                    device,
+                    _lease: imported.lease,
+                    presentation_bytes: imported.presentation_bytes,
+                    _cpu_owner: None,
+                    playing: std::cell::Cell::new(false),
+                    retention: std::cell::RefCell::new(self.retention.clone()),
+                }),
+                None,
+            );
             let handle = match self.arena.insert(Kind::Asset, id * 2 + 1, Slot::Asset(pin)) {
                 Ok(handle) => handle,
                 Err(e) => {
@@ -644,7 +853,23 @@ impl Assets {
                 entries.insert(*id, (self.pin(handle)?, binding.semantic));
             }
         }
-        Ok(RetainedBindings { reason, entries })
+        let handles = entries
+            .keys()
+            .map(|id| {
+                (
+                    *id,
+                    self.bindings[id]
+                        .active
+                        .expect("retained active binding")
+                        .to_wire(),
+                )
+            })
+            .collect();
+        Ok(RetainedBindings {
+            reason,
+            entries,
+            handles,
+        })
     }
     /// A fresh world receives fresh handles and independent aliases. Content is
     /// immutable and shared; the target conservatively reserves its full charge.
@@ -678,17 +903,23 @@ impl Assets {
             staged.push((
                 *id,
                 *semantic,
-                Pin(Rc::new(Generation {
-                    receipt,
-                    cpu: pin.0.cpu.clone(),
-                    device: if self.device {
-                        pin.0.device.clone()
-                    } else {
-                        None
-                    },
-                    _lease: lease,
-                    playing: std::cell::Cell::new(false),
-                })),
+                Pin(
+                    Rc::new(Generation {
+                        receipt,
+                        cpu: pin.0.cpu.clone(),
+                        device: if self.device {
+                            pin.0.device.clone()
+                        } else {
+                            None
+                        },
+                        _lease: lease,
+                        presentation_bytes: pin.0.presentation_bytes,
+                        _cpu_owner: None,
+                        playing: std::cell::Cell::new(false),
+                        retention: std::cell::RefCell::new(self.retention.clone()),
+                    }),
+                    None,
+                ),
             ));
         }
         let mut handles = BTreeMap::new();
@@ -812,8 +1043,59 @@ pub enum PinReason {
 pub struct RetainedBindings {
     pub reason: PinReason,
     entries: BTreeMap<u64, (Pin, bool)>,
+    handles: BTreeMap<u64, u64>,
 }
 impl RetainedBindings {
+    /// Current logical identities and CPU pins for a selected presentation.
+    /// Uploading these pins never changes these bindings or checkpoint roots.
+    pub fn presentation_bindings(&self) -> Vec<(u64, Handle, Pin)> {
+        self.entries
+            .iter()
+            .map(|(id, (pin, _))| (*id, Handle::from_wire(self.handles[id]), pin.clone()))
+            .collect()
+    }
+    pub(crate) fn logical_handles(&self) -> BTreeMap<u64, u64> {
+        self.handles.iter().map(|(id, h)| (*h, *id)).collect()
+    }
+    pub fn reference_map(&self) -> BTreeMap<u64, u64> {
+        self.handles.values().map(|h| (*h, *h)).collect()
+    }
+    pub(crate) fn translation(&self, fresh: &Assets) -> Result<BTreeMap<u64, u64>> {
+        self.handles
+            .iter()
+            .map(|(id, old)| Ok((*old, fresh.binding_handle(*id)?.to_wire())))
+            .collect()
+    }
+    pub fn reserved_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .map(|(p, _)| {
+                let c = p.0._lease.charge();
+                c.source.saturating_add(c.cpu).saturating_add(c.device)
+            })
+            .fold(0, usize::saturating_add)
+    }
+    pub fn semantic_revision(&self) -> String {
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, (_, semantic))| *semantic)
+            .map(|(id, (p, _))| {
+                (
+                    *id,
+                    p.0.receipt.content_sha256.clone(),
+                    p.0.receipt.source.clips.clone(),
+                    p.0.receipt.source.anchors.clone(),
+                    format!("{:?}", p.0.receipt.source.format),
+                    asset_data::IMPORTER,
+                )
+            })
+            .collect();
+        crate::digest(&serde_json::to_vec(&entries).expect("fixed asset descriptor"))
+    }
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.handles == other.handles && self.semantic_revision() == other.semantic_revision()
+    }
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -938,6 +1220,7 @@ mod worker_tests {
         let b_id = assets.id(b).unwrap();
         let make = |id: u64| Imported {
             cpu: CpuAsset::Audio(vec![]),
+            presentation_bytes: 0,
             digest: format!("{id:064x}"),
             lease: Lease::reserve(&assets.ledger, Charge::default()).unwrap(),
             snapshot_ns: 1,

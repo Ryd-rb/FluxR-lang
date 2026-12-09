@@ -10,6 +10,8 @@ use std::{collections::VecDeque, io::Write, path::PathBuf};
 #[path = "inspection_capture.rs"]
 mod capture;
 pub use capture::CaptureStore;
+#[path = "inspection_authoring.rs"]
+pub mod authoring;
 
 pub const PROTOCOL: &str = "fluxr-game-agent-tools-v1";
 pub const MAX_BYTES: usize = 262_144;
@@ -236,6 +238,7 @@ impl telemetry::Clock for OwnerClock {
 struct Tick {
     world: WorldPin,
     semantic_hash: String,
+    cues: crate::presentation::CueReceipt,
 }
 struct Job {
     client: Client,
@@ -247,6 +250,7 @@ struct Job {
     inputs: Vec<InputSnapshot>,
     capture: Option<capture::Request>,
     render_sequence: Option<u64>,
+    projection_pending: bool,
     capture_target: Option<macroquad::texture::RenderTarget>,
     ticks: Vec<Tick>,
     fault: Option<Fault>,
@@ -256,6 +260,7 @@ struct Job {
 /// The trusted transport retains Client capabilities and calls handle on the
 /// native owner lane. IDs in JSON select only this adapter's authorized roots.
 pub struct Tools<'a> {
+    authoring: authoring::Retained,
     manager: &'a Manager,
     projects: BTreeMap<String, Project>,
     clients: BTreeMap<String, Client>,
@@ -287,6 +292,7 @@ impl<'a> Tools<'a> {
         quotas.tickets = quotas.tickets.min(MAX_JOBS);
         quotas.tickets_per_world = 1; // conflicting controls serialize at admission
         Ok(Self {
+            authoring: authoring::Retained::default(),
             manager,
             projects,
             clients: BTreeMap::new(),
@@ -882,6 +888,7 @@ impl<'a> Tools<'a> {
                 inputs,
                 capture,
                 render_sequence: None,
+                projection_pending: false,
                 capture_target: None,
                 ticks: vec![],
                 fault: None,
@@ -912,6 +919,7 @@ impl<'a> Tools<'a> {
             &json!({"ticket":id,"status":format!("{:?}",t.state).to_lowercase(),"requested_ticks":j.inputs.len(),
             "completed_ticks":j.ticks.len(),"start_tick_exclusive":j.start.to_string(),"last_committed_tick":j.expected.tick,
             "world":j.expected,"ticks":j.ticks,"fault":j.fault,"artifact":j.artifact,
+            "awaiting_asset_projection":t.state == tickets::State::Pending && j.projection_pending,
             "awaiting_presentation_boundary":t.state == tickets::State::Pending && j.render_sequence.is_some() && j.artifact.is_none() && j.fault.is_none(),
             "gpu_retirement_pending":j.capture.is_some() && j.render_sequence.is_some_and(|sequence| self.presentation_sequence <= sequence)}),
         )
@@ -984,16 +992,35 @@ impl<'a> Tools<'a> {
                 ));
             }
             if j.render_sequence.is_none() {
+                // The Manager's composed projection hook acquires the world
+                // guard itself. Never recursively lock it during admission.
+                drop(owned);
                 self.captures.as_ref().unwrap().admit(request)?;
                 self.manager.select_interactive(&owner, &world)?;
-                j.render_sequence = Some(self.presentation_sequence);
-                j.capture_target = Some(self.manager.capture_target(
+                // Device projection is cooperatively admitted by the same
+                // owner. A pending projection consumes this ticket's bounded
+                // quantum, then yields to other worlds and ingress. Its native
+                // 60-second ticket deadline/cancellation still applies.
+                let target = match self.manager.capture_target(
                     &owner,
                     &world,
+                    &j.expected,
                     effects,
                     request.width,
                     request.height,
-                )?);
+                ) {
+                    Ok(target) => target,
+                    Err(fault) if fault.code == "not_ready" => {
+                        j.projection_pending = true;
+                        return Ok(());
+                    }
+                    Err(fault) => return Err(fault),
+                };
+                j.projection_pending = false;
+                j.capture_target = Some(target);
+                // No readback/retirement boundary exists until a real target
+                // was rendered. Saved presentation remains draw-only.
+                j.render_sequence = Some(self.presentation_sequence);
                 return Ok(());
             }
             // Hold the exact generation guard across readback. The target was
@@ -1029,6 +1056,7 @@ impl<'a> Tools<'a> {
             j.ticks.push(Tick {
                 world: tick.world.clone(),
                 semantic_hash: tick.semantic_hash.clone(),
+                cues: tick.cues.clone(),
             });
         }
         let result = bounded_json(&receipt, JOB_BYTES);

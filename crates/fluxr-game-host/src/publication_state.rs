@@ -8,8 +8,11 @@ use crate::{
     state_schema::Schema,
 };
 use fluxr::game_api::{Owner, ServiceLifecycle, conformance::MemoryService};
+#[path = "publication_assets.rs"]
+mod asset;
 #[path = "publication_fork.rs"]
 mod fork;
+use asset::{asset_logicals, asset_revision};
 
 const MAX_TRANSITION_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TRANSITION_FUEL: u64 = 4_000_000;
@@ -18,10 +21,15 @@ pub(super) struct Control {
     schema: Option<Schema>,
     task_shapes: BTreeMap<String, Schema>,
     provider: Option<MemoryService>,
+    conformance_muted: bool,
+    pub(super) asset_provider: Option<crate::assets::Assets>,
+    pending_assets: Option<PendingAssets>,
+    asset_serial: u64,
+    asset_receipts: VecDeque<(String, crate::assets::Receipt)>,
+    asset_retention: Option<Arc<dyn std::any::Any + Send + Sync>>,
     retained: Retention<RetainedCheckpoint>,
     preparation: Weak<()>,
-    ledger: Vec<u64>,
-    next_effect: u64,
+    ledger: crate::presentation::EffectLedger,
     task_floors: BTreeMap<String, TaskFloor>,
     schema_bindings: BTreeMap<String, String>,
     pub(super) code_preparations: Arc<crate::retention::Permits>,
@@ -34,15 +42,20 @@ struct TaskFloor {
     output: u64,
 }
 impl Control {
-    pub(super) fn new(queued: usize) -> Self {
+    pub(super) fn new(queued: usize, ledger: crate::presentation::EffectLedger) -> Self {
         Self {
             schema: None,
             task_shapes: BTreeMap::new(),
             provider: None,
+            conformance_muted: false,
+            asset_provider: None,
+            pending_assets: None,
+            asset_serial: 0,
+            asset_receipts: VecDeque::new(),
+            asset_retention: None,
             retained: Retention::new(4, 64 * 1024 * 1024).expect("fixed checkpoint bounds"),
             preparation: Weak::new(),
-            ledger: vec![],
-            next_effect: 0,
+            ledger,
             task_floors: BTreeMap::new(),
             schema_bindings: BTreeMap::new(),
             code_preparations: Arc::new(crate::retention::Permits::new(queued + 1)),
@@ -55,9 +68,27 @@ pub struct RetainedCheckpoint {
     assets: crate::manifest::Assets,
     limits: fluxr::structured::Limits,
     state_entities: Arc<Vec<Vec<usize>>>,
+    asset_capture: Option<AssetCapture>,
+}
+#[derive(Clone)]
+struct AssetCapture {
+    snapshot: Arc<crate::assets::RetainedBindings>,
+    config: crate::assets::ProviderConfig,
+}
+struct PendingAssets {
+    id: String,
+    base: WorldPin,
+    provider: crate::assets::Assets,
+    ticket: fluxr::game_api::Handle,
 }
 pub type Checkpoint = Arc<Entry<RetainedCheckpoint>>;
 impl RetainedCheckpoint {
+    pub(crate) fn physics_resources(&self) -> usize {
+        self.root.world.physics.logical_resources.len()
+    }
+    pub(crate) fn asset_resources(&self) -> usize {
+        self.root._assets.as_ref().map_or(0, |a| a.len())
+    }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -283,28 +314,49 @@ impl Coordinator {
                 task_binding(shape, self.tasks[id].schema())?,
             )?;
         }
+        let logicals = asset_logicals(
+            self.game.semantic_assets.as_deref(),
+            self.game.resource_handle().to_wire(),
+        );
+        schema.project_assets(&self.game.world.state, &logicals)?;
+        if !self.game.world.physics.logical_resources.is_empty() {
+            schema
+                .validate_entity_paths(&self.game.world.state, &self.game.world.state_entities)?;
+        }
+        let revision = next(&self.game.world.pin.state_revision)?;
+        self.game.world.resource_schema = Some(Arc::new(schema.clone()));
+        self.game.world.asset_logicals = Arc::new(logicals);
+        self.game.world.pin.state_revision = revision;
         self.checkpoints.schema_bindings = bindings;
         self.checkpoints.schema = Some(schema);
         self.checkpoints.task_shapes = task_shapes;
+        self.refresh(self.active.memory.clone(), self.active.events.clone());
         Ok(())
     }
     fn checkpoint_capabilities(&self) -> Result<()> {
-        if !self.game.world.physics.logical_resources.is_empty()
-            || !self.game.world.state_entities.is_empty()
-        {
-            return Err(checkpoint::unsupported("physics"));
-        }
-        if self
+        if !self
             .game
-            .semantic_assets
-            .as_ref()
-            .is_some_and(|a| !a.is_empty())
+            .services
+            .lock()
+            .map_err(|_| fault("poisoned", "service lock"))?
+            .presentation
+            .quiescent()
         {
-            return Err(checkpoint::unsupported("assets"));
+            return Err(checkpoint::unsupported(
+                "quiesce committed/pending presentation intents before capture",
+            ));
         }
+        if !self.game.world.physics.logical_resources.is_empty()
+            && self.game.world.state_entities.is_empty()
+        {
+            return Err(checkpoint::unsupported(
+                "nonempty physics requires explicit state_entities",
+            ));
+        }
+        self.asset_capture()?;
         let info = self.game.code.snapshot.info().map_err(Fault::runtime)?;
         for name in info.host_requirements.keys() {
-            if !matches!(name.as_str(), "game_random_next" | "game_input_snapshot") {
+            if !crate::services::checkpoint_supported(name) {
                 return Err(checkpoint::unsupported(name));
             }
         }
@@ -372,6 +424,7 @@ impl Coordinator {
         if let Some(provider) = self.checkpoints.provider.as_mut() {
             provider.set_permissions(permissions).map_err(Fault::api)?;
         }
+        self.checkpoints.conformance_muted = true;
         Ok(())
     }
     /// Reserve BEFORE dispatching an external effect; refusal means do not emit.
@@ -379,17 +432,12 @@ impl Coordinator {
     /// later fails. The bounded ledger is never replaced by checkpoint contents.
     pub fn note_irreversible_effect(&mut self) -> Result<u64> {
         self.reserve()?;
-        if self.checkpoints.ledger.len() >= 1024 {
-            return Err(fault("effect_pressure", "irreversible ledger full"));
-        }
-        let id = self
+        Ok(self
             .checkpoints
-            .next_effect
-            .checked_add(1)
-            .ok_or_else(|| fault("exhausted", "effect IDs"))?;
-        self.checkpoints.next_effect = id;
-        self.checkpoints.ledger.push(id);
-        Ok(id)
+            .ledger
+            .lock()
+            .map_err(|_| fault("poisoned", "effect ledger"))?
+            .reserve(1)?[0])
     }
     pub fn conformance_complete_job(
         &mut self,
@@ -452,7 +500,12 @@ impl Coordinator {
                 .transpose()?
                 .into_iter()
                 .collect(),
-            effect_watermark: self.checkpoints.next_effect,
+            effect_watermark: self
+                .checkpoints
+                .ledger
+                .lock()
+                .map_err(|_| fault("poisoned", "effect ledger"))?
+                .watermark(),
         };
         data.validate()?;
         let mut references = self
@@ -465,6 +518,26 @@ impl Coordinator {
             .unwrap_or_default();
         let primitive = self.game.resource_handle().to_wire();
         references.insert(primitive, primitive);
+        references.extend(
+            self.game
+                .world
+                .physics
+                .logical_resources
+                .values()
+                .map(|h| (*h, *h)),
+        );
+        if let Some(assets) = &self.game.semantic_assets {
+            references.extend(assets.reference_map());
+        }
+        crate::replay::project_state(
+            &data.world.state,
+            &w.state_entities,
+            &w.physics.logical_resources,
+        )?;
+        if !w.physics.logical_resources.is_empty() {
+            data.schema
+                .validate_entity_paths(&data.world.state, &w.state_entities)?;
+        }
         data.schema.remap(&data.world.state, &references)?;
         for (id, t) in &data.tasks {
             data.task_shapes[id].remap(&checkpoint::task_value(&t.cells), &references)?;
@@ -501,6 +574,7 @@ impl Coordinator {
                 assets: self.game.assets.clone(),
                 limits: self.game.limits,
                 state_entities: self.game.world.state_entities.clone(),
+                asset_capture: self.asset_capture()?,
             },
             charge,
         )
@@ -592,6 +666,8 @@ impl Coordinator {
             t.code,
             t.candidate,
             None,
+            self.asset_capture()?,
+            self.game.world.state_entities.clone(),
             RollbackMode::LogicalState,
             cancel,
         )
@@ -630,6 +706,8 @@ impl Coordinator {
             code,
             candidate,
             Some(retained.value.root.clone()),
+            retained.value.asset_capture.clone(),
+            retained.value.state_entities.clone(),
             mode,
             &Cancellation::default(),
         )
@@ -640,6 +718,8 @@ impl Coordinator {
         code: Arc<CodeGeneration>,
         candidate: VersionedCandidate,
         retained: Option<Arc<Generation>>,
+        asset_capture: Option<AssetCapture>,
+        entity_paths: Arc<Vec<Vec<usize>>>,
         mode: RollbackMode,
         cancel: &Cancellation,
     ) -> Result<RestoreReceipt> {
@@ -673,7 +753,11 @@ impl Coordinator {
         let current = &self.game.world.pin;
         if data.world.pin.session_id != current.session_id
             || data.world.pin.world_id != current.world_id
-            || data.world.pin.asset_revision != current.asset_revision
+            || data.world.pin.asset_revision
+                != asset_revision(
+                    &self.game.assets.catalog,
+                    asset_capture.as_ref().map(|a| a.snapshot.as_ref()),
+                )
             || data.world.pin.abi_version != current.abi_version
             || data.world.pin.code_revision.program_snapshot != code.revision.program_snapshot
             || data
@@ -699,16 +783,16 @@ impl Coordinator {
                 "foreign world, ABI, asset or code closure",
             ));
         }
-        if data.effect_watermark > self.checkpoints.next_effect {
-            return Err(fault("checkpoint_identity", "future effect watermark"));
-        }
-        let effects: Vec<_> = self
+        let ledger = self
             .checkpoints
             .ledger
-            .iter()
-            .copied()
-            .filter(|id| *id > data.effect_watermark)
-            .collect();
+            .lock()
+            .map_err(|_| fault("poisoned", "effect ledger"))?;
+        if data.effect_watermark > ledger.watermark() {
+            return Err(fault("checkpoint_identity", "future effect watermark"));
+        }
+        let effects = ledger.since(data.effect_watermark)?;
+        drop(ledger);
         if matches!(mode, RollbackMode::RequireReversible) && !effects.is_empty() {
             return Err(fault(
                 "irreversible_effects",
@@ -716,7 +800,7 @@ impl Coordinator {
             ));
         }
         let resource_generation = next(&current.resource_generation)?;
-        let staged_provider = data
+        let mut staged_provider = data
             .providers
             .first()
             .map(|p| {
@@ -729,6 +813,18 @@ impl Coordinator {
                 })
             })
             .transpose()?;
+        if self.checkpoints.conformance_muted {
+            if let Some(p) = staged_provider.as_mut() {
+                p.root
+                    .set_permissions(
+                        fluxr::game_api::descriptors()
+                            .into_iter()
+                            .filter(|d| !matches!(d.permission, "assets" | "jobs" | "audio"))
+                            .map(|d| d.permission.to_owned()),
+                    )
+                    .map_err(Fault::api)?;
+            }
+        }
         if self.checkpoints.provider.is_some() != staged_provider.is_some() {
             return Err(checkpoint::unsupported("changed-provider-set"));
         }
@@ -736,10 +832,8 @@ impl Coordinator {
             .as_ref()
             .map(|s| s.translation.clone())
             .unwrap_or_default();
-        let reissued = map.len();
         let primitive = self.game.resource_handle().to_wire();
         map.insert(primitive, primitive);
-        data.world.state = data.schema.remap(&data.world.state, &map)?;
         let native = crate::physics::Physics::stage_restore(
             &data.world.empty_native,
             Owner {
@@ -752,12 +846,55 @@ impl Coordinator {
             crate::physics::MAX_BYTES,
         )
         .map_err(Fault::api)?;
-        if !native.translation.is_empty() {
-            return Err(checkpoint::unsupported("physics"));
+        map.extend(native.translation.iter().map(|(a, b)| (*a, *b)));
+        let mut staged_assets = asset_capture
+            .as_ref()
+            .map(|a| {
+                a.stage(Owner {
+                    session_id: current.session_id.clone(),
+                    world_id: current.world_id.clone(),
+                    resource_generation: resource_generation.parse().expect("host counter"),
+                })
+            })
+            .transpose()?;
+        if let Some((provider, _, _)) = &mut staged_assets {
+            provider.bind_lifetime(&self.game.world.alive);
         }
+        if let (Some((provider, _, _)), Some(lease)) =
+            (&mut staged_assets, &self.checkpoints.asset_retention)
+        {
+            provider.bind_retention(lease.clone());
+        }
+        if let Some((_, _, translation)) = &staged_assets {
+            map.extend(translation);
+        }
+        let mut staged_presentation = crate::presentation::Transaction::new(Owner {
+            session_id: current.session_id.clone(),
+            world_id: current.world_id.clone(),
+            resource_generation: resource_generation.parse().expect("host counter"),
+        })?;
+        let staged_catalog = Arc::new(crate::presentation::Catalog::from_bindings(
+            staged_assets
+                .as_ref()
+                .map(|(_, snapshot, _)| snapshot.as_ref()),
+        )?);
+        staged_presentation.configure(staged_catalog.clone());
+        staged_presentation.bind_ledger(self.checkpoints.ledger.clone());
+        let reissued = map.iter().filter(|(a, b)| a != b).count();
+        data.world.state = data.schema.remap(&data.world.state, &map)?;
+        let mut entity_translation = native.translation.clone();
+        entity_translation.extend(native.translation.values().map(|h| (*h, *h)));
+        crate::replay::remap_state(&mut data.world.state, &entity_paths, &entity_translation)?;
         let native_observation = Arc::new(native.world.observation().map_err(Fault::api)?);
         let mut world = self.game.world.clone_for_publication();
+        world.asset_catalog = staged_catalog;
         world.physics = native_observation;
+        world.state_entities = entity_paths;
+        world.resource_schema = Some(Arc::new(data.schema.clone()));
+        world.asset_logicals = Arc::new(asset_logicals(
+            staged_assets.as_ref().map(|(_, s, _)| s.as_ref()),
+            primitive,
+        ));
         world.state = data.world.state;
         world.tick = data.world.pin.tick;
         world.seed = data.world.seed;
@@ -772,6 +909,18 @@ impl Coordinator {
         world.pin.publication_epoch = next(&current.publication_epoch)?;
         world.pin.state_revision = next(&current.state_revision)?;
         world.pin.resource_generation = resource_generation;
+        world.pin.asset_revision = data.world.pin.asset_revision;
+        data.schema
+            .project_assets(&world.state, &world.asset_logicals)?;
+        if !world.physics.logical_resources.is_empty() {
+            data.schema
+                .validate_entity_paths(&world.state, &world.state_entities)?;
+        }
+        crate::replay::project_state(
+            &world.state,
+            &world.state_entities,
+            &world.physics.logical_resources,
+        )?;
         let mut tasks = BTreeMap::new();
         let mut task_codes = BTreeMap::new();
         for (id, mut image) in data.tasks {
@@ -822,7 +971,7 @@ impl Coordinator {
         let root = Arc::new(Generation {
             code: code.clone(),
             world: world.clone(),
-            _assets: self.game.semantic_assets.clone(),
+            _assets: staged_assets.as_ref().map(|(_, s, _)| s.clone()),
             memory: data.memory,
             events: data.events,
             tasks: observations,
@@ -863,8 +1012,17 @@ impl Coordinator {
             self.checkpoints.provider = Some(s.root);
         }
         service_root.physics = native.world;
+        service_root.presentation = staged_presentation;
         service_root.rng = world.rng;
         service_root.discard_native_transaction();
+        let (asset_provider, asset_bindings) = staged_assets
+            .map(|(p, s, _)| (Some(p), Some(s)))
+            .unwrap_or((None, None));
+        self.checkpoints.asset_provider = asset_provider;
+        self.game.semantic_assets = asset_bindings;
+        if let Some(pending) = self.checkpoints.pending_assets.as_mut() {
+            pending.provider.invalidate_requests();
+        }
         self.game.code = code;
         self.game.world = world;
         self.tasks = tasks;
@@ -935,6 +1093,7 @@ pub(super) fn generation_charge(g: &Generation) -> usize {
         .chain(g.events.iter().map(|(k, _)| k.len() + 64))
         .fold(0, usize::saturating_add);
     value_charge(&g.world.state, 0, &mut 0)
+        .saturating_add(g._assets.as_ref().map_or(0, |a| a.reserved_bytes()))
         .saturating_add(task_bytes)
         .saturating_add(control)
         .saturating_add(g.world.physics.snapshot.len().saturating_mul(4))
@@ -997,6 +1156,7 @@ fn observations_for(
 mod tests {
     use super::*;
     use crate::state_schema::{Field, Shape};
+    use fluxr::structured::Value;
     fn schema(id: &str, fields: Vec<(&str, Shape)>) -> Schema {
         Schema {
             id: id.into(),
@@ -1109,5 +1269,238 @@ mod tests {
         let commit = c.prepare_task(&id, work.execute()).unwrap();
         c.publish_task(&id, commit).unwrap();
         assert_eq!(c.task(&id).unwrap().state().cells, vec![4]);
+    }
+
+    #[test]
+    fn composed_provider_final_authority_failure_keeps_native_assets_and_work() {
+        use crate::assets::{Source, Status};
+        use fluxr::native_runtime::asset_data::Format;
+        // Build an independent actual physics/audio world; test order cannot
+        // supply resources, and no device or image initialization is needed.
+        let root = std::path::PathBuf::from(std::env::var_os("FLUXR_GAME_TEST_ROOT").unwrap())
+            .join(format!("provider-final-cas-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        let source = format!(
+            "{}\nrec TaskState 2 schema uint cells list int\nrec TaskCommand 3 op uint id list uint value int\nrec TaskYield 2 state record TaskState commands list record TaskCommand\nenum TaskOutcome 3 Continue record TaskYield Waiting record TaskYield Done record TaskYield\npub keep 2 state record TaskState eventdata list int enum TaskOutcome ret wrap TaskOutcome Continue new TaskYield 2 state list record TaskCommand 0\n",
+            include_str!("../tests/physics_script.fluxr")
+        );
+        std::fs::write(root.join("game.fluxr"), &source).unwrap();
+        std::fs::write(
+            root.join("assets/catalog.json"),
+            include_bytes!("../examples/minimal/assets/catalog.json"),
+        )
+        .unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/minimal/game.json")).unwrap();
+        manifest["state_schema_id"] = "physics@v1".into();
+        manifest["state_entities"] = serde_json::json!([[0]]);
+        manifest["required_capabilities"] = serde_json::json!([
+            "render.primitives",
+            "game_entity_create",
+            "game_entity_snapshot",
+            "game_physics_box",
+            "game_physics_capsule",
+            "game_character_move"
+        ]);
+        std::fs::write(
+            root.join("game.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        // An actual CPU audio asset uses no renderer/device and no image data.
+        let mut wav = b"RIFF".to_vec();
+        wav.extend(40u32.to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(3u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(44100u32.to_le_bytes());
+        wav.extend((44100u32 * 4).to_le_bytes());
+        wav.extend(4u16.to_le_bytes());
+        wav.extend(32u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(4u32.to_le_bytes());
+        wav.extend(0.1f32.to_le_bytes());
+        std::fs::write(root.join("assets/cue.wav"), wav).unwrap();
+        let mut host = crate::Host::new();
+        let game = host.load(&root.join("game.json")).unwrap();
+        let mut c = Coordinator::new(game, Default::default()).unwrap();
+        let game_schema = schema(
+            "physics@v1",
+            vec![
+                ("entity", Shape::Handle(fluxr::game_api::Kind::Entity)),
+                ("steps", Shape::I64),
+                ("health", Shape::I64),
+                ("pickup", Shape::I64),
+                (
+                    "position",
+                    Shape::List {
+                        item: Box::new(Shape::F32),
+                        max: 3,
+                    },
+                ),
+            ],
+        );
+        c.configure_checkpoints(game_schema.clone(), BTreeMap::new())
+            .unwrap();
+        let base = c.game.world.pin.clone();
+        let ticket = c
+            .asset_request(
+                &base,
+                8,
+                Source {
+                    path: "cue.wav".into(),
+                    format: Format::Audio,
+                    clips: vec![],
+                    anchors: vec![],
+                    semantic: true,
+                },
+                Default::default(),
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let receipt = c.asset_status(&ticket).unwrap();
+            if receipt.status != Status::Loading {
+                assert_eq!(receipt.status, Status::Ready, "{receipt:?}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        c.asset_publish(&base, &ticket).unwrap();
+        let (asset, pin) = c.asset_pin(8).unwrap();
+        let entity = c.game.world.physics.logical_resources[&2];
+        let id = c
+            .admit_task(
+                "keep".into(),
+                tasks::step::StateSchema {
+                    id: "physics@v1".into(),
+                    tag: 17,
+                    cells: 2,
+                },
+                tasks::step::State {
+                    schema_id: "physics@v1".into(),
+                    cells: vec![entity as i64, asset.to_wire() as i64],
+                },
+                Default::default(),
+            )
+            .unwrap();
+        let task_schema = schema(
+            "physics@v1",
+            vec![
+                ("entity", Shape::Handle(fluxr::game_api::Kind::Entity)),
+                ("asset", Shape::Handle(fluxr::game_api::Kind::Asset)),
+            ],
+        );
+        c.configure_checkpoints(game_schema, BTreeMap::from([(id.clone(), task_schema)]))
+            .unwrap();
+        let before = c.generation();
+        let native_before = c
+            .game
+            .services
+            .lock()
+            .unwrap()
+            .physics
+            .snapshot(crate::physics::MAX_BYTES)
+            .unwrap();
+        let data = c.checkpoint_data().unwrap();
+        let capture = c.asset_capture().unwrap();
+        let doc = SourceDocument::parse(&source).unwrap();
+        let foreign = VersionedProgram::new(c.program.snapshot().clone());
+        let candidate = foreign
+            .capture()
+            .prepare_replacement(authoring_snapshot(&doc).unwrap());
+        let work = c
+            .begin_task(&id, tasks::Input::Ready(vec![]), Default::default())
+            .unwrap();
+        let error = c
+            .restore_data(
+                data,
+                c.game.code.clone(),
+                candidate,
+                None,
+                capture,
+                c.game.world.state_entities.clone(),
+                RollbackMode::LogicalState,
+                &Cancellation::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "publication_conflict");
+        assert_eq!(c.generation().world.pin(), before.world.pin());
+        assert_eq!(
+            c.game
+                .services
+                .lock()
+                .unwrap()
+                .physics
+                .snapshot(crate::physics::MAX_BYTES)
+                .unwrap(),
+            native_before
+        );
+        c.validate_asset(asset).unwrap();
+        assert!(pin.generation().device().is_none());
+        let commit = c.prepare_task(&id, work.execute()).unwrap();
+        c.publish_task(&id, commit).unwrap();
+        assert_eq!(
+            c.task(&id).unwrap().state().cells,
+            vec![entity as i64, asset.to_wire() as i64]
+        );
+        let saved = c.checkpoint().unwrap();
+        let ledger = c.game.services.lock().unwrap().presentation.ledger();
+        assert!(Arc::ptr_eq(&ledger, &c.checkpoints.ledger));
+        // Reserve conservatively as a device dispatcher does, without emitting
+        // sound in this CPU test. Rollback must preserve the same shared ledger.
+        assert_eq!(ledger.lock().unwrap().reserve(1).unwrap(), vec![1]);
+        assert_eq!(c.note_irreversible_effect().unwrap(), 2);
+        let before = c.generation().world.pin().clone();
+        assert_eq!(
+            c.rollback(&saved, RollbackMode::RequireReversible)
+                .unwrap_err()
+                .code,
+            "irreversible_effects"
+        );
+        assert_eq!(c.generation().world.pin(), &before);
+        assert_eq!(
+            c.rollback(&saved, RollbackMode::LogicalState)
+                .unwrap()
+                .irreversible_effects_since_checkpoint,
+            vec![1, 2]
+        );
+        let restored_ledger = c.game.services.lock().unwrap().presentation.ledger();
+        assert!(Arc::ptr_eq(&ledger, &restored_ledger));
+        assert_eq!(c.note_irreversible_effect().unwrap(), 3);
+        let fresh = c.asset_pin(8).unwrap().0;
+        let stale_ticket = {
+            let mut services = c.game.services.lock().unwrap();
+            services.presentation.begin().unwrap();
+            let ticket = services
+                .presentation
+                .invoke(
+                    "game_audio_play",
+                    &[Value::U64(fresh.to_wire()), Value::F32(0f32.to_bits())],
+                )
+                .unwrap();
+            ticket
+        };
+        assert_eq!(
+            c.checkpoint().err().unwrap().code,
+            "unsupported_checkpoint_capability"
+        );
+        c.game.services.lock().unwrap().presentation.discard();
+        let saved = c.checkpoint().unwrap();
+        c.rollback(&saved, RollbackMode::LogicalState).unwrap();
+        let fresh = c.asset_pin(8).unwrap().0;
+        let mut services = c.game.services.lock().unwrap();
+        services.presentation.begin().unwrap();
+        let fresh_ticket = services
+            .presentation
+            .invoke(
+                "game_audio_play",
+                &[Value::U64(fresh.to_wire()), Value::F32(0f32.to_bits())],
+            )
+            .unwrap();
+        assert_ne!(fresh_ticket, stale_ticket);
+        services.presentation.discard();
     }
 }
