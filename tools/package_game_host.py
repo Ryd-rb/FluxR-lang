@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import uuid
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST_SHA = "30382f99689bf633307850878d17e00365268cf6cf23315de4be06e27ce74344"
@@ -113,12 +115,43 @@ def imports(dumpbin, path, evidence):
             raise ValueError(f"unreviewed native runtime dependency: {name}")
     return names
 
+def standard_zip(bundle, destination):
+    """Ordinary Windows extraction bootstraps the included native utility.
+    Stored entries and fixed metadata keep this data assembly deterministic.
+    This does not claim reproducible native compilation.
+    """
+    destination=destination.absolute()
+    if destination.exists():
+        raise ValueError("ZIP destination must be new")
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    temporary=destination.with_name(destination.name+".partial-"+uuid.uuid4().hex)
+    manifest=json.loads((bundle/"distribution.json").read_text(encoding="utf-8"))
+    names=sorted(["distribution.json",*[entry["path"] for entry in manifest["files"]]])
+    try:
+        with zipfile.ZipFile(temporary,"x",compression=zipfile.ZIP_STORED,allowZip64=False) as archive:
+            for name in names:
+                info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0))
+                info.create_system=0
+                info.external_attr=0x20
+                info.compress_type=zipfile.ZIP_STORED
+                archive.writestr(info,(bundle/name).read_bytes())
+        if destination.exists():
+            raise ValueError("ZIP destination appeared during assembly")
+        temporary.rename(destination)
+    finally:
+        if temporary.exists():
+            metadata=temporary.lstat()
+            if metadata.st_nlink==1 and not temporary.is_symlink() and not getattr(metadata,"st_file_attributes",0)&0x400:
+                temporary.unlink()
+
 def assemble(args):
     from qualify_game_product import bounded, require_process
     out = args.output.resolve()
     evidence = args.evidence.resolve()
     if out.exists() or evidence.exists():
         raise ValueError("output and evidence must be new paths")
+    if args.zip_output and (args.zip_output.exists() or (args.zip_output.parent/"INSTALL.txt").exists()):
+        raise ValueError("ZIP and INSTALL.txt destinations must be new")
     evidence.mkdir(parents=True)
     host_sha = sha(args.host)
     if host_sha not in POLICIES:
@@ -179,11 +212,24 @@ def assemble(args):
     row = bounded([tool,"bootstrap",args.host,ROOT/"examples/games/arena",materials,out],evidence/"bootstrap.log")
     save(evidence/"bootstrap.json",row)
     require_process(row)
+    if args.zip_output:
+        standard_zip(out,args.zip_output)
+        edition="desktop-render-qualified" if profile=="rendered" or args.rendered_product else "headless-only"
+        installation=("FluxR Windows x64 distribution: "+edition+"\n\n"+
+            "1. Use Windows Extract All, or PowerShell Expand-Archive, on "+args.zip_output.name+" into a new directory.\n"+
+            "2. Read OFFLINE-USE.md there. fluxr-game-pack.exe and its app-local CRT are already included.\n"+
+            "3. Create a separate writable cache. Run: .\\fluxr-game-pack.exe validate FULL_BUNDLE_PATH\n"+
+            "4. Run: .\\fluxr-game-pack.exe launch FULL_BUNDLE_PATH FULL_CACHE_PATH "+("play" if edition=="desktop-render-qualified" else "headless win")+"\n\n"+
+            "No Python, Cargo, rustc, checkout, installer or online dependency retrieval is needed after extraction.\n"+
+            ("This CI package is headless-only and deliberately rejects rendered play. Use the separately named, locally delivered desktop ZIP for render-qualified play.\n" if edition=="headless-only" else "Rendered qualification is scoped to the tested Windows x64 native target/device. Other devices remain unqualified.\n"))
+        with (args.zip_output.parent/"INSTALL.txt").open("x",encoding="utf-8") as instructions:
+            instructions.write(installation)
     save(evidence/"assembly.json",dict(schema="fluxr-game-assembly-v1",command=[sys.executable,*sys.argv],host_sha256=host_sha,product_sha256=product_sha,qualification_source=source,qualification_profile=profile,
         utility_sha256=sha(tool),created_at_packaging=["distribution.json","native-libraries.json","licenses/crates.json","archive headers","per-session cache and author config"],
         built_before_packaging=["runtime/fluxr-game-host.exe","fluxr-game-pack.exe","vcruntime140.dll"],
         copied_without_native_build=["checked FluxR source","assets","sealed cases","qualification receipts","license texts","interface contracts"],
-        manifest_sha256=sha(out/"distribution.json"),output=str(out)))
+        manifest_sha256=sha(out/"distribution.json"),output=str(out),standard_zip=str(args.zip_output) if args.zip_output else None,
+        standard_zip_sha256=sha(args.zip_output) if args.zip_output else None))
     print(json.dumps(dict(output=str(out),evidence=str(evidence),status="assembled_not_clean_target_qualification")))
 
 def main():
@@ -193,6 +239,7 @@ def main():
     parser.add_argument("--product",type=Path,required=True)
     parser.add_argument("--rendered-product",type=Path)
     parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--zip-output",type=Path)
     parser.add_argument("--evidence",type=Path,required=True)
     parser.add_argument("--registry",type=Path,default=Path.home()/".cargo/registry/src")
     parser.add_argument("--rust-license-directory",type=Path,default=Path.home()/".rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/share/doc/rust")

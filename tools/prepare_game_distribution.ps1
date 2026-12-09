@@ -34,9 +34,7 @@ Invoke-WebRequest 'https://visualstudio.microsoft.com/license-terms/vs2022-crunt
 $vs=& "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $dumpbin=@(Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe"|Sort-Object FullName -Descending)[0].FullName
 $crt=@(Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT/vcruntime140.dll"|Sort-Object FullName -Descending)[0].FullName
-python -B tools/package_game_host.py --host "$Output/upstream/product-host/release/fluxr-game-host.exe" --tool "$Output/producer-target/release/fluxr-game-pack.exe" --product "$Output/upstream/product-evidence" --output "$Output/bundle" --evidence "$Output/assembly" --dumpbin $dumpbin --crt $crt --rust-license-directory "$rustRoot/share/doc/rust" --microsoft-license "$Output/microsoft-licenses/Redistribution.html" --microsoft-license "$Output/microsoft-licenses/Runtime-License.html"
-if($LASTEXITCODE){exit $LASTEXITCODE}
-& "$Output/bundle/fluxr-game-pack.exe" archive "$Output/bundle" "$Output/shipping.fxpack"
+python -B tools/package_game_host.py --host "$Output/upstream/product-host/release/fluxr-game-host.exe" --tool "$Output/producer-target/release/fluxr-game-pack.exe" --product "$Output/upstream/product-evidence" --output "$Output/bundle" --zip-output "$Output/downloads/FluxR-windows-x64-headless.zip" --evidence "$Output/assembly" --dumpbin $dumpbin --crt $crt --rust-license-directory "$rustRoot/share/doc/rust" --microsoft-license "$Output/microsoft-licenses/Redistribution.html" --microsoft-license "$Output/microsoft-licenses/Runtime-License.html"
 if($LASTEXITCODE){exit $LASTEXITCODE}
 Copy-Item "$Output/producer-target/release/compiler-sentinel.exe" "$Output/sentinels/cargo.exe"
 Copy-Item "$Output/producer-target/release/compiler-sentinel.exe" "$Output/sentinels/rustc.exe"

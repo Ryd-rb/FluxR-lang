@@ -23,8 +23,23 @@ container graphics/audio availability.
 
 ## Install and use
 
-Copy the distribution directory or unpack its `.fxpack` using the included
-utility. Open PowerShell in any working directory. Use absolute paths; paths
+First installation uses a normal Windows ZIP containing the executable, app-local
+CRT, licenses and instructions. Windows Extract All or PowerShell `Expand-Archive`
+requires no pre-existing FluxR utility. The CI download
+`FluxR-windows-x64-headless.zip` is explicitly **headless-only**: it supports offline
+development, inspection and sealed simulation, and rejects `play`. The separately
+named, locally delivered `FluxR-Relay-Yard-windows-x64-desktop.zip` includes the
+exact hosted executable's independently verified rendered record and supports
+`play` on the tested Windows x64 native target. Its raw machine-specific evidence
+stays local; it is not uploaded to the public CI artifact.
+
+```powershell
+Expand-Archive -LiteralPath 'C:/Downloads/FluxR-Relay-Yard-windows-x64-desktop.zip' `
+  -DestinationPath 'D:/FluxR Games/Relay Yard'
+```
+
+After this first extraction, `.fxpack` is the included native utility's ordinary
+game exchange format. Open PowerShell in any working directory. Paths
 with spaces and Unicode are supported. Create an external writable cache and
 workspace on a different directory tree from the read-only installation:
 
@@ -34,7 +49,7 @@ $bundle = 'D:/FluxR Games/Relay Yard'
 $cache = "$env:LOCALAPPDATA/FluxR/session-cache"
 New-Item -ItemType Directory -Force $cache | Out-Null
 & $tool validate $bundle
-& $tool launch $bundle $cache play
+& $tool launch $bundle $cache play # desktop ZIP only
 & $tool launch $bundle $cache headless win
 & $tool workspace $bundle 'D:/My Games/Relay édité'
 # Edit game.fluxr and supported assets in that workspace using any text/data editor.
