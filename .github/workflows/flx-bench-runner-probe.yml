@@ -1,0 +1,32 @@
+name: Benchmark runner separation
+on:
+  push:
+    branches: ['ci/fluxr-pack/FLX-028-probe-*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualify:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/fluxr-bench-probe
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '16242905915'
+          repository: Ryd-rb/FluxR-lang
+          run-id: '48213715208'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/upstream
+      - name: Run trusted controller and bounded guest probes
+        run: python -B .github/fluxr-bench-probe/qualify.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: bench-separation-${{ github.run_id }}
+          path: ${{ runner.temp }}/fluxr-bench-separation/evidence
+          if-no-files-found: error
