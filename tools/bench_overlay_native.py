@@ -77,8 +77,8 @@ def main():
         receipt=next(event["decision"] for event in events if "decision" in event)
         if not receipt["accepted"]:
             raise ValueError("Preview was rejected")
-        values["game_prepare"].append(receipt["preparation_ns"])
-        values["game_publish"].append(receipt["publication_ns"])
+        values["game_prepare"].append(int(receipt["preparation_ns"]))
+        values["game_publish"].append(int(receipt["publication_ns"]))
     report={"head":run(["git","rev-parse","HEAD"]).strip(),"system":platform.platform(),"machine":platform.machine(),
             "cpu":platform.processor(),"rustc":run(["rustc","-V"]).strip(),"cargo":run(["cargo","-V"]).strip(),
             "profile":"test","cargo_jobs":os.environ.get("CARGO_BUILD_JOBS"),"test_debug":os.environ.get("CARGO_PROFILE_TEST_DEBUG"),
