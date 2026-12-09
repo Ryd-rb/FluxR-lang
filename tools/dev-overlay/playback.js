@@ -30,8 +30,9 @@ export function startPlayback(render, editor) {
             native_digest: await bindingDigest, compiler_sha256: compilerDigest },
             module: null, state_revision: null, presentation, frame: observed.frames };
     }
-    async function preview(source, request) {
+    async function preview(source, request, signal) {
         const base = await identity();
+        if (signal?.aborted) { const error = Error('Overlay attachment disposed'); error.name = 'AbortError'; throw error; }
         if (!['generation', 'source_sha256', 'native_digest', 'compiler_sha256']
             .every(key => base.code[key] === request.expected_code[key]) || editor.inspect().revision !== base.code.generation) {
             const error = Error('Report code revision is no longer current');
@@ -48,7 +49,17 @@ export function startPlayback(render, editor) {
     let last;
     let clock;
     let painted;
+    let stopped = false, animationFrame;
+    const cancellation = new AbortController();
+    function stopPlayback() {
+        stopped = true;
+        globalThis.cancelAnimationFrame?.(animationFrame);
+        globalThis.removeEventListener?.('pagehide', pagehide);
+    }
+    function pagehide() { stopPlayback(); cancellation.abort(); }
+    globalThis.addEventListener?.('pagehide', pagehide, { once: true });
     function frame(time) {
+        if (stopped) return;
         if (last === undefined) clock = time;
         else if (!paused) clock += time - last;
         last = time;
@@ -56,10 +67,11 @@ export function startPlayback(render, editor) {
             render(clock);
             painted = clock;
         }
-        requestAnimationFrame(frame);
+        if (!stopped) animationFrame = requestAnimationFrame(frame);
     }
-    requestAnimationFrame(frame);
-    attachOverlay({
+    animationFrame = requestAnimationFrame(frame);
+    return attachOverlay({
+        signal: cancellation.signal,
         protocol: 2,
         capabilities: {
             schema: 'fluxr-development-capabilities-v2', host: 'browser-scene-editor', versions: [1, 2],
@@ -74,8 +86,9 @@ export function startPlayback(render, editor) {
         setPaused(value) {
             paused = value;
         },
-        apply(source, request) {
-            if (request) return preview(source, request);
+        getPaused: () => paused,
+        apply(source, request, operation) {
+            if (request) return preview(source, request, operation?.signal);
             if (!editor.edit('text', source))
                 throw Error(document.querySelector('#status').textContent);
             render(painted ?? 0);
@@ -104,7 +117,13 @@ export function startPlayback(render, editor) {
         },
         instructions:
             'Send the complete compact timeline source for this page. Start from well.fluxr or the live compact editor. Channel 41.1 controls the bucket.',
+    }).then(controller => {
+        const dispose = controller.dispose;
+        controller.dispose = () => { stopPlayback(); return dispose(); };
+        return controller;
     }).catch((err) => {
-        document.querySelector('#status').textContent = err.message;
+        stopPlayback();
+        if (err.name !== 'AbortError') document.querySelector('#status').textContent = err.message;
+        return null;
     });
 }

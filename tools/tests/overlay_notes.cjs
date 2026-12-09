@@ -32,7 +32,7 @@ async function harness({ limit = 4096, rejectReport = false, post = async () => 
             return JSON.stringify({ request: note });
         }
     }
-    const context = vm.createContext({ TextEncoder, DevelopmentOverlay,
+    const context = vm.createContext({ TextEncoder, DevelopmentOverlay, AbortController, clearTimeout() {},
         document: { createElement: () => modal, body: { append() {} },
             addEventListener: (name, callback) => listeners.set(name, callback) },
         location: { pathname: '/' }, setTimeout() {},

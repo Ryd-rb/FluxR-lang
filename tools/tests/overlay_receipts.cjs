@@ -35,7 +35,7 @@ async function harness({ apply = () => {}, components = () => [], loseReceipt = 
         toggle() { return paused = !paused; }
         report() { return '{}'; }
     }
-    const context = vm.createContext({ DevelopmentOverlay, TextEncoder,
+    const context = vm.createContext({ DevelopmentOverlay, TextEncoder, AbortController, clearTimeout() {},
         document: { createElement: () => modal, body: { append() {} },
             addEventListener: (type, callback) => listeners.set(type, callback) },
         location: { pathname: '/' },
