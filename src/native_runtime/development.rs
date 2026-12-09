@@ -445,22 +445,17 @@ impl Panel {
             if submit || enter {
                 let budget = NoteBudget::new(&self.note, self.session.config.note_limit);
                 if !budget.valid() {
-                    self.status = format!("Edit the note before sending · {}", budget.count());
+                    self.status = format!("Edit the note before sending Â· {}", budget.count());
                     return true;
                 }
-                let controls = [Component {
-                    id: "overlay.panel".into(),
-                    kind: "annotation panel".into(),
-                    bounds: rect(panel),
-                }];
-                let (components, target) = if self.overlay_target {
-                    (&controls[..], "overlay")
+                let target = if self.overlay_target {
+                    "overlay"
                 } else {
-                    (&self.components[..], "app")
+                    "app"
                 };
                 match self
                     .session
-                    .submit(self.area.unwrap(), &self.note, components, target)
+                    .submit_selection(self.area.unwrap(), &self.note, target)
                 {
                     Ok(path) => {
                         self.outcomes
@@ -524,7 +519,7 @@ impl Panel {
             count = NoteBudget::new(&self.note, self.session.config.note_limit).count();
             &count
         } else {
-            "Paused  ·  Drag an area"
+            "Paused  Â·  Drag an area"
         };
         let label = |s: &str, x: f32, y: f32, max: f32, color: Color| {
             let mut end = 0;
@@ -542,7 +537,7 @@ impl Panel {
         draw_rectangle(target.x, target.y, target.w, target.h, DARKGRAY);
         draw_text(
             if self.overlay_target {
-                "Overlay ✓"
+                "Overlay âœ“"
             } else {
                 "Overlay feedback"
             },
@@ -570,7 +565,7 @@ impl Panel {
             }
             draw_text(
                 if self.note.is_empty() {
-                    "Type your request…"
+                    "Type your requestâ€¦"
                 } else {
                     &self.note[from..]
                 },

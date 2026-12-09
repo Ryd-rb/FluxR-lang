@@ -38,6 +38,11 @@ fn inspection_freezes_selection_pin_history_and_admitted_declaration() {
     assert!(SourceRef::producer(path, &doc, "second", &second.code).is_none());
     let span = SourceRef::producer(path, &doc, "second", &first.code).unwrap();
     assert!(source[span.start_byte..span.end_byte].contains("ret 1u"));
+    assert!(
+        session
+            .submit_selection(Region::default(), "no selection", "app")
+            .is_err()
+    );
     session.bind_report(first.clone());
     let area = Region::from_points((0., 0.), (4., 4.));
     let row = Component {

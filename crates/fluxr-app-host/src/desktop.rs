@@ -711,9 +711,6 @@ impl Desktop {
                     self.development.source_path = path;
                     let target = input["target"].as_str().unwrap_or("app");
                     let area = serde_json::from_value(input["region"].clone())?;
-                    let components = serde_json::from_value::<Vec<fluxr::dev_overlay::Component>>(
-                        input["components"].clone(),
-                    )?;
                     let note = input["note"].as_str().context("Missing request")?;
                     self.development
                         .session
@@ -724,7 +721,7 @@ impl Desktop {
                     let report = self
                         .development
                         .session
-                        .submit(area, note, &components, target)
+                        .submit_selection(area, note, target)
                         .map_err(anyhow::Error::msg)?;
                     self.development.watching = true;
                     Ok(format!("Report saved: {}", report.display()))
@@ -1107,11 +1104,11 @@ mod tests {
 
     #[test]
     fn normalized_caret_counts_utf16_units_with_newlines_and_emoji() {
-        let mut e = json!({"value":"ÃƒÂ°Ã…Â¸Ã¢â€žÂ¢Ã¢â‚¬Å¡\r\na\r\nb","start":4,"end":8});
+        let mut e = json!({"value":"ÃƒÆ’Ã‚Â°Ãƒâ€¦Ã‚Â¸ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡\r\na\r\nb","start":4,"end":8});
         normalize_edit(&mut e);
         assert_eq!(
             e,
-            json!({"value":"ÃƒÂ°Ã…Â¸Ã¢â€žÂ¢Ã¢â‚¬Å¡\na\nb","start":3,"end":6})
+            json!({"value":"ÃƒÆ’Ã‚Â°Ãƒâ€¦Ã‚Â¸ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡\na\nb","start":3,"end":6})
         );
     }
 }

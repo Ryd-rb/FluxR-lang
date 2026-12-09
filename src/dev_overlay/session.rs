@@ -166,6 +166,17 @@ impl Session {
         });
         Ok(())
     }
+    pub fn submit_selection(
+        &mut self,
+        area: Region,
+        note: &str,
+        target: &str,
+    ) -> Result<PathBuf, String> {
+        if self.selection.is_none() {
+            return Err("Select the area again before sending".into());
+        }
+        self.submit(area, note, &[], target)
+    }
     pub fn clear_selection(&mut self) {
         self.selection = None;
     }
