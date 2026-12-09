@@ -97,7 +97,8 @@ class VerificationTests(unittest.TestCase):
         check=self.check("env-child",code)
         record=driver.run_check(check,self.repository,self.output/"env.log",5,4096,
             env_overrides={"FLUXR_OVERRIDE_TEST":"child only","FLUXR_EMPTY_TEST":"",
-                           "TMPDIR":"caller temp","TMP":"caller temp","TEMP":"caller temp"})
+                           "TMPDIR":"caller temp","TMP":"caller temp","TEMP":"caller temp",
+                           "tmpdir":"mixed case caller","tmp":"mixed case caller","temp":"mixed case caller"})
         self.assertEqual("passed",record["terminal"])
         child=json.loads((self.output/"env.log").read_text())
         self.assertEqual("child only",child["FLUXR_OVERRIDE_TEST"])
