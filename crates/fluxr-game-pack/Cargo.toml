@@ -1,0 +1,19 @@
+[package]
+name = "fluxr-game-pack"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Offline packaging utility for the exact FLX-025 qualified host"
+
+default-run = "fluxr-game-pack"
+
+[[bin]]
+name = "compiler-sentinel"
+path = "src/sentinel.rs"
+
+[dependencies]
+fluxr = { path = "../.." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

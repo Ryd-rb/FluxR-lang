@@ -1,0 +1,98 @@
+name: Offline game distribution
+on:
+  push:
+    branches: [main, 'ci/fluxr-pack/FLX-026-*']
+    paths:
+      - 'crates/fluxr-game-pack/**'
+      - 'tools/package_game_host.py'
+      - 'tools/test_offline_game.ps1'
+      - 'tools/prepare_game_distribution.ps1'
+      - 'tools/retain_game_distribution.ps1'
+      - 'docs/game-distribution-v1.md'
+      - '.github/workflows/game-distribution.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: offline-distribution-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  CARGO_BUILD_JOBS: '2'
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  windows-offline:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Prepare distribution on the producer only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/prepare_game_distribution.ps1 -Output "$env:RUNNER_TEMP/fluxr-offline"
+      - name: Execute the shipped workflow in a real clean offline target
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='mcr.microsoft.com/windows/servercore@sha256:38d61956eefb7902210f85f77ccb4b5f8a9d31ee31dba75191db0207a3ba2e55'
+          docker pull $base
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          docker image inspect $base | Out-File "$env:RUNNER_TEMP/fluxr-offline/image-inspect.json"
+          foreach ($audit in @('clean','sentinel')) {
+            $data="$env:RUNNER_TEMP/fluxr-offline/$audit-data"
+            New-Item -ItemType Directory $data | Out-Null
+            $command=@'
+          $ErrorActionPreference='Stop'
+          $tools=@(Get-Command cargo,rustc,python,python3,py -ErrorAction SilentlyContinue)
+          $locations=@('C:\a','C:\repo','C:\.cargo',"$env:USERPROFILE\.cargo","$env:USERPROFILE\.rustup","$env:LOCALAPPDATA\Programs\Python")
+          $present=@($locations|Where-Object {Test-Path -LiteralPath $_})
+          $interfaces=@([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()|Where-Object {$_.OperationalStatus -eq 'Up' -and $_.NetworkInterfaceType -ne 'Loopback'})
+          $files=@(Get-ChildItem C:\ -Recurse -File -ErrorAction SilentlyContinue|Where-Object {$_.Name -match '^(cargo|rustc|python[0-9.]*|py)\.exe$'})
+          $checkouts=@(Get-ChildItem C:\ -Directory -Force -Recurse -ErrorAction SilentlyContinue|Where-Object {$_.Name -eq '.git'})
+          $readonly=$false
+          try {[IO.File]::WriteAllText('C:\bundle\must-not-write.txt','invalid')} catch {$readonly=$true}
+          @{os=[Environment]::OSVersion.ToString();tools_count=$tools.Count;development_location_count=$present.Count;active_external_interface_count=$interfaces.Count;tool_binary_count=$files.Count;checkout_count=$checkouts.Count;installation_read_only=$readonly;installation='C:\bundle';working_data='C:\data';image=$env:FLUXR_TEST_IMAGE;network='docker --network none'}|ConvertTo-Json|Set-Content C:\data\target-inventory.json
+          if ($tools.Count -or $present.Count -or $interfaces.Count -or $checkouts.Count -or !$readonly) {exit 1}
+          if ($env:FLUXR_SENTINEL_AUDIT -eq '1') {
+            if ($files.Count -ne 2) {exit 1}
+            $env:PATH='C:\audit;'+$env:PATH
+            $env:FLUXR_SENTINEL_LOG='C:\data\compiler-invocations.log'
+            & C:\bundle\development\test_offline_game.ps1 -Bundle C:\bundle -Evidence C:\data\workflow -RequireClean -SentinelAudit
+          } else {
+            if ($files.Count) {exit 1}
+            & C:\bundle\development\test_offline_game.ps1 -Bundle C:\bundle -Evidence C:\data\workflow -RequireClean
+          }
+          if (!$?) {exit 1}
+          $calls=if(Test-Path C:\data\compiler-invocations.log){@(Get-Content C:\data\compiler-invocations.log).Count}else{0}
+          @{invocations=$calls;audit=$env:FLUXR_SENTINEL_AUDIT}|ConvertTo-Json|Set-Content C:\data\compiler-audit.json
+          if($calls){exit 1}
+          '@
+            $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+            $args=@('run','--rm','--network','none','--mount',"type=bind,source=$env:RUNNER_TEMP/fluxr-offline/bundle,target=C:\bundle,readonly",'--mount',"type=bind,source=$data,target=C:\data",'--env',"FLUXR_TEST_IMAGE=$base")
+            if($audit -eq 'sentinel'){$args+=@('--mount',"type=bind,source=$env:RUNNER_TEMP/fluxr-offline/sentinels,target=C:\audit,readonly",'--env','FLUXR_SENTINEL_AUDIT=1')}
+            $args+=@($base,'powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded)
+            docker @args 2>&1 | Tee-Object "$env:RUNNER_TEMP/fluxr-offline/$audit-container.log"
+            if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          }
+      - name: Collect bounded distribution evidence
+        if: always()
+        shell: pwsh
+        run: ./tools/retain_game_distribution.ps1 -Output "$env:RUNNER_TEMP/fluxr-offline"
+      - name: Retain shipping archive and executed outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-game-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/fluxr-offline/shipping.fxpack
+            ${{ runner.temp }}/fluxr-offline/retained
+          if-no-files-found: error
+          retention-days: 30
