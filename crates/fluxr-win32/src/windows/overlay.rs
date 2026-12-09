@@ -1305,6 +1305,94 @@ mod source_control_tests {
     use super::*;
 
     #[test]
+    fn private_desktop_keyboard_selection_sends_the_focused_native_draft() {
+        unsafe extern "system" {
+            fn CreateDesktopW(
+                name: *const u16,
+                device: *const u16,
+                mode: *const std::ffi::c_void,
+                flags: u32,
+                access: u32,
+                security: *const std::ffi::c_void,
+            ) -> isize;
+            fn SetThreadDesktop(desktop: isize) -> i32;
+            fn CloseDesktop(desktop: isize) -> i32;
+        }
+        let name = wide(&format!("FluxR.Overlay.Keyboard.{}", std::process::id()));
+        let desktop = unsafe { CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x83, null()) };
+        assert_ne!(desktop, 0);
+        let result = std::thread::spawn(move || unsafe {
+            assert_ne!(SetThreadDesktop(desktop), 0);
+            let (outgoing, incoming) = std::sync::mpsc::channel();
+            let mut state = window(
+                "Private keyboard contract",
+                outgoing.clone(),
+                Arc::new(Mutex::new(Pending::default())),
+            )
+            .unwrap();
+            state
+                .apply(
+                    parse(json!({"controls":[{"id":"topic","kind":"button","label":"Topic"}]}))
+                        .unwrap(),
+                )
+                .unwrap();
+            ShowWindow(state.hwnd, SW_SHOWNOACTIVATE);
+            let mut overlay = Overlay::new(state.hwnd, outgoing, 96).unwrap();
+            overlay.configure(&json!({"touch_keyboard":false}));
+            let mut msg: MSG = std::mem::zeroed();
+            msg.hwnd = state.hwnd;
+            msg.message = WM_KEYDOWN;
+            msg.wParam = VK_F12 as usize;
+            assert!(overlay.pump(&msg, &state.widgets) && overlay.paused());
+            let mut keys = [0u8; 256];
+            keys[VK_CONTROL as usize] = 0x80;
+            assert_ne!(SetKeyboardState(keys.as_ptr()), 0);
+            msg.wParam = usize::from(b'I');
+            assert!(overlay.pump(&msg, &state.widgets));
+            assert_eq!(GetFocus(), overlay.picker);
+            keys[VK_CONTROL as usize] = 0;
+            assert_ne!(SetKeyboardState(keys.as_ptr()), 0);
+            SendMessageW(overlay.picker, WM_KEYDOWN, VK_END as usize, 0);
+            SendMessageW(overlay.picker, WM_KEYDOWN, VK_RETURN as usize, 0);
+            assert_eq!(GetFocus(), overlay.note);
+            for unit in "native 入力".encode_utf16() {
+                SendMessageW(overlay.note, WM_CHAR, unit as usize, 0);
+            }
+            assert_eq!(text(overlay.note), "native 入力");
+            keys[VK_CONTROL as usize] = 0x80;
+            assert_ne!(SetKeyboardState(keys.as_ptr()), 0);
+            msg.hwnd = overlay.note;
+            msg.wParam = VK_RETURN as usize;
+            assert!(overlay.pump(&msg, &state.widgets));
+            let mut command: MSG = std::mem::zeroed();
+            assert_ne!(
+                PeekMessageW(
+                    &mut command,
+                    overlay.panel,
+                    WM_COMMAND,
+                    WM_COMMAND,
+                    PM_REMOVE
+                ),
+                0
+            );
+            DispatchMessageW(&command);
+            let sent = incoming
+                .try_iter()
+                .find(|row| row["action"] == "send")
+                .unwrap();
+            assert_eq!(sent["note"], "native 入力");
+            assert_eq!(sent["components"][0]["id"], "topic");
+            drop(overlay);
+            destroy(state);
+        })
+        .join();
+        unsafe {
+            CloseDesktop(desktop);
+        }
+        result.unwrap();
+    }
+
+    #[test]
     fn programmatic_overlay_resume_clears_pending_scroll_input() {
         let (outgoing, _events) = std::sync::mpsc::channel();
         let mut state = window(
