@@ -14,7 +14,7 @@ use fluxr::{
         SourceDocument,
         authoring::{
             Cancellation,
-            current::{CurrentSource, PreparationReport, PreparedEdit, SourcePins},
+            current::{CurrentSource, PreparedEdit, SourcePins},
         },
     },
     tasks::{self, Context, StepCommit, StepProposal, StepReceipt, StepWork, Task, TaskPin},
@@ -375,7 +375,7 @@ impl Capture {
             base: self.base.clone(),
             state,
             revision,
-            report,
+            accepted_edits: report.accepted,
             bytes,
             preparation_ns: started.elapsed().as_nanos().to_string(),
             preparation_scope: "runtime_candidate",
@@ -392,7 +392,7 @@ pub struct PreparedPatch {
     base: WorldPin,
     state: StatePolicy,
     revision: CodeRevision,
-    report: PreparationReport,
+    accepted_edits: Vec<String>,
     bytes: usize,
     preparation_ns: String,
     preparation_scope: &'static str,
@@ -447,6 +447,11 @@ pub struct Coordinator {
     rejected: u64,
 }
 #[cfg(fluxr_dev_overlay)]
+pub(crate) struct OverlayCode {
+    code: Arc<CodeGeneration>,
+    snapshot: Snapshot,
+}
+#[cfg(fluxr_dev_overlay)]
 pub fn overlay_snapshot(
     pin: &WorldPin,
 ) -> std::result::Result<fluxr::dev_overlay::HostSnapshot, String> {
@@ -476,6 +481,59 @@ pub fn overlay_snapshot(
     })
 }
 impl Coordinator {
+    /// Opaque retained checked code plus its original authoring snapshot.
+    #[cfg(fluxr_dev_overlay)]
+    pub(crate) fn overlay_retain_code(&self) -> OverlayCode {
+        OverlayCode {
+            code: self.game.code.clone(),
+            snapshot: self.program.snapshot().clone(),
+        }
+    }
+    /// Restore the admitted code closure on the actual current logical state.
+    /// No source parsing, fabricated compiler identity, or historical state copy.
+    #[cfg(fluxr_dev_overlay)]
+    pub(crate) fn overlay_restore_code(
+        &mut self,
+        retained: &OverlayCode,
+        effects: &mut crate::simulation::Effects,
+    ) -> Result<Arc<Vec<fluxr::structured::Value>>> {
+        if retained.code.owner != self.game.code.owner
+            || retained.code.state_descriptor != self.game.code.state_descriptor
+        {
+            return Err(fault(
+                "interface",
+                "Retained code belongs to a different owner/state interface",
+            ));
+        }
+        let candidate = self
+            .program
+            .capture()
+            .prepare_replacement(retained.snapshot.clone());
+        let patch = PreparedPatch {
+            _reservation: self.checkpoints.code_preparations.reserve()?,
+            candidate,
+            code: retained.code.clone(),
+            base: self.game.world.pin.clone(),
+            state: StatePolicy::Independent,
+            revision: retained.code.revision.clone(),
+            accepted_edits: vec!["restore_retained_code".into()],
+            bytes: code_bytes(&retained.code),
+            preparation_ns: "0".into(),
+            preparation_scope: "retained_checked_code",
+        };
+        self.admit_interactive_patch(patch, effects, &Cancellation::default())
+    }
+    /// Explicit paused stepping holds current axes/actions/buttons, with no new
+    /// input edges, relative motion or events. The input is retained for replay.
+    #[cfg(fluxr_dev_overlay)]
+    pub(crate) fn overlay_fixed_input(&self) -> crate::input::InputSnapshot {
+        let mut input = self.game.world.input.clone();
+        input.pressed = 0;
+        input.released = 0;
+        input.motion = [0; 2];
+        input.events.clear();
+        input
+    }
     /// Trial-evaluate on a captured world. Keep the draw list for paused presentation
     /// and discard the trial state, RNG and staged service commands.
     #[cfg(fluxr_dev_overlay)]
@@ -941,14 +999,14 @@ impl Coordinator {
             expected,
             observed,
             accepted_edits: if accepted {
-                patch.report.accepted.clone()
+                patch.accepted_edits.clone()
             } else {
                 vec![]
             },
             rejected_edits: if accepted {
                 vec![]
             } else {
-                patch.report.accepted.clone()
+                patch.accepted_edits.clone()
             },
             publication_epoch: self.game.world.pin.publication_epoch.clone(),
             activation_tick: self.game.world.pin.tick.clone(),

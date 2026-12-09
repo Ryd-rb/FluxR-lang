@@ -504,6 +504,21 @@ impl<'a> Simulation<'a> {
         result
     }
 
+    /// Owner-controlled checkpoint replay uses the same effect suppression as
+    /// full replay, but yields after one committed tick for close/cancellation.
+    #[cfg(fluxr_dev_overlay)]
+    pub(crate) fn overlay_replay_tick(
+        &mut self,
+        input: InputSnapshot,
+        effects: &mut Effects,
+    ) -> StepReceipt {
+        let enabled = effects.audio_enabled;
+        effects.audio_enabled = false;
+        let result = self.step(&[input], effects);
+        effects.audio_enabled = enabled;
+        result
+    }
+
     /// Explicit bounded stepping works while paused. Admission is all-or-none;
     /// execution commits one tick at a time and reports exact partial progress.
     pub fn step(&mut self, inputs: &[InputSnapshot], effects: &mut Effects) -> StepReceipt {

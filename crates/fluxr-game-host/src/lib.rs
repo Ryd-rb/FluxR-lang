@@ -15,6 +15,8 @@ pub mod migration;
 pub mod physics;
 pub mod presentation;
 pub mod publication;
+#[cfg(fluxr_dev_overlay)]
+pub mod overlay_controls;
 pub mod replay;
 pub mod retention;
 mod services;
