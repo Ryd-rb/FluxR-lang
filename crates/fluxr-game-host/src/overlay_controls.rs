@@ -151,7 +151,7 @@ impl Controls {
             self.duplicate = Some(receipt);
             return Ok(());
         }
-        if request.id <= self.last_id {
+        if request.id <= self.expired_through || request.id <= self.last_id {
             return Err(fault("expired", "Operation ID expired or is not monotonic"));
         }
         self.last_id = request.id;
@@ -259,7 +259,7 @@ impl Controls {
                 "Cancelled at the next owner safe boundary; committed ticks remain committed",
             ));
         }
-        if owner.inspect().queued != 0 {
+        if owner.overlay_has_pending_publication() {
             return Err(fault("busy", "Another publication is pending"));
         }
         match work.request.action.clone() {
