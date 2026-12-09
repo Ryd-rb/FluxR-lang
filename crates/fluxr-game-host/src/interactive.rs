@@ -160,6 +160,7 @@ pub(super) async fn run(game: Game, manifest: &Path) -> Result<(Game, Result<boo
                     Ok(update) => {
                         let artifact = update.receipt["artifact"].as_u64();
                         if update.receipt["action"] == "checkpoint"
+                            && update.receipt["result"]["state_saved"] == true
                             && update.receipt["accepted"] == true
                             && update.receipt["duplicate"] != true
                             && let Some(id) = artifact
@@ -330,58 +331,58 @@ fn inspection_game_producer_is_the_admitted_frame_declaration() {
 #[test]
 #[ignore = "requires a native rendering surface"]
 fn active_overlay_step_presents_the_controlled_world_without_an_extra_tick() {
-    use fluxr::native_runtime::WindowRequest;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
     let complete = Arc::new(AtomicBool::new(false));
     let observed = complete.clone();
-    WindowRequest {
-        title: "Game control observation".into(),
-        width: 360,
-        height: 260,
-        samples: 1,
-        audio: false,
-        high_dpi: false,
-    }
-    .open(4096, async move {
-        let mut host = fluxr_game_host::Host::new();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal/game.json");
-        let game = host.load(&path).unwrap();
-        let mut owner = Coordinator::new(game, Bounds::default()).unwrap();
-        let before = owner.generation().world.pin().clone();
-        let mut effects = Effects::rendered_muted();
-        let mut controls = GameControls {
-            owner_controls: Controls::new(false),
-            serial: 0,
-        };
-        let result = controls
-            .service(
-                ControlInput::Start(GameCommand::Step(1), before.clone()),
-                &mut owner,
-                &mut effects,
-            )
-            .unwrap();
-        assert_eq!(owner.generation().world.tick(), 1);
-        assert!(result.receipt["accepted"] == true);
-        let draws = result.draws.unwrap();
-        assert!(!draws.is_empty());
-        let mut saved = (0, draws);
-        owner
-            .interactive_segment(async |sim| {
-                sim.swap_presentation(&mut saved);
-                assert_eq!(sim.world().pin().world_id, before.world_id);
-                assert_eq!(sim.world().tick(), 1);
-                let rng = sim.rng();
-                sim.present(&mut effects).unwrap();
-                macroquad::prelude::next_frame().await;
-                assert_eq!((sim.world().tick(), sim.rng()), (1, rng));
-                sim.swap_presentation(&mut saved);
-            })
-            .await
-            .unwrap();
-        observed.store(true, Ordering::SeqCst);
-    });
+    macroquad::Window::from_config(
+        macroquad::miniquad::conf::Conf {
+            window_title: "Game control observation".into(),
+            window_width: 360,
+            window_height: 260,
+            sample_count: 1,
+            ..Default::default()
+        },
+        async move {
+            let mut host = fluxr_game_host::Host::new();
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal/game.json");
+            let game = host.load(&path).unwrap();
+            let mut owner = Coordinator::new(game, Bounds::default()).unwrap();
+            let before = owner.generation().world.pin().clone();
+            let mut effects = Effects::rendered_muted();
+            let mut controls = GameControls {
+                owner_controls: Controls::new(false),
+                serial: 0,
+            };
+            let result = controls
+                .service(
+                    ControlInput::Start(GameCommand::Step(1), before.clone()),
+                    &mut owner,
+                    &mut effects,
+                )
+                .unwrap();
+            assert_eq!(owner.generation().world.tick(), 1);
+            assert!(result.receipt["accepted"] == true);
+            let draws = result.draws.unwrap();
+            assert!(!draws.is_empty());
+            let mut saved = (0, draws);
+            owner
+                .interactive_segment(async |sim| {
+                    sim.swap_presentation(&mut saved);
+                    assert_eq!(sim.world().pin().world_id, before.world_id);
+                    assert_eq!(sim.world().tick(), 1);
+                    let rng = sim.rng();
+                    sim.present(&mut effects).unwrap();
+                    macroquad::prelude::next_frame().await;
+                    assert_eq!((sim.world().tick(), sim.rng()), (1, rng));
+                    sim.swap_presentation(&mut saved);
+                })
+                .await
+                .unwrap();
+            observed.store(true, Ordering::SeqCst);
+        },
+    );
     assert!(complete.load(Ordering::SeqCst));
 }
