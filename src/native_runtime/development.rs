@@ -10,12 +10,15 @@ mod activity;
 #[cfg(windows)]
 #[path = "../dev_overlay/windows_keyboard.rs"]
 mod keyboard;
+#[path = "development_outcomes.rs"]
+mod outcomes;
 #[cfg(windows)]
 #[path = "../dev_overlay/windows_note.rs"]
 mod windows_note;
 
 pub struct Panel {
     activity: activity::Activity,
+    outcomes: outcomes::Outcomes,
     #[cfg(windows)]
     composer: Option<windows_note::Composer>,
     pub session: Session,
@@ -77,6 +80,7 @@ impl Panel {
         let key = keys[config.pause_key[1..].parse::<usize>().unwrap() - 1];
         Ok(Self {
             activity: Default::default(),
+            outcomes: Default::default(),
             #[cfg(windows)]
             composer: None,
             session: Session::new(config, app, host, instructions),
@@ -250,6 +254,7 @@ impl Panel {
         let native_submit = false;
         if is_key_pressed(self.key) || (self.open && is_key_pressed(KeyCode::Escape)) {
             self.open = !self.open;
+            self.outcomes.close_view();
             self.start = None;
             if self.open {
                 self.area = None;
@@ -299,6 +304,9 @@ impl Panel {
         }
         let [panel, editor, send, target] = self.controls();
         let p = vec2(point.0, point.1);
+        if self.outcomes.input(p, pressed) {
+            return true;
+        }
         let editing = self.area.is_some();
         let mut submit = native_submit;
         if pressed {
@@ -374,7 +382,9 @@ impl Panel {
                     .session
                     .submit(self.area.unwrap(), &self.note, components, target)
                 {
-                    Ok(_) => {
+                    Ok(path) => {
+                        self.outcomes
+                            .record("Report saved".into(), &path.display().to_string());
                         self.note.clear();
                         self.area = None;
                         self.open = false;
@@ -386,6 +396,7 @@ impl Panel {
                         }
                     }
                     Err(e) => {
+                        self.outcomes.record("Report delivery failed".into(), &e);
                         self.status = e;
                         #[cfg(windows)]
                         if let Some(composer) = &self.composer {
@@ -398,10 +409,18 @@ impl Panel {
         true
     }
     pub fn draw(&self) {
-        if !self.open {
+        if !self.outcomes.showing(self.open) {
             return;
         }
+        push_camera_state();
         set_default_camera();
+        if self.open {
+            self.draw_annotation();
+        }
+        self.outcomes.draw(self.open);
+        pop_camera_state();
+    }
+    fn draw_annotation(&self) {
         let [panel, editor, send, target] = self.controls();
         if let Some(r) = self.area {
             draw_rectangle(
@@ -489,10 +508,18 @@ impl Panel {
         }
     }
     pub fn feedback(&mut self, result: Result<(), String>) {
-        self.status = match result {
-            Ok(()) => "Preview applied".into(),
-            Err(e) => format!("Preview rejected: {e}"),
-        };
+        let attempt = self
+            .session
+            .last_preview_attempt()
+            .map_or_else(String::new, |n| format!(" {n}"));
+        match result {
+            Ok(()) => self
+                .outcomes
+                .record(format!("Preview{attempt} accepted"), "Candidate applied"),
+            Err(error) => self
+                .outcomes
+                .record(format!("Preview{attempt} rejected"), &error),
+        }
     }
 }
 
@@ -500,6 +527,47 @@ impl Panel {
 mod tests {
     use super::*;
     use Value::{F32, I64, Record, Variant};
+
+    #[test]
+    #[ignore = "requires a graphics context; bounded pass and camera state checks"]
+    fn closed_outcome_draw_preserves_control_and_camera() {
+        use crate::native_runtime::{WindowRequest, canvas, mesh};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let complete = Arc::new(AtomicBool::new(false));
+        let observed = complete.clone();
+        WindowRequest {
+            title: "Overlay outcome check".into(),
+            width: 400,
+            height: 300,
+            samples: 1,
+            audio: false,
+            high_dpi: false,
+        }
+        .open(4096, async move {
+            let mut meshes = mesh::Catalog::transaction_fixture();
+            let draw = [Variant(0, Some(I64(0).into()))];
+            for host in ["game", "native"] {
+                let mut panel = Panel::new("test".into(), host, String::new()).unwrap();
+                canvas::render(&draw, &[], None, 1., &mut meshes, None).unwrap();
+                set_camera(&Camera3D {
+                    position: vec3(0., 0., 4.),
+                    ..Default::default()
+                });
+                panel.feedback(Err("checked frame rejected".into()));
+                assert!(panel.outcomes.showing(false));
+                assert!(!panel.input(&draw, &[], None, 7));
+                panel.draw();
+                assert!(unsafe { get_internal_gl().quad_gl.is_depth_test_enabled() });
+                assert!(!panel.open);
+                next_frame().await;
+            }
+            observed.store(true, Ordering::SeqCst);
+        });
+        assert!(complete.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn inspection_geometry_tracks_resize_dpi_and_presentation_without_ticking() {

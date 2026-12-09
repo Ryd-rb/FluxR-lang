@@ -97,6 +97,8 @@ async fn run_frames(
         }
         // Re-present without ticking when display rate exceeds 60 Hz.
         simulation.present(effects)?;
+        #[cfg(fluxr_dev_overlay)]
+        panel.draw();
         next_frame().await;
         for tick in &outcome.step.ticks {
             emit(

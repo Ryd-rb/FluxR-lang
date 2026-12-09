@@ -894,6 +894,8 @@ async fn run_frames(
                 )?))?;
             }
         }
+        #[cfg(fluxr_dev_overlay)]
+        panel.draw();
         next_frame().await;
     }
 }

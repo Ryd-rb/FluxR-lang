@@ -78,6 +78,9 @@ impl Session {
     pub fn set_instructions(&mut self, instructions: String) {
         self.instructions = instructions;
     }
+    pub fn last_preview_attempt(&self) -> Option<u64> {
+        (self.attempt > 1).then(|| self.attempt - 1)
+    }
     fn directory(&mut self) -> Result<PathBuf, String> {
         if let Some(dir) = &self.dir {
             return Ok(dir.clone());
