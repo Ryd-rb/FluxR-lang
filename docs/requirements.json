@@ -10,7 +10,14 @@
   "development_overlay": {
     "contract": "docs/development-overlay.md",
     "hosts": ["native desktop", "native application", "interactive game", "development web host"],
-    "release_policy": "Compile the overlay only for Cargo development profiles. Keep its browser adapter outside deployed web assets.",
+    "release_policy": "The build script enables overlay code when Cargo reports the debug profile. The release WASM module and its browser bindings exclude the development adapter.",
+    "protocol_v2": "docs/development-overlay-protocol-v2.md",
+    "inspection": "docs/development-overlay-inspection.md",
+    "game_controls": "docs/development-overlay-game-controls.md",
+    "verification": "web/verify.md",
+    "integration_record": "docs/development-overlay-integration.md",
+    "performance": "docs/development-overlay-performance.md",
+    "validation": "Named host, artifact and real-browser checks. Windows Chromium covers keyboard submission, stale and rejected previews, receipt retry, composition, narrow viewport and session disposal. Physical IME, handheld and assistive-technology qualification remain open.",
     "qualification_completion": false
   },
   "integrated_game_workflow": {

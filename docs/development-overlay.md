@@ -10,6 +10,42 @@ Use the same hotkey to leave
 without sending, or choose **Overlay feedback** (Win32: **Edit overlay itself**)
 to report a problem with the tool.
 
+## Keyboard annotation
+
+In a native renderer or Windows control host, press Ctrl+I to choose a
+component. In the browser, Tab to the component list, use the arrows and Space,
+then Tab to the note. Send from the browser textarea with Enter and insert a
+newline with Shift+Enter. Native composers use Ctrl+Enter to send and Enter
+for a newline. Escape or the configured pause key closes the annotation.
+Reopening preserves an unsent draft. Ctrl+H shows native preview history.
+The browser inspector has a retained preview history section.
+
+The selection records the admitted generation, client bounds and bounded event
+history. The inspector labels frame-local IDs and estimated bounds. Source
+navigation checks the module, digest and span. A captured selection remains
+available when a newer frame arrives. [Inspection and source navigation](development-overlay-inspection.md)
+
+## Choose a preview protocol
+
+Native hosts default to version 1. Set `"preview_protocol": 2` in the
+configuration file to select pinned native previews. The supplied development
+browser scene editor negotiates version 2. A custom browser host supplies its
+own admitted identity and publication callback when opting in.
+
+Version 2 reports include `annotation.preview` with the session directory
+and next filename. Copy the report's expected code into a version 2 request.
+Read the receipt for the outcome and retry the same logical attempt after a
+lost reply. An activated receipt identifies admitted code. The later
+presentation observation comes from the host that applied or drew that
+generation. A rejected or stale attempt leaves the previous program usable.
+[Protocol](development-overlay-protocol-v2.md) · [Native delivery](development-overlay-native-v2.md) · [Browser integration](../tools/dev-overlay/README.md)
+
+On desktop use Ctrl+Break to cancel a checked preview. The native canvas and
+game hosts use Ctrl+F9. Cancellation is cooperative. The game owner can step
+while paused, restore saved code against current state, and replay or restore
+saved state when an explicit checkpoint schema is configured.
+[Game controls and retention](development-overlay-game-controls.md)
+
 ## Watch a session
 
 Watch `.fluxr-dev/session-*/report-*.json` under the launch directory. Each JSON
@@ -19,7 +55,7 @@ component events, and an agent prompt. The prompt asks the agent to try a small
 checked change, inspect the visible result, then consolidate it in source with
 tests. Publishing a report does not launch an agent.
 
-Read `preview.directory`, `preview.next_file` and `preview.format` from the report.
+For the version 1 file workflow, read `preview.directory`, `preview.next_file` and `preview.format` from the report.
 Web reports also include the served `app_root` so the agent can locate the site.
 In the preview directory, write the payload to a fresh temporary file, close it, and
 rename it to the indicated filename. Use one writer per session. For
@@ -29,7 +65,7 @@ Later reports from the same app may share the same next filename. Follow the
 latest receipt before sending another change. The inbox belongs to one running
 session and previews are temporary. Keep the final change in the project.
 
-| Host | Payload and publication |
+| Host | Version 1 payload and publication |
 | --- | --- |
 | Win32 application host | A first line of `module <bundle-relative module path>`, then the full checked FluxR source for that module. The host relinks the candidate and validates its desktop frame against retained state. The **Code** control also exposes manual preview and reload. |
 | Native application renderer | The complete compact module assembled from the running program manifest. The host checks its interface, evaluates `app_frame` against current state, and prepares the draw and audio requests. |
@@ -44,7 +80,7 @@ cargo run --locked --manifest-path crates/fluxr-game-host/Cargo.toml -- crates/f
 ```
 
 Press F12, select part of the window, and send “Make the background dark teal.”
-Publish this payload to the filename specified by the report. The next
+For a version 1 session, publish this payload to the filename specified by the report. The next
 presentation clears the window to teal and keeps the existing counter logic.
 
 ```json
@@ -92,12 +128,14 @@ audio playback, network peers, and external services retain their own lifecycles
 ## Start the web adapter
 
 Build the **development** WASM library with the pinned toolchain and matching
-wasm-bindgen CLI. For a Cargo target directory outside the checkout:
+wasm-bindgen CLI. Set CARGO_TARGET_DIR and FLUXR_PUBLIC_ROOT to absolute external directories and stage the editor assets there.
 
 ```sh
 cargo build --locked --lib --target wasm32-unknown-unknown
-wasm-bindgen --target web --out-dir web/pkg "$CARGO_TARGET_DIR/wasm32-unknown-unknown/debug/fluxr.wasm"
-python tools/overlay_web.py
+mkdir -p "$FLUXR_PUBLIC_ROOT/pkg"
+cp web/index.html web/editor.js web/playback.js web/well.fluxr web/well.replay.json "$FLUXR_PUBLIC_ROOT/"
+wasm-bindgen --target web --out-dir "$FLUXR_PUBLIC_ROOT/pkg" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/debug/fluxr.wasm"
+python -B tools/overlay_web.py --web "$FLUXR_PUBLIC_ROOT"
 ```
 
 Open `http://127.0.0.1:58843`. The development server accepts same-origin

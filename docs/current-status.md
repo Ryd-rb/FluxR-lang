@@ -57,8 +57,14 @@ The Rust embedding API can link checked free functions across source documents w
 
 The [development overlay](development-overlay.md) connects Win32 desktop apps,
 native applications, the graphical game host and the browser scene editor to
-local reports and session-specific checked previews. Physical handheld keyboard
-and interactive visual acceptance remain open.
+local reports and session-specific checked previews. Version 2 ties publication
+to the inspected code and preserves outcomes across receipt retries. Windows
+control and renderer checks exercised native presentation. Edge on Windows
+submitted a report by keyboard, rejected stale code and presented an accepted
+revision once through a lost acknowledgement. The measured Windows campaign
+covers bounded inspection, SQL cancellation, game preparation and publication.
+Physical IME, handheld, screen-reader and interactive visual acceptance remain open.
+[Verification](../web/verify.md) · [Measurements](development-overlay-performance.md) · [Integration record and open qualification](development-overlay-integration.md)
 
 The optional application host embeds the VM, checked `std/app` bindings, persistent SQLite state, transactional file and Git services, bounded document formats, loopback and provider transports, and native desktop dispatch. It loads a checked application bundle directly. The same executable runs isolated FluxR integration suites. [Application host](application-host.md)
 

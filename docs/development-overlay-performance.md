@@ -1,9 +1,8 @@
 # Development overlay performance method
 
-T24 provides bounded verification workloads, not a universal frame-time budget or
-Rust-parity benchmark. Outputs and profiles stay outside the checkout. The runner
-never starts Cargo, controls a browser, creates image oracles or changes shipping
-runtime behavior.
+The Node and loopback workloads use existing development WASM bindings. The
+native runner uses the instrumented Rust test profile. Both write samples and
+profiles outside the checkout.
 
 ## Measured host and results
 
@@ -214,6 +213,5 @@ checks are separate owner evidence. No physical device/browser, display latency,
 IME, assistive-technology, optimized release, broad cross-platform or universal
 performance conclusion follows from this Node/loopback campaign.
 
-Measured results and native-owner evidence will be retained in the task's external
-T24 result bundle, with any concrete bottleneck reported before considering a
-separate scoped runtime change.
+The T24 evidence bundle retains the unprofiled samples, separate profiles,
+native binary hashes and the exact commands for each measured workload.

@@ -36,9 +36,11 @@ This scoped FLX pack acceptance does not complete the broader 124-task roadmap.
 
 ## Build and run
 
-In a development build, press **F12** in a graphical host to pause, mark an
-area and send a request. Agents can preview checked FluxR changes in the same
-running session. See the [development overlay guide](docs/development-overlay.md).
+In a development build, press **F12** in a graphical host to pause and annotate
+a region or select a component by keyboard. Version 2 binds a preview to the
+inspected generation and records what the host accepted and presented. The
+interactive game host can also step, replay and restore a saved checkpoint.
+[Development overlay guide](docs/development-overlay.md)
 
 Use the pinned Rust toolchain and Cargo lockfile. Python 3.11 or newer is needed
 by the project builder. Keep Cargo artifacts outside the source directory:

@@ -1,9 +1,9 @@
 # Development overlay protocol v2
 
 This contract defines development-only request, report, receipt and capability
-messages. The shared Rust codec and validator implement the contract; T13 and T14
-own adapter transport integration. Defining these messages does not activate a
-v2 endpoint or qualify a host's preview, stepping, replay or restoration behavior.
+messages. Native file sessions and the loopback browser bridge use the shared
+contract. Each host advertises the payloads and controls it supports.
+[Native delivery](development-overlay-native-v2.md) · [Browser adapter](../tools/dev-overlay/README.md)
 
 The structural schema is
 [`schemas/development-overlay-v2.json`](../schemas/development-overlay-v2.json).
