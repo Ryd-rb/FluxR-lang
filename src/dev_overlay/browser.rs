@@ -90,6 +90,11 @@ impl DevelopmentOverlay {
         target: &str,
         context: &str,
     ) -> Result<String, JsError> {
+        if context.len() > protocol::MAX_WIRE {
+            return Err(JsError::new(
+                "Development report context exceeds wire limit",
+            ));
+        }
         let mut message: protocol::Message = serde_json::from_str(context)?;
         let protocol::Message::Report(report) = &mut message else {
             return Err(JsError::new("Expected v2 report context"));
@@ -111,6 +116,9 @@ impl DevelopmentOverlay {
         report: &str,
         live: &str,
     ) -> Result<String, JsError> {
+        if live.len() > protocol::MAX_WIRE {
+            return Err(JsError::new("Development live capture exceeds wire limit"));
+        }
         let request =
             protocol::Message::decode(request.as_bytes()).map_err(|e| JsError::new(&e))?;
         let report = protocol::Message::decode(report.as_bytes()).map_err(|e| JsError::new(&e))?;

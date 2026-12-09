@@ -75,7 +75,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     let captured, reportDraft, polling = false;
     if (protocol === 2 && (typeof snapshot !== 'function' || typeof apply !== 'function'))
         throw Error('V2 requires admitted snapshot and checked compare-and-apply callbacks');
-    const v2 = protocol === 2 ? await BrowserPreviewSession.connect({ vm, api, capabilities,
+    const v2 = protocol === 2 ? await BrowserPreviewSession.connect({ vm, api, capabilities, instructions,
         snapshot, apply, present,
         observe: async () => { if (vm.paused()) frozen = await components(); },
         onWarning: message => { status.textContent = 'Preview activated; observation warning: ' + message; },
@@ -203,7 +203,12 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     let receipt;
     async function poll() {
         if (v2) {
-            try { await v2.poll(); }
+            try {
+                const outcome = await v2.poll();
+                if (outcome?.error) status.textContent = `Preview ${outcome.phase} (${outcome.error.code}): ${outcome.error.message}`;
+                else if (outcome?.warnings.length) status.textContent = `Preview ${outcome.phase}; observation warning: ${outcome.warnings[0].message}`;
+                else if (outcome) status.textContent = `Preview ${outcome.phase}`;
+            }
             catch (error) { status.textContent = diagnostic(error, 'Browser preview delivery failed'); }
             if (!v2.expired) setTimeout(poll, config.poll_ms);
             return;

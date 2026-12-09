@@ -1,7 +1,49 @@
 // The local development server substitutes this module for the demo clock.
 import { attachOverlay } from '/__fluxr/overlay.js';
 
-export function startPlayback(render) {
+let compilerDigest;
+async function sha256(bytes) {
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+        value => value.toString(16).padStart(2, '0')).join('');
+}
+
+export async function initializePlayback(initialize) {
+    const response = await fetch(new URL('./pkg/fluxr_bg.wasm', import.meta.url));
+    if (!response.ok) throw Error('Cannot load the matching development scene compiler WASM');
+    const bytes = await response.arrayBuffer();
+    compilerDigest = await sha256(bytes);
+    await initialize({ module_or_path: bytes });
+}
+
+export function startPlayback(render, editor) {
+    if (!compilerDigest || !editor?.source) throw Error('Development playback requires its initialized host context');
+    // These are actual admitted JavaScript bindings, not incoming preview pins.
+    const bindingDigest = sha256(new TextEncoder().encode(JSON.stringify({ wasm: compilerDigest,
+        bindings: editor.bindings.map(binding => Function.prototype.toString.call(binding)) })));
+    async function identity() {
+        const observed = editor.inspect();
+        const source = editor.source();
+        const presentation = observed.presented === observed.revision
+            ? `scene-${observed.revision}-frame-${observed.frames}` : null;
+        const source_sha256 = await sha256(new TextEncoder().encode(source));
+        return { code: { generation: observed.revision, source_sha256,
+            native_digest: await bindingDigest, compiler_sha256: compilerDigest },
+            module: null, state_revision: null, presentation, frame: observed.frames };
+    }
+    async function preview(source, request) {
+        const base = await identity();
+        if (!['generation', 'source_sha256', 'native_digest', 'compiler_sha256']
+            .every(key => base.code[key] === request.expected_code[key]) || editor.inspect().revision !== base.code.generation) {
+            const error = Error('Report code revision is no longer current');
+            error.code = 'stale_code';
+            throw error;
+        }
+        if (request.payload_format !== 'scene_source' || request.module !== null || request.state.policy !== 'code_independent')
+            throw Error('Scene editor supports code-independent scene source only');
+        // No await occurs between the final revision fence and checked publication.
+        if (!editor.edit('text', source)) throw Error(document.querySelector('#status').textContent);
+        return { code: (await identity()).code };
+    }
     let paused = false;
     let last;
     let clock;
@@ -21,31 +63,32 @@ export function startPlayback(render) {
         protocol: 2,
         capabilities: {
             schema: 'fluxr-development-capabilities-v2', host: 'browser-scene-editor', versions: [1, 2],
-            payload_formats: ['scene_source'], source_inspection: true, state_observation: false,
+            payload_formats: ['scene_source'], source_inspection: false, state_observation: false,
             stepping: false, replay: false, checkpoints: false, restore_code: false, restore_state: false,
             cancellation: false, max_payload_bytes: 1048576, max_reports: 64, max_receipts: 64,
         },
         async snapshot() {
-            const captured = window.sceneEditor.identity();
+            const captured = identity();
             return { ...await captured, clock: painted ?? 0 };
         },
         setPaused(value) {
             paused = value;
         },
         apply(source, request) {
-            if (request) return window.sceneEditor.preview(source, request);
-            if (!window.sceneEditor.edit('text', source))
+            if (request) return preview(source, request);
+            if (!editor.edit('text', source))
                 throw Error(document.querySelector('#status').textContent);
             render(painted ?? 0);
         },
         present(activation) {
-            if (window.sceneEditor.inspect().revision !== activation.code.generation) return null;
+            if (editor.inspect().revision !== activation.code.generation) return null;
             render(painted ?? 0);
-            const observed = window.sceneEditor.inspect();
-            return observed.presented === activation.code.generation ? observed.presentation : null;
+            const observed = editor.inspect();
+            return observed.presented === activation.code.generation
+                ? `scene-${observed.revision}-frame-${observed.frames}` : null;
         },
         components() {
-            const scene = window.sceneEditor?.inspect(painted ?? 0);
+            const scene = editor.inspect(painted ?? 0);
             return ['bucket', 'rope', 'text', 'typed', 'status'].map((id) => ({
                 id,
                 kind:

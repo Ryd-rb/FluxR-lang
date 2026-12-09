@@ -50,12 +50,13 @@ export class BrowserPreviewSession {
     async report(note, parts, target, capture) {
         if (this.expired) throw Error('Browser session expired; explicitly reconnect before sending another report');
         if (!this.pendingReport) {
+            if (this.reports.size >= 64) throw Error('Browser report capacity reached; explicitly reconnect');
             const context = {
                 schema: 'fluxr-development-report-v2', session: this.session, report: this.info.report,
                 host: this.capabilities.host, module: capture.module ?? null, code: capture.code,
                 state_revision: capture.state_revision ?? null, presentation: capture.presentation ?? null,
                 annotation: { capture: { clock: capture.clock ?? null, frame: capture.frame ?? null,
-                    viewport: capture.viewport ?? null } },
+                    viewport: capture.viewport ?? null, instructions: this.instructions ?? '' } },
             };
             this.pendingReport = JSON.parse(this.vm.report_v2(note, JSON.stringify(parts), target, JSON.stringify(context)));
             this.reports.set(this.pendingReport.report, this.pendingReport);
@@ -144,8 +145,10 @@ export class BrowserPreviewSession {
         const acknowledged = this.validate(reply.receipt);
         if (JSON.stringify({ ...acknowledged, duplicate: false }) !== JSON.stringify(this.outcome.receipt))
             throw Error('Receipt acknowledgement does not match the retained application outcome');
+        const delivered = this.outcome.receipt;
         this.info = reply;
         this.outcome = null;
         this.state = 'ready';
+        return delivered;
     }
 }

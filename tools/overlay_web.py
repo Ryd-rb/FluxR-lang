@@ -20,16 +20,20 @@ ASSETS = Path(__file__).with_name("dev-overlay")
 LIMIT = 1024 * 1024
 
 
-def publish(path, value):
+def publish(path, value, *, wire=False):
     """Atomically expose complete JSON to local readers."""
+    bounded = overlay_protocol.encoded(value).decode("utf-8") if wire else None
     pending = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                          prefix=path.name + ".", suffix=".pending",
                                          delete=False) as file:
             pending = Path(file.name)
-            json.dump(value, file, ensure_ascii=False, indent=2)
-            file.write("\n")
+            if wire:
+                file.write(bounded)
+            else:
+                json.dump(value, file, ensure_ascii=False, indent=2)
+                file.write("\n")
         pending.replace(path)
         pending = None
     finally:
@@ -44,7 +48,7 @@ class OverlayServer(HTTPServer):
         self.config = config
         self.demo = demo
         self.sessions = {}
-        self.v2 = V2Bridge(self.root, self.web, publish)
+        self.v2 = V2Bridge(self.root, self.web, lambda path, value: publish(path, value, wire=True))
         super().__init__(("127.0.0.1", port), Handler)
 
 
@@ -95,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
                           b"" if result is None else overlay_protocol.encoded(result))
             except BridgeError as err:
                 self.send(err.status, overlay_protocol.encoded({"code": err.code, "message": str(err)}))
-            except (ValueError, KeyError, TypeError, UnicodeError, OverflowError) as err:
+            except (ValueError, KeyError, TypeError, UnicodeError, OverflowError, RecursionError) as err:
                 self.send(400, str(err).encode(), "text/plain")
             except OSError as err:
                 self.send(500, str(err).encode(), "text/plain")
@@ -191,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(204)
         except BridgeError as err:
             self.send(err.status, overlay_protocol.encoded({"code": err.code, "message": str(err)}))
-        except (ValueError, KeyError, TypeError, UnicodeError, OverflowError) as err:
+        except (ValueError, KeyError, TypeError, UnicodeError, OverflowError, RecursionError) as err:
             self.send(400, str(err).encode(), "text/plain")
         except OSError as err:
             self.send(500, str(err).encode(), "text/plain")
