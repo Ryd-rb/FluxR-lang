@@ -208,11 +208,17 @@ class VerificationTests(unittest.TestCase):
     def test_missing_optional_suites_are_explicit_and_no_checks_is_not_success(self):
         checks, skipped = driver.profile_checks(self.repository, "python")
         self.assertEqual(checks, [])
-        self.assertEqual({s["name"] for s in skipped}, {"verification-driver", "ci-coverage", "release-pack", "resource-guard", "context-token-accounting", "jit-performance-contract", "fragment-performance", "source-performance", "wordcode-token-accounting", "canonical-frontend", "standalone-exporter", "multicore-qualification", "wordcode-tiering", "agent-pipeline", "agent-dispatch",
+        self.assertEqual({s["name"] for s in skipped}, {"verification-driver", "ci-coverage", "overlay-server", "release-pack", "resource-guard", "context-token-accounting", "jit-performance-contract", "fragment-performance", "source-performance", "wordcode-token-accounting", "canonical-frontend", "standalone-exporter", "multicore-qualification", "wordcode-tiering", "agent-pipeline", "agent-dispatch",
                          "agent-planning", "agent-store-faults", "test-impact", "evidence-policy", "evaluation-control",
                          "agent-ready", "agent-fair", "agent-snapshot", "agent-contracts", "agent-contracts-v2", "agent-shadow", "vulkan-registry", "compute-verification", "native-qualification", "native-stream-qualification", "semantic-model", "semantic-campaign", "semantic-native"})
         report = driver.verify(self.repository, self.output, "python")
         self.assertEqual(report["status"], "no_checks_available")
+
+    def test_overlay_server_suite_is_required_even_when_missing(self):
+        for profile in ("debug", "python", "full"):
+            checks, skipped = driver.profile_checks(self.repository, profile)
+            self.assertEqual([item for item in skipped if item["name"] == "overlay-server"],
+                             [{"name": "overlay-server", "reason": "files_not_present", "required": True}])
 
     def test_known_profiles_keep_compile_checks_distinct_from_runtime_checks(self):
         checks, _ = driver.profile_checks(self.repository, "full")
