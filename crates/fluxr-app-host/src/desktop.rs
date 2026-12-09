@@ -2,6 +2,8 @@
 use super::{App, invoke, work};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+#[cfg(fluxr_dev_overlay)]
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -11,6 +13,11 @@ use std::{
     },
 };
 use tokio::runtime::Handle;
+
+#[cfg(fluxr_dev_overlay)]
+fn source_revision(source: &str) -> String {
+    format!("{:x}", Sha256::digest(source.as_bytes()))
+}
 
 struct Desktop {
     #[cfg(fluxr_dev_overlay)]
@@ -323,7 +330,7 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
     #[cfg(fluxr_dev_overlay)]
     let initial = {
         let mut initial = initial;
-        initial["dev_overlay"] = desktop.development_data("Development overlay ready", false)?;
+        initial["dev_overlay"] = desktop.development_data("Development overlay ready")?;
         initial
     };
     let title = initial["title"].as_str().unwrap_or("FluxR").to_owned();
@@ -399,6 +406,7 @@ struct Development {
     watching: bool,
     session: fluxr::dev_overlay::Session,
     source_path: String,
+    loaded_source: Option<(String, String)>,
     paused: Arc<AtomicBool>,
 }
 #[cfg(fluxr_dev_overlay)]
@@ -423,8 +431,19 @@ impl Development {
             watching: false,
             session,
             source_path,
+            loaded_source: None,
             paused: Arc::new(AtomicBool::new(false)),
         })
+    }
+    fn load_source(&mut self, app: &App, path: &str) -> Result<(String, String)> {
+        // dev_source reads the admitted running snapshot, never the editable path on disk.
+        let source = app.dev_source(path).with_context(|| {
+            format!("Cannot load module {path}; select a module from the running bundle")
+        })?;
+        let revision = source_revision(&source);
+        self.source_path = path.to_owned();
+        self.loaded_source = Some((path.to_owned(), revision.clone()));
+        Ok((source, revision))
     }
     fn instructions(bundle: &Path, module: &str) -> String {
         format!(
@@ -441,54 +460,54 @@ impl Desktop {
             self.app.lock().unwrap().metadata()["modules"]
                 .as_array()
                 .is_some_and(|modules| modules.iter().any(|module| module.as_str() == Some(path))),
-            "Unknown bundle module"
+            "Unknown bundle module {path}; select a module from the running bundle"
         );
         Ok(())
     }
-    fn development_data(&self, status: &str, load_source: bool) -> Result<Value> {
+    fn development_data(&self, status: &str) -> Result<Value> {
         let c = &self.development.session.config;
-        let mut data = json!({"pause_key":c.pause_key,"history_limit":c.history_limit,"note_limit":c.note_limit,
+        let data = json!({"pause_key":c.pause_key,"history_limit":c.history_limit,"note_limit":c.note_limit,
             "touch_keyboard":c.touch_keyboard,"status":status,"source_path":self.development.source_path});
-        if load_source {
-            data["source"] = json!(
-                self.app
-                    .lock()
-                    .unwrap()
-                    .dev_source(&self.development.source_path)?
-            );
-        }
         Ok(data)
     }
-    fn development_frame(&mut self, status: &str, load_source: bool) -> Result<Value> {
+    fn development_frame(&mut self, status: &str) -> Result<Value> {
         let mut frame = self.present(self.frame.clone(), &Value::Null)?;
-        frame["dev_overlay"] = self.development_data(status, load_source)?;
+        frame["dev_overlay"] = self.development_data(status)?;
         Ok(frame)
     }
-    fn development_replace_module(&mut self, module: &str, source: Option<&str>) -> Result<()> {
+    fn development_replace_module(
+        &mut self,
+        module: &str,
+        source: Option<&str>,
+        expected_revision: Option<&str>,
+    ) -> Result<()> {
         let exports = self.exports.clone();
         let state = self.state.clone();
         let serial = self.serial;
-        let (view, frame) = self
-            .app
-            .lock()
-            .unwrap()
-            .dev_replace(module, source, |app| {
-                let view = app.invoke(
-                    exports["view"].as_str().context("Missing view export")?,
-                    state["nav"].clone(),
-                )?;
-                let mut frame = app.invoke(
-                    exports["frame"].as_str().context("Missing frame export")?,
-                    json!({"state":state,"view":view}),
-                )?;
-                ensure!(
-                    frame["close"] != true,
-                    "Preview may not close the live desktop"
-                );
-                frame["ack"] = json!(serial);
-                fluxr_win32::validate_frame(&frame)?;
-                Ok((view, frame))
-            })?;
+        let mut app = self.app.lock().unwrap();
+        if let Some(expected) = expected_revision {
+            ensure!(
+                source_revision(&app.dev_source(module)?) == expected,
+                "Loaded source is stale; Load selected module before previewing again"
+            );
+        }
+        let (view, frame) = app.dev_replace(module, source, |app| {
+            let view = app.invoke(
+                exports["view"].as_str().context("Missing view export")?,
+                state["nav"].clone(),
+            )?;
+            let mut frame = app.invoke(
+                exports["frame"].as_str().context("Missing frame export")?,
+                json!({"state":state,"view":view}),
+            )?;
+            ensure!(
+                frame["close"] != true,
+                "Preview may not close the live desktop"
+            );
+            frame["ack"] = json!(serial);
+            fluxr_win32::validate_frame(&frame)?;
+            Ok((view, frame))
+        })?;
         self.view = view;
         self.frame = frame;
         Ok(())
@@ -506,6 +525,12 @@ impl Desktop {
             _ => "overlay.source",
         };
         self.development.session.event(id, action);
+        let mut source_reply = matches!(action, "code" | "reload").then(|| {
+            json!({
+                "request":input["load_request"], "path":input["source_path"]
+            })
+        });
+        let mut accepted_reply = None;
         let outcome = (|| -> Result<String> {
             match action {
                 "open" | "pause" | "capture" => {
@@ -516,20 +541,37 @@ impl Desktop {
                     }
                     .into())
                 }
-                "code" => {
+                "code" | "reload" => {
+                    input["load_request"]
+                        .as_u64()
+                        .context("Missing source load request identity")?;
                     let path = input["source_path"]
                         .as_str()
                         .context("Missing source module")?;
                     self.development_module(path)?;
-                    self.development.source_path = path.to_owned();
-                    Ok("Checked source ready for preview".into())
+                    if action == "reload" {
+                        self.development_replace_module(path, None, None)?;
+                    }
+                    let (source, revision) = self
+                        .development
+                        .load_source(&self.app.lock().unwrap(), path)?;
+                    let reply = source_reply.as_mut().unwrap();
+                    reply["source"] = json!(source);
+                    reply["revision"] = json!(revision);
+                    Ok(if action == "reload" {
+                        "Checked bundle reloaded from disk; selected module loaded; state retained"
+                    } else {
+                        "Running module source loaded; ready for preview"
+                    }
+                    .into())
                 }
                 "send" => {
-                    self.development.source_path = input["source_path"]
+                    let path = input["source_path"]
                         .as_str()
                         .context("Missing source module")?
                         .to_owned();
-                    self.development_module(&self.development.source_path)?;
+                    self.development_module(&path)?;
+                    self.development.source_path = path;
                     let target = input["target"].as_str().unwrap_or("app");
                     let area = serde_json::from_value(input["region"].clone())?;
                     let components = serde_json::from_value::<Vec<fluxr::dev_overlay::Component>>(
@@ -555,19 +597,26 @@ impl Desktop {
                         input["target"] != "overlay",
                         "Native overlay edits require rebuilding; send an overlay report for the agent"
                     );
-                    self.development.source_path = input["source_path"]
+                    let path = input["source_path"]
                         .as_str()
                         .context("Missing source module")?
                         .to_owned();
-                    self.development_replace_module(
-                        &self.development.source_path.clone(),
-                        Some(input["source"].as_str().context("Missing FluxR source")?),
-                    )?;
+                    let revision = input["buffer_revision"]
+                        .as_str()
+                        .context("Load a module before previewing")?;
+                    ensure!(
+                        self.development.loaded_source.as_ref()
+                            == Some(&(path.clone(), revision.to_owned())),
+                        "Preview does not match the loaded module identity; Load selected module first"
+                    );
+                    let source = input["source"].as_str().context("Missing FluxR source")?;
+                    self.development_replace_module(&path, Some(source), Some(revision))?;
+                    let (admitted, next_revision) = self
+                        .development
+                        .load_source(&self.app.lock().unwrap(), &path)?;
+                    accepted_reply = Some(json!({"path":path,"previous_revision":revision,
+                        "revision":next_revision,"source":admitted}));
                     Ok("Checked preview applied; application state retained".into())
-                }
-                "reload" => {
-                    self.development_replace_module(&self.development.source_path.clone(), None)?;
-                    Ok("Checked bundle reloaded; application state retained".into())
                 }
                 _ => bail!("Unknown development overlay operation"),
             }
@@ -580,7 +629,13 @@ impl Desktop {
             Ok(status) => status,
             Err(error) => format!("Rejected: {error:#}"),
         };
-        let mut frame = self.development_frame(&status, action == "reload" || action == "code")?;
+        let mut frame = self.development_frame(&status)?;
+        if let Some(reply) = source_reply {
+            frame["dev_overlay"]["source_load"] = reply;
+        }
+        if let Some(reply) = accepted_reply {
+            frame["dev_overlay"]["source_accepted"] = reply;
+        }
         frame["dev_overlay"]["resume"] = json!(resume);
         Ok(frame)
     }
@@ -606,7 +661,7 @@ impl Desktop {
                 .strip_prefix("module ")
                 .filter(|s| !s.is_empty())
                 .ok_or("Expected module <bundle-relative path> header")?;
-            self.development_replace_module(module, Some(source))
+            self.development_replace_module(module, Some(source), None)
                 .map_err(|e| format!("{e:#}"))
         });
         self.development.session = session;
@@ -614,13 +669,69 @@ impl Desktop {
             Ok(()) => "Agent preview applied; state retained".into(),
             Err(e) => format!("Agent preview rejected: {e}"),
         };
-        self.development_frame(&status, false).ok()
+        self.development_frame(&status).ok()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
+    fn source_loading_tracks_the_running_module_and_failed_loads_do_not_poison_it() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let bundle = temporary.path().join("bundle");
+        std::fs::create_dir(&bundle)?;
+        std::fs::write(
+            bundle.join("app.json"),
+            r#"{"modules":["a.fluxr","b.fluxr"]}"#,
+        )?;
+        let a = "fluxr 1\npub init 1 arg uint uint ret 0u\n";
+        let b = "fluxr 1\npub second 1 arg uint uint ret 1u\n";
+        std::fs::write(bundle.join("a.fluxr"), a)?;
+        std::fs::write(bundle.join("b.fluxr"), b)?;
+        let mut app = App::open(&bundle, &temporary.path().join("data"))?;
+        let mut development = Development {
+            watching: false,
+            session: fluxr::dev_overlay::Session::new(
+                fluxr::dev_overlay::Config::default(),
+                bundle.display().to_string(),
+                "native-windows",
+                String::new(),
+            ),
+            source_path: String::new(),
+            loaded_source: None,
+            paused: Arc::new(AtomicBool::new(false)),
+        };
+        assert_eq!(
+            development.load_source(&app, "a.fluxr")?,
+            (a.to_owned(), source_revision(a))
+        );
+        assert_eq!(
+            development.load_source(&app, "b.fluxr")?,
+            (b.to_owned(), source_revision(b))
+        );
+        assert!(development.load_source(&app, "unknown.fluxr").is_err());
+        assert_eq!(development.source_path, "b.fluxr");
+        assert_eq!(
+            development.loaded_source,
+            Some(("b.fluxr".into(), source_revision(b)))
+        );
+
+        // Loading reads the running snapshot, while Reload bundle admits authored disk changes.
+        let authored = b.replace("ret 1u", "ret 2u");
+        std::fs::write(bundle.join("b.fluxr"), &authored)?;
+        assert_eq!(development.load_source(&app, "b.fluxr")?.0, b);
+        assert!(
+            app.dev_replace("b.fluxr", Some("fluxr 1\npub broken"), |_| Ok(()))
+                .is_err()
+        );
+        assert_eq!(app.dev_source("b.fluxr")?, b);
+        app.dev_replace("b.fluxr", None, |_| Ok(()))?;
+        assert_eq!(development.load_source(&app, "b.fluxr")?.0, authored);
+        Ok(())
+    }
+
     #[test]
     fn normalized_caret_counts_utf16_units_with_newlines_and_emoji() {
         let mut e = json!({"value":"🙂\r\na\r\nb","start":4,"end":8});
