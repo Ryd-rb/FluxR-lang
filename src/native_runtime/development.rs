@@ -529,6 +529,55 @@ mod tests {
     use Value::{F32, I64, Record, Variant};
 
     #[test]
+    #[ignore = "requires a resizable native rendering surface"]
+    fn paused_geometry_matches_resized_native_surface() {
+        use crate::native_runtime::{WindowRequest, canvas, mesh};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let complete = Arc::new(AtomicBool::new(false));
+        let observed = complete.clone();
+        WindowRequest {
+            title: "Overlay viewport check".into(),
+            width: 800,
+            height: 800,
+            samples: 1,
+            audio: false,
+            high_dpi: false,
+        }
+        .open(4096, async move {
+            let mut meshes = mesh::Catalog::transaction_fixture();
+            let draws = [Variant(0, Some(I64(0).into()))];
+            let mut panel = Panel::new("test".into(), "native", String::new()).unwrap();
+            panel.open = true;
+            let mut observed_widths = Vec::new();
+            for side in [640., 320., 640.] {
+                request_new_screen_size(side, side);
+                for _ in 0..60 {
+                    if (screen_width() - side).abs() < 1. && (screen_height() - side).abs() < 1. {
+                        break;
+                    }
+                    next_frame().await;
+                }
+                assert!(panel.input(&draws, &[], None, 23));
+                canvas::render(&draws, &[], None, screen_dpi_scale(), &mut meshes, None).unwrap();
+                panel.draw();
+                // Window managers may constrain requested client dimensions.
+                assert_eq!(panel.components[0].bounds.width, screen_width());
+                assert_eq!(panel.components[0].bounds.height, screen_height());
+                observed_widths.push(screen_width());
+                assert_eq!(panel.geometry.unwrap().tick, 23);
+                next_frame().await;
+            }
+            assert!(observed_widths[1] < observed_widths[0]);
+            assert!(observed_widths[2] > observed_widths[1]);
+            observed.store(true, Ordering::SeqCst);
+        });
+        assert!(complete.load(Ordering::SeqCst));
+    }
+
+    #[test]
     #[ignore = "requires a graphics context; bounded pass and camera state checks"]
     fn closed_outcome_draw_preserves_control_and_camera() {
         use crate::native_runtime::{WindowRequest, canvas, mesh};
