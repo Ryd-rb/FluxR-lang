@@ -4,7 +4,7 @@ This policy applies to work in either FluxR repository. Keep the accepted langua
 
 | Repository | Role |
 | --- | --- |
-| `Ryd-rb/FluxR` (private) | Develop experiments, prototypes, benchmark investigations and unfinished features here. Keep working notes, raw evidence and private data here or in the project's private evidence store. |
+| `Ryd-rb/FluxR` (private) | Develop experiments, prototypes, benchmark investigations and unfinished features here. Keep working notes and raw results in the project's private evidence store. |
 | `Ryd-rb/FluxR-lang` (public) | Showcase the language. Publish accepted implementations, supported tools, reproducible tests, maintained examples and documentation that readers can use from a public checkout. |
 
 ## Working on a change

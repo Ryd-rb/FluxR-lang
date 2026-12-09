@@ -1158,10 +1158,7 @@ mod tests {
     fn normalized_caret_counts_utf16_units_with_newlines_and_emoji() {
         let mut e = json!({"value":"🙂\r\na\r\nb","start":4,"end":8});
         normalize_edit(&mut e);
-        assert_eq!(
-            e,
-            json!({"value":"🙂\na\nb","start":3,"end":6})
-        );
+        assert_eq!(e, json!({"value":"🙂\na\nb","start":3,"end":6}));
     }
 }
 
