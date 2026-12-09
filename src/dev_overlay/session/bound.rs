@@ -212,6 +212,7 @@ impl Ledger {
 
 /// A single immutable, bounded delivery held while an owner prepares a candidate.
 pub struct Delivery {
+    prepared: std::cell::Cell<bool>,
     path: PathBuf,
     number: u64,
     body: Body,
@@ -258,6 +259,7 @@ impl Delivery {
                 .with_file_name(format!("prepared-{}.json", receipt.attempt));
             publish_bytes(&path, &Message::Receipt(receipt).encode()?)
                 .map_err(|e| e.to_string())?;
+            self.prepared.set(true);
         }
         Ok(())
     }
@@ -301,7 +303,9 @@ impl Session {
             .encode()
             .and_then(|bytes| publish_bytes(&path, &bytes).map_err(|e| e.to_string()));
         if published.is_ok() {
+            let phase = format!("Attempt {} presented ({})", receipt.attempt, id);
             self.bound.awaiting_presentation = None;
+            self.phase_notice(phase);
         }
     }
     /// Called only on the interactive owner's thread at its checked publication point.
@@ -329,8 +333,19 @@ impl Session {
             .error
             .as_ref()
             .map_or(Ok(()), |p| Err(p.message.clone()));
+        let detail = format!(
+            "Attempt {} {:?}{}",
+            receipt.attempt,
+            receipt.phase,
+            receipt
+                .error
+                .as_ref()
+                .map(|p| format!(": {}", p.message))
+                .unwrap_or_default()
+        );
         let message = Message::Receipt(receipt);
         message.validate()?;
+        self.phase_notice(detail);
         self.save_outcome(
             path,
             serde_json::to_value(message).map_err(|e| e.to_string())?,
@@ -394,6 +409,7 @@ impl Session {
         };
         self.in_flight = Some(n);
         Ok(Some(Delivery {
+            prepared: Default::default(),
             path,
             number: n,
             body,
@@ -410,6 +426,11 @@ impl Session {
             return Err("Delivery is not owned by this session".into());
         }
         self.in_flight = None;
+        if delivery.prepared.get()
+            && let Some(r) = delivery.request()
+        {
+            self.phase_notice(format!("Attempt {} prepared", r.attempt));
+        }
         match delivery.body {
             Body::Legacy(_) => {
                 let outcome = result.map(|_| ()).map_err(|e| e.message);

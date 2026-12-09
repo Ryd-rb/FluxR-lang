@@ -9,3 +9,11 @@ Native draw hosts can call `Panel::set_draw_ids(tick, entries)` with unique appl
 The bounds method is one of `client_rect`, `projected_line`, `conservative_volume`, `mesh_estimate` or `scene_wide`. Logical client coordinates and DPI belong to the capture. The list is bounded to 512 rows. `more_components` warns when either the adapter or selection omitted candidates. The event range describes the observation window. Selected events are filtered by ID and retained generation. The sequence high-water mark persists across generation changes.
 
 Inspector clients should retain the displayed selection, show the selected and live identities, and offer a deliberate refresh. Source opening must validate the admitted module and revision against the editor's bound buffer. State observations and source spans are optional. A report, source location or displayed object ID carries no publication authority.
+
+## Selecting a component
+
+In a paused native renderer, Ctrl+I opens the component list. Type to filter by ID or kind. Use Up, Down and Enter to select a single component, including one whose bounds overlap another. Enter with no match selects the viewport for an area-only note. F5 or Ctrl+R refreshes a list after the presentation changes. The composer preserves the draft. Ctrl+E reads the retained event and state-revision details. Ctrl+H opens recent preview outcomes.
+
+In the Windows control host, Ctrl+I opens a native component picker. Type an ID prefix, use the arrows, and confirm the selection. The detail control shows the retained identity and bounds method. Open source requires a captured declaration and loads its checked module revision into the existing source editor. A stale selection or dirty buffer requires explicit action. Ctrl+E opens the selected events and Ctrl+H shows the most recent 32 preview outcomes. The renderer and game can identify a producing declaration without providing an editable source buffer.
+
+The browser provides keyboard selection, explicit refresh and retained preview outcomes through the development adapter. Hosts can supply an admitted-source callback. The included scene demo has no source editor binding for component declarations. The current controls report available observations; they do not assign a state snapshot to an adapter that exposes no state.

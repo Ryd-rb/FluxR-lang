@@ -22,6 +22,8 @@ const CLOSE: usize = 7;
 const ADVANCED: usize = 8;
 const LOAD: usize = 9;
 const DISCARD_LOAD: usize = 10;
+const COMPONENT_LIST: usize = 11;
+const OPEN_LOCATION: usize = 12;
 
 fn pause_key(data: &Value) -> Option<usize> {
     data["pause_key"]
@@ -39,6 +41,7 @@ pub(super) fn retain_config(config: &mut Value, data: &Value) {
         "pause_key",
         "history_limit",
         "capture_generation",
+        "outcome",
         "note_limit",
         "touch_keyboard",
         "source_path",
@@ -95,6 +98,14 @@ pub(super) struct Overlay {
     dragging: Option<POINT>,
     region: Value,
     components: Value,
+    picker: HWND,
+    open_location: HWND,
+    catalog: Vec<Value>,
+    catalog_generation: u64,
+    selected_generation: Option<u64>,
+    catalog_omitted: bool,
+    selection_source: Option<String>,
+    outcomes: std::collections::VecDeque<String>,
     capture_generation: u64,
     more_components: bool,
     events: std::collections::VecDeque<String>,
@@ -256,6 +267,14 @@ impl Overlay {
                 dragging: None,
                 region: json!({"x":0,"y":0,"width":1,"height":1}),
                 components: json!([]),
+                picker: 0,
+                open_location: 0,
+                catalog: vec![],
+                catalog_generation: 0,
+                selected_generation: None,
+                catalog_omitted: false,
+                selection_source: None,
+                outcomes: Default::default(),
                 capture_generation: 1,
                 more_components: false,
                 events: Default::default(),
@@ -279,15 +298,28 @@ impl Overlay {
                 overlay.child("BUTTON", "Capture region", 0, CAPTURE, 10, 42, 144, 36);
             overlay.pause = overlay.child("BUTTON", "Pause app", 0, PAUSE, 162, 42, 132, 36);
             overlay.keyboard = overlay.child("BUTTON", "Keyboard", 0, KEYBOARD, 302, 42, 152, 36);
+            overlay.picker = overlay.child(
+                "COMBOBOX",
+                "Inspect components",
+                (CBS_DROPDOWNLIST as u32) | WS_VSCROLL,
+                COMPONENT_LIST,
+                10,
+                84,
+                310,
+                180,
+            );
+            overlay.open_location =
+                overlay.child("BUTTON", "Open source", 0, OPEN_LOCATION, 325, 84, 129, 30);
+            EnableWindow(overlay.open_location, 0);
             overlay.detail = overlay.child(
                 "EDIT",
-                "Drag a region to inspect component IDs and bounds. Ctrl+Break cancels an active preview.",
+                "Ctrl+I opens components. Type an ID prefix, then use arrows and Enter. Ctrl+E reads events. Ctrl+H reads preview history.",
                 ES_MULTILINE as u32 | ES_READONLY as u32 | WS_VSCROLL,
                 0,
                 10,
-                86,
+                118,
                 444,
-                94,
+                62,
             );
             overlay.note = overlay.child(
                 "EDIT",
@@ -419,8 +451,111 @@ impl Overlay {
         hwnd
     }
 
+    unsafe fn refresh_catalog(&mut self, widgets: &HashMap<String, Widget>) {
+        let mut r: RECT = std::mem::zeroed();
+        GetClientRect(self.root, &mut r);
+        (self.catalog, self.catalog_omitted) =
+            control_rows(self.root, widgets, (0, 0, r.right, r.bottom));
+        self.catalog_generation = self.capture_generation;
+        SendMessageW(self.picker, CB_RESETCONTENT, 0, 0);
+        SendMessageW(
+            self.picker,
+            CB_ADDSTRING,
+            0,
+            wide("Area only (viewport)").as_ptr() as isize,
+        );
+        for row in &self.catalog {
+            let label = format!(
+                "{}  {}",
+                row["id"].as_str().unwrap_or(""),
+                row["kind"].as_str().unwrap_or("")
+            );
+            SendMessageW(self.picker, CB_ADDSTRING, 0, wide(&label).as_ptr() as isize);
+        }
+        SendMessageW(self.picker, CB_SETCURSEL, 0, 0);
+    }
+    unsafe fn choose_component(&mut self, index: isize) {
+        if self.catalog_generation != self.capture_generation {
+            set_text(
+                self.status,
+                "Presentation changed. Ctrl+I refreshes components.",
+            );
+            return;
+        }
+        if index < 0 {
+            return;
+        }
+        if index == 0 {
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(self.root, &mut r);
+            self.region = json!({"x":0,"y":0,"width":r.right,"height":r.bottom});
+            self.components = json!([]);
+        } else if let Some(row) = self.catalog.get(index as usize - 1) {
+            self.region = row["bounds"].clone();
+            self.components = json!([row]);
+        } else {
+            return;
+        }
+        SendMessageW(self.target, BM_SETCHECK, 0, 0);
+        self.more_components = self.catalog_omitted;
+        self.selection_source = None;
+        EnableWindow(self.open_location, 0);
+        self.emit("capture");
+        SetFocus(self.note);
+    }
     pub(super) fn configure(&mut self, data: &Value) {
+        if let Some(phases) = data["phases"].as_array() {
+            for phase in phases.iter().filter_map(Value::as_str).take(32) {
+                if self.outcomes.len() == 32 {
+                    self.outcomes.pop_front();
+                }
+                self.outcomes.push_back(phase.chars().take(1024).collect());
+            }
+        }
+        if let Some(events) = data["inspection_events"].as_str() {
+            set_text(self.detail, events);
+        }
+        if let Some(details) = data.get("selection_detail") {
+            self.selected_generation = data["capture_generation"].as_u64();
+            self.selection_source = details["source"]["module"].as_str().map(str::to_owned);
+            unsafe {
+                EnableWindow(
+                    self.open_location,
+                    i32::from(self.selection_source.is_some()),
+                );
+            }
+            if let Some(label) = details["description"].as_str() {
+                set_text(self.detail, label);
+            }
+        }
+        if let Some(g) = data["present_generation"].as_u64() {
+            if self.outcomes.len() == 32 {
+                self.outcomes.pop_front();
+            }
+            self.outcomes
+                .push_back(format!("Applying controls for generation {g}"));
+        }
+        if let Some(outcome) = data["outcome"]
+            .as_str()
+            .filter(|s| self.outcomes.back().is_none_or(|last| last != *s))
+        {
+            if self.outcomes.len() == 32 {
+                self.outcomes.pop_front();
+            }
+            self.outcomes
+                .push_back(outcome.chars().take(1024).collect());
+        }
         if let Some(g) = data["capture_generation"].as_u64() {
+            if self.capture_generation != g
+                && let Some(old) = self.selected_generation
+            {
+                set_text(
+                    self.detail,
+                    &format!(
+                        "Selection retained from generation {old}; running generation {g}. Ctrl+I refreshes components."
+                    ),
+                );
+            }
             self.capture_generation = g;
         }
         if data["resume"] == true {
@@ -470,6 +605,16 @@ impl Overlay {
                 self.changing_source = true;
                 set_text(self.source, &buffer.text.replace('\n', "\r\n"));
                 self.changing_source = false;
+                if source.is_some()
+                    && let Some((a, b)) = reply["selection"]
+                        .as_array()
+                        .and_then(|v| Some((v.first()?.as_u64()?, v.get(1)?.as_u64()?)))
+                {
+                    unsafe {
+                        SendMessageW(self.source, EM_SETSEL, a as usize, b as isize);
+                        SetFocus(self.source);
+                    }
+                }
             }
         }
         if let Some(reply) = data.get("source_accepted") {
@@ -592,6 +737,41 @@ impl Overlay {
 
     pub(super) fn pump(&mut self, msg: &MSG, widgets: &HashMap<String, Widget>) -> bool {
         unsafe {
+            if self.visible && msg.message == WM_KEYDOWN && GetKeyState(VK_CONTROL as i32) < 0 {
+                if msg.wParam == usize::from(b'I') {
+                    self.cancel_capture();
+                    self.refresh_catalog(widgets);
+                    SetFocus(self.picker);
+                    SendMessageW(self.picker, CB_SHOWDROPDOWN, 1, 0);
+                    return true;
+                }
+                if msg.wParam == usize::from(b'E') {
+                    self.cancel_capture();
+                    self.emit("events");
+                    SetFocus(self.detail);
+                    return true;
+                }
+                if msg.wParam == usize::from(b'H') {
+                    self.cancel_capture();
+                    let history = self
+                        .outcomes
+                        .iter()
+                        .rev()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\r\n");
+                    set_text(
+                        self.detail,
+                        if history.is_empty() {
+                            "No preview history"
+                        } else {
+                            &history
+                        },
+                    );
+                    SetFocus(self.detail);
+                    return true;
+                }
+            }
             let action = hotkey(msg.message, msg.wParam, msg.lParam, self.pause_key);
             if action != Hotkey::Pass {
                 if action == Hotkey::Press {
@@ -618,6 +798,7 @@ impl Overlay {
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
                     if self.visible {
+                        self.refresh_catalog(widgets);
                         self.arm_capture();
                         self.emit("open");
                         SetFocus(self.root);
@@ -916,6 +1097,10 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
         }
         return 0;
     }
+    if (wp & 0xffff) == COMPONENT_LIST && ((wp >> 16) & 0xffff) == CBN_SELENDOK as usize {
+        o.choose_component(SendMessageW(o.picker, CB_GETCURSEL, 0, 0));
+        return 0;
+    }
     if ((wp >> 16) & 0xffff) != BN_CLICKED as usize {
         return 0;
     }
@@ -928,6 +1113,15 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
             set_text(o.capture, "Drag app region…");
             ShowWindow(o.outline, SW_HIDE);
             ShowWindow(o.panel, SW_HIDE);
+        }
+        OPEN_LOCATION => {
+            if let Some(module) = o.selection_source.clone() {
+                o.advanced = true;
+                o.create_code_controls();
+                o.arrange();
+                set_text(o.path, &module);
+                o.request_source("selected_source", false);
+            }
         }
         ADVANCED => {
             o.advanced = !o.advanced;
@@ -1003,6 +1197,49 @@ impl Drop for Overlay {
 mod source_control_tests {
     use super::*;
 
+    #[test]
+    fn inspector_control_chooses_exact_overlap_and_rejects_stale_catalog() {
+        unsafe {
+            struct Root(HWND);
+            impl Drop for Root {
+                fn drop(&mut self) {
+                    unsafe {
+                        DestroyWindow(self.0);
+                    }
+                }
+            }
+            let root = Root(CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                wide("").as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                900,
+                900,
+                0,
+                0,
+                GetModuleHandleW(null()),
+                null(),
+            ));
+            assert_ne!(root.0, 0);
+            let (outgoing, incoming) = std::sync::mpsc::channel();
+            let mut overlay = Overlay::new(root.0, outgoing, 96).unwrap();
+            let bounds = json!({"x":1,"y":1,"width":20,"height":10});
+            overlay.catalog = ["back", "front"]
+                .map(|id| json!({"id":id,"kind":"input","bounds":bounds}))
+                .to_vec();
+            overlay.catalog_generation = overlay.capture_generation;
+            overlay.choose_component(2);
+            let captured = incoming.try_recv().unwrap();
+            assert_eq!(captured["action"], "capture");
+            assert_eq!(captured["components"].as_array().unwrap().len(), 1);
+            assert_eq!(captured["components"][0]["id"], "front");
+            overlay.capture_generation += 1;
+            overlay.choose_component(1);
+            assert!(incoming.try_recv().is_err());
+        }
+    }
     #[test]
     fn hidden_source_controls_disable_mismatched_preview_and_retain_failed_switch_drafts() {
         unsafe {

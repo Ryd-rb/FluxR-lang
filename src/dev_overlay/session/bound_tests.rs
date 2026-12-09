@@ -97,6 +97,9 @@ fn bound_file_delivery_keeps_authority_and_original_outcome() {
         (ack.phase, ack.presentation.as_deref()),
         (Phase::Presented, Some("frame-14"))
     );
+    let phases: Vec<_> = std::iter::from_fn(|| session.next_phase()).collect();
+    assert!(phases.iter().any(|p| p.contains("Activated")));
+    assert!(phases.iter().any(|p| p.contains("presented (frame-14)")));
     send(2, &original);
     session
         .apply_candidate(|_| panic!(), |_, _| panic!())

@@ -19,6 +19,28 @@ fn source_revision(source: &str) -> String {
     format!("{:x}", Sha256::digest(source.as_bytes()))
 }
 
+#[cfg(fluxr_dev_overlay)]
+fn selection_offsets(reference: &Value, path: &str, current: &str) -> Result<[usize; 2]> {
+    ensure!(
+        reference["module"].as_str() == Some(path),
+        "Selection belongs to another module"
+    );
+    ensure!(
+        reference["source_sha256"].as_str() == Some(source_revision(current).as_str()),
+        "Source changed. Refresh the selection before opening the declaration"
+    );
+    let offset = |key: &str| -> Result<usize> {
+        let end = reference[key].as_u64().context("Source span unavailable")? as usize;
+        let prefix = current
+            .get(..end)
+            .context("Source span no longer matches")?;
+        Ok(prefix.encode_utf16().count() + prefix.bytes().filter(|b| *b == b'\n').count())
+    };
+    let span = [offset("start_byte")?, offset("end_byte")?];
+    ensure!(span[0] < span[1], "Empty declaration");
+    Ok(span)
+}
+
 struct Desktop {
     #[cfg(fluxr_dev_overlay)]
     development: Development,
@@ -553,6 +575,10 @@ impl Desktop {
     fn development_frame(&mut self, status: &str) -> Result<Value> {
         let mut frame = self.present(self.frame.clone(), &Value::Null)?;
         frame["dev_overlay"] = self.development_data(status)?;
+        let phases: Vec<_> = std::iter::from_fn(|| self.development.session.next_phase()).collect();
+        if !phases.is_empty() {
+            frame["dev_overlay"]["phases"] = json!(phases);
+        }
         Ok(frame)
     }
     fn admit_linked(&mut self, program: fluxr_app_host::DevPrepared) -> Result<()> {
@@ -598,7 +624,7 @@ impl Desktop {
             _ => "overlay.source",
         };
         self.development.session.event(id, action);
-        let mut source_reply = matches!(action, "code" | "reload").then(|| {
+        let mut source_reply = matches!(action, "code" | "reload" | "selected_source").then(|| {
             json!({
                 "request":input["load_request"], "path":input["source_path"]
             })
@@ -606,6 +632,7 @@ impl Desktop {
 
         let outcome = (|| -> Result<String> {
             match action {
+                "events" => Ok(self.development.session.selection_events()),
                 "capture" => {
                     use fluxr::dev_overlay::{Component, inspection::*};
                     self.development.captured_module = None;
@@ -666,7 +693,7 @@ impl Desktop {
                     "Application running"
                 }
                 .into()),
-                "code" | "reload" => {
+                "code" | "reload" | "selected_source" => {
                     input["load_request"]
                         .as_u64()
                         .context("Missing source load request identity")?;
@@ -685,9 +712,19 @@ impl Desktop {
                         source_reply = None;
                         return Ok("Preparing bundle reload".into());
                     }
-                    let (source, revision) = self
-                        .development
-                        .load_source(&self.app.lock().unwrap(), path)?;
+                    let admitted = self.app.lock().unwrap();
+                    if action == "selected_source" {
+                        let report = self
+                            .development
+                            .session
+                            .selected_report()
+                            .context("Select a component first")?;
+                        let reference = &report["components"][0]["metadata"]["source"];
+                        let current = admitted.dev_source(path)?;
+                        source_reply.as_mut().unwrap()["selection"] =
+                            json!(selection_offsets(reference, path, &current)?);
+                    }
+                    let (source, revision) = self.development.load_source(&admitted, path)?;
                     let reply = source_reply.as_mut().unwrap();
                     reply["source"] = json!(source);
                     reply["revision"] = json!(revision);
@@ -769,6 +806,17 @@ impl Desktop {
             Err(error) => format!("Rejected: {error:#}"),
         };
         let mut frame = self.development_frame(&status)?;
+        if action == "events" {
+            frame["dev_overlay"]["inspection_events"] = json!(status);
+        }
+        if action == "capture" {
+            let session = &self.development.session;
+            let source = session
+                .selected_report()
+                .map(|r| &r["components"][0]["metadata"]["source"]);
+            frame["dev_overlay"]["selection_detail"] =
+                json!({"description":session.selection_description(),"source":source});
+        }
         if let Some(reply) = source_reply {
             frame["dev_overlay"]["source_load"] = reply;
         }
@@ -916,6 +964,7 @@ impl Desktop {
             |_| "Checked preview activated; state retained".into(),
         );
         let mut frame = self.development_frame(&status).ok()?;
+        frame["dev_overlay"]["outcome"] = json!(status);
         if let Some(v) = load {
             frame["dev_overlay"]["source_load"] = v;
         }
@@ -1111,4 +1160,16 @@ mod tests {
             json!({"value":"🙂\na\nb","start":3,"end":6})
         );
     }
+}
+
+#[cfg(all(test, fluxr_dev_overlay))]
+#[test]
+fn inspector_navigation_requires_matching_module_bytes_and_utf8_boundaries() {
+    let source = "a\n\u{1f642}b";
+    let mut loc = json!({"module":"scene","source_sha256":source_revision(source),"start_byte":2,"end_byte":6});
+    assert_eq!(selection_offsets(&loc, "scene", source).unwrap(), [3, 5]);
+    assert!(selection_offsets(&loc, "other", source).is_err());
+    assert!(selection_offsets(&loc, "scene", "a\nother").is_err());
+    loc["end_byte"] = 3.into();
+    assert!(selection_offsets(&loc, "scene", source).is_err());
 }

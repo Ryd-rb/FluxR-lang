@@ -10,6 +10,8 @@ use macroquad::prelude::*;
 mod activity;
 #[path = "development_ids.rs"]
 mod ids;
+#[path = "development_inspector.rs"]
+mod inspector;
 #[cfg(windows)]
 #[path = "../dev_overlay/windows_keyboard.rs"]
 mod keyboard;
@@ -22,6 +24,7 @@ mod windows_note;
 pub struct Panel {
     activity: activity::Activity,
     ids: ids::DrawIds,
+    inspector: inspector::Inspector,
     producer: Option<crate::dev_overlay::inspection::SourceRef>,
     omitted: bool,
     outcomes: outcomes::Outcomes,
@@ -87,6 +90,7 @@ impl Panel {
         Ok(Self {
             activity: Default::default(),
             ids: Default::default(),
+            inspector: Default::default(),
             producer: None,
             omitted: false,
             outcomes: Default::default(),
@@ -134,6 +138,7 @@ impl Panel {
                 }
             }
             if let Some(composer) = &self.composer {
+                composer.status(&self.session.selection_description());
                 composer.focus();
                 if self.session.config.touch_keyboard
                     && let Err(e) = keyboard::show(composer.window())
@@ -180,7 +185,7 @@ impl Panel {
     pub fn set_producer(&mut self, producer: Option<crate::dev_overlay::inspection::SourceRef>) {
         self.producer = producer;
     }
-    fn capture(&mut self, panel: Rect) {
+    fn capture(&mut self, panel: Rect, selected: Option<&[Component]>) {
         use crate::dev_overlay::inspection::*;
         let (Some(key), Some(area)) = (self.geometry, self.area) else {
             return;
@@ -193,7 +198,7 @@ impl Panel {
         let (rows, target) = if self.overlay_target {
             (&controls[..], "overlay")
         } else {
-            (&self.components[..], "app")
+            (selected.unwrap_or(&self.components[..]), "app")
         };
         let metadata = rows
             .iter()
@@ -293,6 +298,9 @@ impl Panel {
                 &self.ids,
             );
         }
+        while let Some(phase) = self.session.next_phase() {
+            self.outcomes.record("Preview history".into(), &phase);
+        }
         let pressed = is_mouse_button_pressed(MouseButton::Left);
         let point = mouse_position();
         #[cfg(windows)]
@@ -321,7 +329,12 @@ impl Panel {
         };
         #[cfg(not(windows))]
         let native_submit = false;
+        if self.open && self.inspector.open && is_key_pressed(KeyCode::Escape) {
+            self.inspector.open = false;
+            return true;
+        }
         if is_key_pressed(self.key) || (self.open && is_key_pressed(KeyCode::Escape)) {
+            self.inspector.open = false;
             self.session.clear_selection();
             self.open = !self.open;
             self.outcomes.close_view();
@@ -378,6 +391,44 @@ impl Panel {
         if self.outcomes.input(p, pressed) {
             return true;
         }
+        let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        if ctrl && is_key_pressed(KeyCode::E) {
+            self.outcomes
+                .record("Selected events".into(), &self.session.selection_events());
+            self.outcomes.show_latest();
+            return true;
+        }
+        if (ctrl && is_key_pressed(KeyCode::I))
+            || (self.inspector.open
+                && (is_key_pressed(KeyCode::F5) || (ctrl && is_key_pressed(KeyCode::R))))
+        {
+            self.inspector
+                .refresh(&self.components, self.geometry, self.omitted);
+            while get_char_pressed().is_some() {}
+            return true;
+        }
+        if self.inspector.open {
+            self.inspector.navigate();
+            if is_key_pressed(KeyCode::Enter) {
+                match self.inspector.choose(self.geometry) {
+                    Ok(choice) => {
+                        let rows: Vec<_> = choice.into_iter().collect();
+                        self.area = Some(rows.first().map_or_else(
+                            || Region::from_points((0., 0.), (screen_width(), screen_height())),
+                            |c| c.bounds,
+                        ));
+                        self.overlay_target = false;
+                        self.start = None;
+                        self.capture(panel, Some(&rows));
+                        self.inspector.open = false;
+                        self.status.clear();
+                        self.ask_keyboard();
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+            return true;
+        }
         let editing = self.area.is_some();
         let mut submit = native_submit;
         if pressed {
@@ -388,7 +439,7 @@ impl Panel {
                     .event("overlay.panel", "feedback target selected");
                 self.session.clear_selection();
                 if self.overlay_target {
-                    self.capture(panel);
+                    self.capture(panel, None);
                     self.ask_keyboard();
                 }
             } else if editing && send.contains(p) {
@@ -413,7 +464,7 @@ impl Panel {
                     r.width = r.width.max(1.);
                     r.height = r.height.max(1.);
                 }
-                self.capture(panel);
+                self.capture(panel, None);
                 self.ask_keyboard();
             }
         }
@@ -445,7 +496,8 @@ impl Panel {
             if submit || enter {
                 let budget = NoteBudget::new(&self.note, self.session.config.note_limit);
                 if !budget.valid() {
-                    self.status = format!("Edit the note before sending · {}", budget.count());
+                    self.status =
+                        format!("Edit the note before sending · {}", budget.count());
                     return true;
                 }
                 let target = if self.overlay_target {
@@ -512,14 +564,21 @@ impl Panel {
         let h = if editing { 100. } else { 32. };
         let y = if editing { top } else { screen_height() - 32. };
         draw_rectangle(0., y, screen_width(), h, Color::from_rgba(19, 31, 37, 248));
+        if self.inspector.open {
+            self.inspector.draw(self.geometry);
+        }
         let count;
         let status = if !self.status.is_empty() {
             &self.status
         } else if editing {
-            count = NoteBudget::new(&self.note, self.session.config.note_limit).count();
+            count = format!(
+                "{} · {}",
+                NoteBudget::new(&self.note, self.session.config.note_limit).count(),
+                self.session.selection_description()
+            );
             &count
         } else {
-            "Paused  ·  Drag an area"
+            "Paused - drag an area or Ctrl+I for components - Ctrl+H for history"
         };
         let label = |s: &str, x: f32, y: f32, max: f32, color: Color| {
             let mut end = 0;
@@ -698,6 +757,14 @@ mod tests {
                 panel.draw();
                 assert!(unsafe { get_internal_gl().quad_gl.is_depth_test_enabled() });
                 assert!(!panel.open);
+                panel.open = true;
+                panel.refresh_geometry(&draw, &[], None, InspectionGeometry::current(7, 1));
+                panel
+                    .inspector
+                    .refresh(&panel.components, panel.geometry, false);
+                panel.draw();
+                assert!(panel.inspector.open && panel.components.len() == 1);
+                assert!(unsafe { get_internal_gl().quad_gl.is_depth_test_enabled() });
                 next_frame().await;
             }
             observed.store(true, Ordering::SeqCst);

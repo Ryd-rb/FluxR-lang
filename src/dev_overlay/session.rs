@@ -66,6 +66,7 @@ pub struct Session {
     history: History,
     bound: bound::Ledger,
     selection: Option<Selection>,
+    notices: VecDeque<String>,
     dir: Option<PathBuf>,
     sequence: u64,
     attempt: u64,
@@ -83,6 +84,7 @@ impl Session {
             history: History::default(),
             bound: Default::default(),
             selection: None,
+            notices: VecDeque::new(),
             dir: None,
             sequence: 0,
             attempt: 1,
@@ -176,6 +178,96 @@ impl Session {
             return Err("Select the area again before sending".into());
         }
         self.submit(area, note, &[], target)
+    }
+    pub fn selected_report(&self) -> Option<&serde_json::Value> {
+        self.selection.as_ref().map(|s| &s.report)
+    }
+    pub fn selection_description(&self) -> String {
+        let Some(s) = &self.selection else {
+            return "No selection".into();
+        };
+        let rows = s.report["components"].as_array();
+        let first = rows.and_then(|rows| rows.first());
+        let meta = first.map(|row| &row["metadata"]);
+        let identity = first.and_then(|r| r["id"].as_str()).unwrap_or("Area only");
+        let method = meta
+            .and_then(|m| m["bounds_method"].as_str())
+            .unwrap_or("unavailable");
+        let source = meta
+            .and_then(|m| m["source"]["declaration"].as_str())
+            .unwrap_or("unavailable");
+        let generation = |v: Option<&HostSnapshot>| {
+            v.map(|s| {
+                format!(
+                    "{} ({})",
+                    s.code.generation,
+                    s.code.source_sha256.get(..12).unwrap_or("unavailable")
+                )
+            })
+            .unwrap_or_else(|| "unavailable".into())
+        };
+        format!(
+            "{} | selected {} / live {} | {} | source {} | {} matching events{}",
+            identity,
+            generation(s.snapshot.as_ref()),
+            generation(self.bound.current.as_ref()),
+            method,
+            source,
+            s.report["events"].as_array().map_or(0, Vec::len),
+            if s.report["more_components"] == true {
+                " | more omitted"
+            } else {
+                ""
+            }
+        )
+    }
+    pub fn selection_events(&self) -> String {
+        let Some(s) = &self.selection else {
+            return "Select a component or area first".into();
+        };
+        let revision = s
+            .snapshot
+            .as_ref()
+            .and_then(|pin| pin.state_revision.as_deref())
+            .unwrap_or("unavailable");
+        let mut text = format!(
+            "{}\nState revision {revision}. Raw state unavailable.",
+            self.selection_description()
+        );
+        if let Some(source) = s.report["components"][0]["metadata"]["source"].as_object() {
+            text.push_str(&format!(
+                "\n{} {} at UTF-8 bytes {}..{} (revision {})",
+                source["module"].as_str().unwrap_or(""),
+                source["declaration"].as_str().unwrap_or(""),
+                source["start_byte"],
+                source["end_byte"],
+                source["source_sha256"].as_str().unwrap_or("")
+            ));
+        }
+        let rows = s.report["events"].as_array();
+        let count = rows.map_or(0, Vec::len);
+        text.push_str(&format!("\n{count} retained matching event(s)."));
+        for event in rows.into_iter().flatten().rev().take(12) {
+            text.push_str(&format!(
+                "\n#{} {}: {}",
+                event["sequence"],
+                event["id"].as_str().unwrap_or(""),
+                event["action"].as_str().unwrap_or("")
+            ));
+        }
+        if count > 12 {
+            text.push_str("\nOlder events omitted from view.");
+        }
+        text
+    }
+    fn phase_notice(&mut self, message: String) {
+        if self.notices.len() == 32 {
+            self.notices.pop_front();
+        }
+        self.notices.push_back(message);
+    }
+    pub fn next_phase(&mut self) -> Option<String> {
+        self.notices.pop_front()
     }
     pub fn clear_selection(&mut self) {
         self.selection = None;

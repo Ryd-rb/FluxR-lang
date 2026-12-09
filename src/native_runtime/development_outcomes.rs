@@ -46,6 +46,10 @@ impl Outcomes {
         }
     }
 
+    pub fn show_latest(&mut self) {
+        self.selected = (!self.entries.is_empty()).then_some(0);
+        self.page = 0;
+    }
     pub fn close_view(&mut self) {
         self.selected = None;
         self.page = 0;
@@ -75,7 +79,10 @@ impl Outcomes {
         if self.entries.is_empty() {
             return false;
         }
-        if pressed && Self::button().contains(point) {
+        if (pressed && Self::button().contains(point))
+            || (is_key_pressed(KeyCode::H)
+                && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)))
+        {
             self.selected = if self.selected.is_none() {
                 Some(0)
             } else {
