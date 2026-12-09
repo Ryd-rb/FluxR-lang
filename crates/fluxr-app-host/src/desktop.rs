@@ -456,7 +456,7 @@ pub(super) fn run(app: Arc<Mutex<App>>, view: Option<&str>) -> Result<()> {
 
 #[cfg(fluxr_dev_overlay)]
 enum PreviewOrigin {
-    Inbox(fluxr::dev_overlay::Delivery),
+    Inbox(Box<fluxr::dev_overlay::Delivery>),
     Editor { previous: String },
     Reload { request: u64 },
 }
@@ -858,7 +858,7 @@ impl Desktop {
         if let Err((job, error)) = result {
             let message = error.message.clone();
             if let PreviewOrigin::Inbox(d) = job.origin {
-                let _ = self.development.session.finish_candidate(d, Err(error));
+                let _ = self.development.session.finish_candidate(*d, Err(error));
             }
             bail!(message)
         }
@@ -953,7 +953,7 @@ impl Desktop {
         })();
         self.development.prep.settle();
         let status = match job.origin {
-            PreviewOrigin::Inbox(d) => self.development.session.finish_candidate(d, result),
+            PreviewOrigin::Inbox(d) => self.development.session.finish_candidate(*d, result),
             PreviewOrigin::Reload { request } => {
                 if load.is_none() {
                     load = Some(json!({"request":request,"path":job.path}));
@@ -1011,7 +1011,7 @@ impl Desktop {
                     })
                 };
                 if let Some((path, source)) = parsed {
-                    self.start_preview(path, Some(source), PreviewOrigin::Inbox(d))
+                    self.start_preview(path, Some(source), PreviewOrigin::Inbox(Box::new(d)))
                         .map_or_else(|e| e.to_string(), |_| "Preparing agent preview".into())
                 } else {
                     let error = Problem::new(
@@ -1032,10 +1032,10 @@ impl Desktop {
             && let PreviewOrigin::Inbox(d) = job.origin
         {
             use fluxr::dev_overlay::protocol::*;
-            let _ = self
-                .development
-                .session
-                .finish_candidate(d, Err(Problem::new(ErrorCode::Cancelled, "Desktop closed")));
+            let _ = self.development.session.finish_candidate(
+                *d,
+                Err(Problem::new(ErrorCode::Cancelled, "Desktop closed")),
+            );
         }
     }
 }

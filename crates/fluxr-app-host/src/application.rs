@@ -211,13 +211,12 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
         let mut worker = Worker::default();
         let (entered, started) = sync_channel(0);
         let (release, gate) = sync_channel(0);
-        let text = source;
         worker
             .start(1_u64, move |_| {
                 entered.send(()).unwrap();
                 gate.recv().unwrap();
                 capture
-                    .prepare("sample.fluxr", Some(&text))
+                    .prepare("sample.fluxr", Some(source))
                     .map_err(|e| Problem::new(ErrorCode::Validation, &e.to_string()))
             })
             .map_err(|(_, p)| anyhow::anyhow!(p.message))?;
@@ -249,7 +248,7 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
             .to_string()
             .contains("stale_code")
         );
-        let candidate = live.dev_capture().prepare("sample.fluxr", Some(&source))?;
+        let candidate = live.dev_capture().prepare("sample.fluxr", Some(source))?;
         let fence = Fence::default();
         let old = live.dev_source("sample.fluxr")?;
         assert!(
