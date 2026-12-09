@@ -374,8 +374,17 @@ fn active_overlay_step_presents_the_controlled_world_without_an_extra_tick() {
                     assert_eq!(sim.world().pin().world_id, before.world_id);
                     assert_eq!(sim.world().tick(), 1);
                     let rng = sim.rng();
+                    let started = std::time::Instant::now();
                     sim.present(&mut effects).unwrap();
+                    let submitted = std::time::Instant::now();
                     macroquad::prelude::next_frame().await;
+                    if std::env::var_os("FLUXR_OVERLAY_MEASURE").is_some() {
+                        println!(
+                            "OVERLAY_PRESENT_NS {} {}",
+                            submitted.duration_since(started).as_nanos(),
+                            submitted.elapsed().as_nanos()
+                        );
+                    }
                     assert_eq!((sim.world().tick(), sim.rng()), (1, rng));
                     sim.swap_presentation(&mut saved);
                 })

@@ -348,9 +348,10 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
         let thread = std::thread::spawn(move || {
             wait.recv_timeout(timeout).unwrap();
             let pinned = outside.active().unwrap();
+            let started = std::time::Instant::now();
             assert!(pinned.cancel());
             resume.send(()).unwrap();
-            pinned
+            (pinned, started)
         });
         let aggregate = json!(
             "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<50000) SELECT sum(single_line(i)) FROM n"
@@ -360,8 +361,15 @@ pub message 1 arg uint uint ret host asset uint 1 uint host text uint 1 list uin
                 app.invoke("view", aggregate)
             })
             .unwrap_err();
+        let owner_returned = std::time::Instant::now();
         assert!(err.to_string().contains("cancelled"), "{err}");
-        let old_attempt = thread.join().unwrap();
+        let (old_attempt, cancel_started) = thread.join().unwrap();
+        if std::env::var_os("FLUXR_OVERLAY_MEASURE").is_some() {
+            println!(
+                "OVERLAY_CANCEL_NS {}",
+                owner_returned.duration_since(cancel_started).as_nanos()
+            );
+        }
         assert!(control.active().is_none());
         assert!(app.db.is_autocommit());
         assert_eq!(app.dev_source("sample.fluxr")?, source);
