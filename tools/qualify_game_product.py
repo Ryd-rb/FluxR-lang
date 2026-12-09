@@ -84,11 +84,21 @@ def source_inventory():
 def bounded(command, log, *, timeout=600, limit=33554432, env=None):
     """Reuse FLX-007's bounded drain, private temp and process-tree cleanup."""
     from unittest.mock import patch
-    from verify_checkout import Check, run_check
+    import verify_checkout as verifier
     command = tuple(map(str, command))
-    with patch.dict(os.environ, env or {}):
-        result = run_check(Check(Path(log).stem, command, "complete_product_fixture"),
-                           ROOT, Path(log), timeout, limit)
+    original = verifier.subprocess.Popen
+    def launch(*args, **kwargs):
+        # Never clear/restore process-global os.environ. On Windows restoring an
+        # empty value can delete it from the native environment (notably injected
+        # GIT_CONFIG_VALUE_n). Preserve the verifier's private temp directories.
+        private = kwargs.get("env") or dict(os.environ)
+        environment = dict(env or private)
+        environment.update({key: private[key] for key in ("TMPDIR", "TMP", "TEMP") if key in private})
+        kwargs["env"] = environment
+        return original(*args, **kwargs)
+    with patch.object(verifier.subprocess, "Popen", launch):
+        result = verifier.run_check(verifier.Check(Path(log).stem, command, "complete_product_fixture"),
+                                    ROOT, Path(log), timeout, limit)
     terminal = result["terminal"]
     if terminal in {"passed", "failed"} and result["exit_code"] is not None:
         terminal = "exited"

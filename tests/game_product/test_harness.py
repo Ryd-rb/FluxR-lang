@@ -142,6 +142,13 @@ class Harness(unittest.TestCase):
                 with self.assertRaises(ValueError):require_process(row)
         self.assertEqual(row["terminal"],"output_limit")
 
+    def test_scoped_child_environment_preserves_empty_parent_values(self):
+        before=dict(os.environ)
+        row=bounded([sys.executable,"-B","-c","import os; assert os.environ['PRODUCT_FIXTURE_ONLY']=='yes'; assert os.environ['PRODUCT_EMPTY_VALUE']==''"],
+                    self.directory/"environment.log",env=dict(os.environ,PRODUCT_FIXTURE_ONLY="yes",PRODUCT_EMPTY_VALUE=""))
+        require_process(row)
+        self.assertEqual(dict(os.environ),before)
+
     def test_downstream_cli_failure_is_nonzero(self):
         # A standalone CI step really exits nonzero for missing/false records.
         path=self.directory / "product.json";write(path,dict(status="passed"))
