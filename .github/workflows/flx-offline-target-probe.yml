@@ -1,0 +1,45 @@
+name: Offline Windows target availability
+on:
+  push:
+    branches:
+      - 'ci/fluxr-pack/FLX-026-probe-*'
+permissions: {}
+jobs:
+  target:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Inspect the disposable Windows runner
+        shell: pwsh
+        run: |
+          Get-ComputerInfo -Property WindowsProductName,OsVersion,OsBuildNumber
+          Get-PSDrive C | Select-Object Name,Free
+          docker version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          docker info --format '{{.OSType}} {{.OperatingSystem}}'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.ID}}'
+          docker network ls
+      - name: Admit the unmodified Windows base image
+        shell: pwsh
+        run: |
+          $baseImage = 'mcr.microsoft.com/windows/servercore:ltsc2025'
+          docker pull $baseImage
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          docker image inspect $baseImage --format '{{.Id}} {{.Os}} {{.Architecture}} {{.RepoDigests}}'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Boot the isolated target with no checkout or mounted tools
+        shell: pwsh
+        run: |
+          $probe = @'
+          $ErrorActionPreference = 'Stop'
+          $tools = @(Get-Command cargo,rustc,python,python3,py -ErrorAction SilentlyContinue)
+          $paths = @('C:\a','C:\repo','C:\.cargo',"$env:USERPROFILE\.cargo","$env:USERPROFILE\.rustup","$env:LOCALAPPDATA\Programs\Python")
+          $present = @($paths | Where-Object { Test-Path -LiteralPath $_ })
+          $adapters = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.OperationalStatus -eq 'Up' -and $_.NetworkInterfaceType -ne 'Loopback' })
+          [pscustomobject]@{OS=[Environment]::OSVersion.Version.ToString();tools=@($tools.Name);developmentLocations=$present;activeExternalInterfaces=@($adapters.Name)} | ConvertTo-Json -Compress
+          if ($tools.Count -or $present.Count -or $adapters.Count) { exit 1 }
+          '@
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
+          docker run --rm --network none mcr.microsoft.com/windows/servercore:ltsc2025 powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded
+          exit $LASTEXITCODE
