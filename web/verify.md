@@ -67,7 +67,9 @@ Cargo profiles.
 The browser gate starts a private OverlayServer. Chromium uses keyboard selection
 and submits a report, observes rejection and a successful checked preview,
 retries a lost acknowledgement, reopens a draft at 360×320 and reloads the
-application. The gate checks generation, presented revision, actual server
+application. A second embedding fixture cancels a real touch drag, restores DOM focus,
+commits text through Chromium IME composition, disposes a delayed settings request,
+and remounts on the same document. The gate checks generation, presented revision, actual server
 expiration and reattachment. It records browser version and protocol evidence.
 Unobserved human IME, touch, screen reader and handheld behavior require device
 qualification. A host run records the current OS. Retain both Windows and Linux

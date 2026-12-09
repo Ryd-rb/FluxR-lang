@@ -112,6 +112,16 @@ async function main() {
         await page.keyboard.press('Enter');
         const note=page.locator('dialog textarea');
         await note.pressSequentially('draft retained');
+        for (const selector of ['dialog .send','dialog .close']) {
+            await focusByTab(page,selector);
+            // Browser focus scrolls its containing form; verify the action's
+            // actual client hit point inside the reduced visual viewport.
+            assert.ok(await page.locator(selector).evaluate(node => {
+                const r=node.getBoundingClientRect();
+                const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+                return node===hit || node.contains(hit);
+            }),selector+' clipped at 360x320');
+        }
         await page.keyboard.press('Escape');
         await modal.waitFor({state:'hidden'});
         await page.keyboard.press('F12');
@@ -135,11 +145,12 @@ async function main() {
         }
         assert.equal(closedStatus,410);
         assert.deepEqual(errors,[]);
+        const lifecycle = await require('./overlay_browser_lifecycle.cjs')(browser, base);
         console.log(JSON.stringify({browser:browser.version(),engine:'Chromium',headless:true,
             report:report.report,session:activity.session,selection:report.annotation.components.map(c=>c.id),
             afterSend:'dialog closed and scene resumed',rejected,accepted,stale,staleCode:staleReceipt.error.code,phase:retries[0].phase,
             receiptTransmissions:retries.length,revisionBefore:before.revision,revisionAfter:after.revision,
-            presented:after.presented,retainedDraft:true,reattachedDialogs:1,closedStatus,unloadObserver:unload,pageErrors:errors}));
+            presented:after.presented,retainedDraft:true,narrowActionsReachable:true,reattachedDialogs:1,closedStatus,lifecycle,unloadObserver:unload,pageErrors:errors}));
     } finally {await browser.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
