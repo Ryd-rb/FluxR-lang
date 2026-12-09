@@ -1,0 +1,92 @@
+schema = "fluxr-game-agent-benchmark-v1"
+source = "a0c2c6a0442879bbfe9b0a1eadb852df9e8549a5"
+package_sha256 = "f9d29db8443ed8db30e246eca3d1c4cd7af70ddb12d8f883586011158eb23f0a"
+host_sha256 = "2624e5aecafb8bcba73d463b7288427c1ce8d006ed7ac133c67738ce8fe393c0"
+native_identity = "c87591514f7b3aa58711f9f4b63d76f0e468f51c6b87acb766751341c1cdd9ac"
+qualification_source = "57137ff80d12b6382ac0eb589ad9258fae80a355"
+game_sha256 = "4f55ecb53e4156cca0d60f38a5d35e771d7b511ebbf30736d8c6cc7bf9a4658a"
+evaluator_seed_commitment = "eb5fa93630dcd669e753a6d8e1db11717a6e964736fe4291894c2964495e460b"
+model = "gpt-6.1-sol"
+effort = "high"
+provider = "Codex desktop; actual model identity and usage retained when exposed"
+tokenizer = "unknown unless provider exposes actual identity"
+episode_seconds = 1200
+aggregate_author_seconds = 1200
+max_submissions_per_role = 2
+max_submission_bytes = 32768
+request_seconds = 30
+execution_seconds = 180
+memory_bytes = 2147483648
+cpus = 2
+process_profile = "one trusted packaged host; no candidate process-launch operation"
+network = "none"
+user = "ContainerUser"
+image = "mcr.microsoft.com/windows/servercore@sha256:38d61956eefb7902210f85f77ccb4b5f8a9d31ee31dba75191db0207a3ba2e55"
+rust_control = "unavailable: no equivalent qualified native Relay Yard edit/build/run implementation; FLX-025 native host checks are not a matched authoring control"
+denominator = "four scheduled complete suites, each requiring all six workload checks; workload checks are not separate throughput tasks"
+order_policy = "Seeded public commitment determines first mode. Counterbalanced waves: cold multi/single, then warm single/multi. Independent containers per trial; launch order below, dispatch may overlap within a wave. Queue and intervention time included."
+warm_policy = "Fresh host in every trial. Warm condition first executes eight baseline ticks in a disposable world, destroys it, then starts the measured baseline world. OS page-cache coldness is uncontrolled and never claimed."
+attempt_policy = "Two immutable submissions per role, including invalid/failed submissions. Deadline or missing role is incomplete. No post-deadline retry or exclusion. All four trials remain in denominator."
+heldout_policy = "Independent coordinator retains seed and generated expected assertions outside author environments and candidate mounts. Freeze derivation in evaluator-contract.md before dispatch. Reveal inputs to host only after immutable submission."
+prior_experience = "Four existing FLX-027 authors; known prior game exposure, unequal role familiarity and repeated multi roles confound causal speedup. Feasibility sample only."
+
+[[trials]]
+id = "T1"
+wave = 1
+mode = "multi"
+cache = "cold"
+participants = ["P1", "P2"]
+roles = ["A", "B"]
+author_seconds_each = 600
+
+[[trials]]
+id = "T2"
+wave = 1
+mode = "single"
+cache = "cold"
+participants = ["P3"]
+roles = ["AB"]
+author_seconds_each = 1200
+
+[[trials]]
+id = "T3"
+wave = 2
+mode = "single"
+cache = "warm"
+participants = ["P4"]
+roles = ["AB"]
+author_seconds_each = 1200
+
+[[trials]]
+id = "T4"
+wave = 2
+mode = "multi"
+cache = "warm"
+participants = ["P2", "P1"]
+roles = ["A", "B"]
+author_seconds_each = 600
+
+[[workloads]]
+id = "camera"
+role = "A"
+request = "Make the camera follow half the player translation on x/z in both eye and target, retain eye height 13, z offset 11, up/near/far, and use fov 1.05."
+[[workloads]]
+id = "enemy"
+role = "A"
+request = "Change enemy_attack to a 24-tick attack interval; retain checked enemy movement/damage behavior."
+[[workloads]]
+id = "bug_repair"
+role = "A"
+request = "The runner injects heal_amount = -4 before the task. Repair it to heal three health, preserving the game's cap and one-use pickup behavior."
+[[workloads]]
+id = "stateful_reload"
+role = "B"
+request = "Change cooldown to 14 without resetting the initialized player's handles, health, score, inventory, scene or tick. Show first affected tick under the new revision."
+[[workloads]]
+id = "asset"
+role = "B"
+request = "Replace logical audio asset 7 by existing licensed cue-6.wav through bounded asset publication; preserve the host process and logical state."
+[[workloads]]
+id = "disjoint_conflicting"
+role = "AB"
+request = "Both A and B propose player_speed = 0.20 alongside their disjoint edits from one base. Prepare both before publishing A, require B's explicit stale conflict, then rebase B once. Single author supplies both role objects and undergoes the identical barrier."
