@@ -1,4 +1,5 @@
 import { DevelopmentOverlay } from '/pkg/fluxr.js';
+import { BrowserPreviewSession } from './session-v2.js';
 
 const endpoint = '/__fluxr/';
 function noteBudget(draft, limit) {
@@ -29,12 +30,18 @@ async function api(path, body) {
                   body: JSON.stringify(body),
               },
     );
-    if (!response.ok) throw Error(await response.text());
+    if (!response.ok) {
+        const error = Error(await response.text());
+        error.status = response.status;
+        throw error;
+    }
     return response.status === 204 ? null : response.json();
 }
 
 // Call from a development entry after initializing FluxR WASM. The host owns its clock and checked publication boundary.
-export async function attachOverlay({ setPaused, apply, components, instructions }) {
+export async function attachOverlay({ setPaused, apply, components, instructions, protocol = 1,
+    capabilities, snapshot, present }) {
+    if (protocol !== 1 && protocol !== 2) throw Error('Unsupported development protocol');
     const vm = new DevelopmentOverlay(JSON.stringify(await api('config')));
     const config = JSON.parse(vm.settings());
     const modal = document.createElement('dialog');
@@ -65,6 +72,14 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         composing = false,
         previousFocus,
         frozen = [];
+    let captured, reportDraft, polling = false;
+    if (protocol === 2 && (typeof snapshot !== 'function' || typeof apply !== 'function'))
+        throw Error('V2 requires admitted snapshot and checked compare-and-apply callbacks');
+    const v2 = protocol === 2 ? await BrowserPreviewSession.connect({ vm, api, capabilities,
+        snapshot, apply, present,
+        observe: async () => { if (vm.paused()) frozen = await components(); },
+        onWarning: message => { status.textContent = 'Preview activated; observation warning: ' + message; },
+    }) : null;
     function updateNoteBudget() {
         const result = noteBudget(note.value, config.note_limit);
         budget.textContent = `${result.bytes}/${config.note_limit} UTF-8 bytes` +
@@ -100,9 +115,16 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         const paused = vm.toggle();
         setPaused(paused);
         if (paused) {
+            if (v2) {
+                const viewport = { width: globalThis.innerWidth ?? 0, height: globalThis.innerHeight ?? 0,
+                    device_scale: globalThis.devicePixelRatio ?? 1 };
+                try {
+                    captured = Promise.resolve(snapshot()).then(value => ({ value: { ...value, viewport } }), error => ({ error }));
+                } catch (error) { captured = Promise.resolve({ error }); }
+            }
             previousFocus = document.activeElement;
-            frozen = components();
-            status.textContent = 'Drag an area';
+            frozen = JSON.parse(JSON.stringify(components()));
+            status.textContent = v2 ? 'Drag an area · revision-pinned previews' : 'Drag an area · legacy unpinned previews';
             note.hidden = send.hidden = region.hidden = true;
             target = 'app';
             activePointer = null;
@@ -180,6 +202,12 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     };
     let receipt;
     async function poll() {
+        if (v2) {
+            try { await v2.poll(); }
+            catch (error) { status.textContent = diagnostic(error, 'Browser preview delivery failed'); }
+            if (!v2.expired) setTimeout(poll, config.poll_ms);
+            return;
+        }
         try {
             if (!receipt) {
                 const patch = await api(session + '/preview');
@@ -244,12 +272,22 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 )
                     vm.event(c.id, c.event);
             }
-            const report = JSON.parse(vm.report(validation.canonical, JSON.stringify(parts), target));
-            const reply = await api('report', { session, report, app: location.pathname, instructions });
-            const first = !session;
-            session = reply.session;
-            if (first) setTimeout(poll, config.poll_ms);
-            if (note.value === draft) note.value = '';
+            if (v2) {
+                const capture = v2.pendingReport ? { value: {} } : await captured;
+                if (!capture || capture.error) throw capture?.error ?? Error('Pause to capture an admitted report base');
+                if (!v2.pendingReport) reportDraft = draft;
+                await v2.report(validation.canonical, parts, target, capture.value);
+                if (!polling) { polling = true; setTimeout(poll, config.poll_ms); }
+                if (note.value === reportDraft) note.value = '';
+                reportDraft = undefined;
+            } else {
+                const report = JSON.parse(vm.report(validation.canonical, JSON.stringify(parts), target));
+                const reply = await api('report', { session, report, app: location.pathname, instructions });
+                const first = !session;
+                session = reply.session;
+                if (first) setTimeout(poll, config.poll_ms);
+                if (note.value === draft) note.value = '';
+            }
             sending = false;
             toggle();
         } catch (e) {

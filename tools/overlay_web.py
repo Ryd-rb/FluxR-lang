@@ -9,6 +9,12 @@ import secrets
 import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
+try:
+    from . import overlay_protocol
+    from .overlay_web_v2 import BridgeError, V2Bridge
+except ImportError:
+    import overlay_protocol
+    from overlay_web_v2 import BridgeError, V2Bridge
 
 ASSETS = Path(__file__).with_name("dev-overlay")
 LIMIT = 1024 * 1024
@@ -38,6 +44,7 @@ class OverlayServer(HTTPServer):
         self.config = config
         self.demo = demo
         self.sessions = {}
+        self.v2 = V2Bridge(self.root, self.web, publish)
         super().__init__(("127.0.0.1", port), Handler)
 
 
@@ -76,7 +83,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/__fluxr/config":
             self.json(self.server.config)
             return
-        if path.startswith("/__fluxr/") and path != "/__fluxr/overlay.js":
+        if path.startswith("/__fluxr/v2/"):
+            try:
+                match = re.fullmatch(r"/__fluxr/v2/(session-[a-f0-9]{32})/(preview|activity)", path)
+                if not match:
+                    self.send(404)
+                    return
+                result = (self.server.v2.preview(match[1]) if match[2] == "preview"
+                          else self.server.v2.activity(match[1]))
+                self.send(204 if result is None else 200,
+                          b"" if result is None else overlay_protocol.encoded(result))
+            except BridgeError as err:
+                self.send(err.status, overlay_protocol.encoded({"code": err.code, "message": str(err)}))
+            except (ValueError, KeyError, TypeError, UnicodeError, OverflowError) as err:
+                self.send(400, str(err).encode(), "text/plain")
+            except OSError as err:
+                self.send(500, str(err).encode(), "text/plain")
+            return
+        if path.startswith("/__fluxr/") and path not in ("/__fluxr/overlay.js", "/__fluxr/session-v2.js"):
             match = re.fullmatch(r"/__fluxr/(session-[a-f0-9]{32})/preview", path)
             session = self.server.sessions.get(match[1]) if match else None
             if session is None:
@@ -102,8 +126,8 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as err:
                 self.send(500, str(err).encode(), "text/plain")
             return
-        if path == "/__fluxr/overlay.js":
-            source = ASSETS / "overlay.js"
+        if path in ("/__fluxr/overlay.js", "/__fluxr/session-v2.js"):
+            source = ASSETS / path.rsplit("/", 1)[1]
         elif path == "/playback.js" and self.server.demo:
             source = ASSETS / "playback.js"
         else:
@@ -128,9 +152,25 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != "application/json":
                 raise ValueError("Expected JSON")
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= LIMIT:
+            versioned = self.path.startswith("/__fluxr/v2/")
+            if not 0 < length <= (overlay_protocol.MAX_WIRE if versioned else LIMIT):
                 raise ValueError("Invalid request length")
-            body = json.loads(self.rfile.read(length))
+            raw = self.rfile.read(length)
+            if versioned:
+                body = overlay_protocol.decode(raw)
+                if self.path == "/__fluxr/v2/session":
+                    result = self.server.v2.open(body)
+                else:
+                    match = re.fullmatch(r"/__fluxr/v2/(session-[a-f0-9]{32})/(report|preview|receipt)", self.path)
+                    if not match:
+                        self.send(404)
+                        return
+                    action = {"report": self.server.v2.report, "preview": self.server.v2.admit,
+                              "receipt": self.server.v2.receipt}[match[2]]
+                    result = action(match[1], body)
+                self.send(200, overlay_protocol.encoded(result))
+                return
+            body = json.loads(raw)
             if self.path == "/__fluxr/report":
                 self.report(body)
                 return
@@ -139,6 +179,8 @@ class Handler(BaseHTTPRequestHandler):
             if session is None:
                 self.send(404)
                 return
+            if "schema" in body:
+                raise ValueError("Expected v1 receipt; explicitly negotiate v2")
             attempt = session["attempt"]
             if body["attempt"] == attempt:
                 if type(body["accepted"]) is not bool:
@@ -147,7 +189,9 @@ class Handler(BaseHTTPRequestHandler):
             elif body["attempt"] != attempt - 1:
                 raise ValueError("Stale receipt")
             self.send(204)
-        except (ValueError, KeyError, TypeError) as err:
+        except BridgeError as err:
+            self.send(err.status, overlay_protocol.encoded({"code": err.code, "message": str(err)}))
+        except (ValueError, KeyError, TypeError, UnicodeError, OverflowError) as err:
             self.send(400, str(err).encode(), "text/plain")
         except OSError as err:
             self.send(500, str(err).encode(), "text/plain")
@@ -167,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
         n = session["reports"] + 1
         report.update(host="web", app=body["app"], app_root=str(self.server.web), preview={
             "directory": str(directory), "next_file": f"preview-{session['attempt']}.fluxr",
-            "format": body["instructions"],
+            "format": body["instructions"], "guarantee": "legacy_unpinned",
             "delivery": "Write a temporary file here and rename it to next_file. Read receipt-N.json for the outcome and the next filename."})
         if new_session:
             directory.mkdir(parents=True)

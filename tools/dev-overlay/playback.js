@@ -18,13 +18,31 @@ export function startPlayback(render) {
     }
     requestAnimationFrame(frame);
     attachOverlay({
+        protocol: 2,
+        capabilities: {
+            schema: 'fluxr-development-capabilities-v2', host: 'browser-scene-editor', versions: [1, 2],
+            payload_formats: ['scene_source'], source_inspection: true, state_observation: false,
+            stepping: false, replay: false, checkpoints: false, restore_code: false, restore_state: false,
+            cancellation: false, max_payload_bytes: 1048576, max_reports: 64, max_receipts: 64,
+        },
+        async snapshot() {
+            const captured = window.sceneEditor.identity();
+            return { ...await captured, clock: painted ?? 0 };
+        },
         setPaused(value) {
             paused = value;
         },
-        apply(source) {
+        apply(source, request) {
+            if (request) return window.sceneEditor.preview(source, request);
             if (!window.sceneEditor.edit('text', source))
                 throw Error(document.querySelector('#status').textContent);
             render(painted ?? 0);
+        },
+        present(activation) {
+            if (window.sceneEditor.inspect().revision !== activation.code.generation) return null;
+            render(painted ?? 0);
+            const observed = window.sceneEditor.inspect();
+            return observed.presented === activation.code.generation ? observed.presentation : null;
         },
         components() {
             const scene = window.sceneEditor?.inspect(painted ?? 0);

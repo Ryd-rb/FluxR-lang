@@ -7,6 +7,7 @@ const { test } = require('node:test');
 
 const source = fs.readFileSync(path.join(__dirname, '../dev-overlay/overlay.js'), 'utf8')
     .replace("import { DevelopmentOverlay } from '/pkg/fluxr.js';", '')
+    .replace("import { BrowserPreviewSession } from './session-v2.js';", '')
     .replace('export async function attachOverlay', 'async function attachOverlay');
 
 function deferred() {

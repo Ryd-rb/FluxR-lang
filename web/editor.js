@@ -13,6 +13,38 @@ let revision = 0;
 let presented = 0;
 let frames = 0;
 let timer;
+let compilerDigest;
+
+async function sha256(bytes) {
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+        value => value.toString(16).padStart(2, '0')).join('');
+}
+
+async function identity() {
+    // Capture synchronously before hashing so every field describes one admitted scene.
+    const generation = revision;
+    const source = active.text();
+    const presentation = presented === generation ? `scene-${generation}-frame-${frames}` : null;
+    const frame = frames;
+    const source_sha256 = await sha256(new TextEncoder().encode(source));
+    return { code: { generation, source_sha256, native_digest: compilerDigest,
+        compiler_sha256: compilerDigest }, module: null, state_revision: null, presentation, frame };
+}
+
+async function preview(source, request) {
+    const base = await identity();
+    if (!['generation', 'source_sha256', 'native_digest', 'compiler_sha256'].every(key => base.code[key] === request.expected_code[key])
+        || revision !== base.code.generation) {
+        const error = Error('Report code revision is no longer current');
+        error.code = 'stale_code';
+        throw error;
+    }
+    if (request.payload_format !== 'scene_source' || request.module !== null || request.state.policy !== 'code_independent')
+        throw Error('Scene editor supports code-independent scene source only');
+    // No await occurs between the final revision fence and checked publication.
+    if (!edit('text', source)) throw Error(status.textContent);
+    return { code: (await identity()).code };
+}
 
 function edit(format, source) {
     const timing = telemetryReloadEnabled() ? performance.now() : null;
@@ -66,10 +98,14 @@ const render = (time) => {
 };
 
 try {
-    await init();
+    const wasm = await fetch(new URL('./pkg/fluxr_bg.wasm', import.meta.url));
+    if (!wasm.ok) throw Error('Cannot load the matching scene compiler WASM');
+    const wasmBytes = await wasm.arrayBuffer();
+    compilerDigest = await sha256(wasmBytes);
+    // The producer/native pin hashes the exact module bytes passed to initialization.
+    await init({ module_or_path: wasmBytes });
     const response = await fetch('./well.fluxr');
     if (!response.ok || !edit('text', await response.text())) throw new Error('Example scene failed');
-    startPlayback(render);
     for (const [format, input] of Object.entries(fields)) {
         input.addEventListener('input', () => {
             clearTimeout(timer);
@@ -78,7 +114,11 @@ try {
     }
     window.sceneEditor = {
         edit,
-        inspect: (time = 0) => ({ revision, presented, frames, value: activeTrack.sample(time) }),
+        preview,
+        identity,
+        source: () => active.text(),
+        inspect: (time = 0) => ({ revision, presented, frames, value: activeTrack.sample(time),
+            presentation: presented === revision ? `scene-${revision}-frame-${frames}` : null }),
         encode: () => Array.from(active.encode()),
         replay: (assertions) => active.replay(assertions),
         telemetry: {
@@ -86,6 +126,7 @@ try {
             snapshot: () => JSON.parse(telemetrySnapshot()),
         },
     };
+    startPlayback(render);
 } catch (error) {
     status.dataset.error = 'true';
     status.textContent = error.message;
