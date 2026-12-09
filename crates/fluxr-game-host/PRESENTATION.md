@@ -50,6 +50,8 @@ another scheduler or invoke Cargo/rustc.
 `game_asset_lookup(asset_id: uint) -> Asset` is an additive generated Snapshot
 service. It returns the actual committed handle in this captured world, or a
 typed failure. Lookup does not launch a job, read a file or create a device.
+Each world generation retains immutable handle/format metadata; historical
+evaluation keeps that catalog after live replacement, rollback or fork.
 The existing generated `game_audio_play(asset: Asset, gain: float) -> Ticket`
 stages a short cue. Gain must be finite and in [0,1]. Handle validation rejects
 absent, stale, foreign and wrong-format resources. Initializers cannot emit

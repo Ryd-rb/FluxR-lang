@@ -104,6 +104,10 @@ impl Services {
         world: &crate::WorldGeneration,
         input: Option<([f32; 4], crate::input::InputSnapshot)>,
     ) -> Result<()> {
+        // Historical previews use their captured handle/format metadata, even
+        // after a live asset replacement. The following begin opens a fresh
+        // reversible transaction and cannot route a prior committed batch.
+        self.presentation.configure(world.asset_catalog.clone());
         if world.writable {
             let (axes, snapshot) = input.unwrap_or((self.input, self.input_snapshot.clone()));
             let generation =

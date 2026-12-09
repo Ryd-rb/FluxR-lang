@@ -137,7 +137,7 @@ pub(crate) struct Batch {
 /// One evaluation's bounded reversible native service root. No Sound, GPU data,
 /// file path, worker, or OS device is reachable from checked callbacks.
 pub(crate) struct Transaction {
-    catalog: Catalog,
+    catalog: Arc<Catalog>,
     pending: Vec<Cue>,
     tickets: Arena<()>,
     live_tickets: Vec<Handle>,
@@ -149,7 +149,7 @@ pub(crate) struct Transaction {
 impl Transaction {
     pub fn new(owner: Owner) -> Result<Self> {
         Ok(Self {
-            catalog: Catalog::default(),
+            catalog: Arc::new(Catalog::default()),
             pending: vec![],
             tickets: Arena::new(owner, MAX_CUES).map_err(Fault::api)?,
             live_tickets: vec![],
@@ -159,7 +159,7 @@ impl Transaction {
             ledger: Arc::new(Mutex::new(Ledger::default())),
         })
     }
-    pub fn configure(&mut self, catalog: Catalog) {
+    pub fn configure(&mut self, catalog: Arc<Catalog>) {
         self.catalog = catalog;
         self.discard();
     }
@@ -575,7 +575,7 @@ mod tests {
         let mut assets = Arena::new(owner(), 1).unwrap();
         let handle = assets.insert(Kind::Asset, 1, ()).unwrap();
         let mut transaction = Transaction::new(owner()).unwrap();
-        transaction.configure(Catalog {
+        transaction.configure(Arc::new(Catalog {
             entries: BTreeMap::from([(
                 1,
                 Entry {
@@ -583,7 +583,7 @@ mod tests {
                     format: Format::Audio,
                 },
             )]),
-        });
+        }));
         use fluxr::structured::Value;
         let args = [Value::U64(handle.to_wire()), Value::F32(0f32.to_bits())];
         assert_eq!(
@@ -631,5 +631,144 @@ mod tests {
         }
         assert!(ledger.lock().unwrap().reserve(1).is_err());
         assert_eq!(ledger.lock().unwrap().watermark(), MAX_EFFECTS as u64);
+    }
+
+    #[test]
+    fn retained_evaluation_keeps_captured_handles_and_formats_after_real_replacement() {
+        use fluxr::structured::Value;
+        let root = std::path::PathBuf::from(std::env::var_os("FLUXR_GAME_TEST_ROOT").unwrap())
+            .join(format!("catalog-snapshot-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(
+            root.join("game.fluxr"),
+            include_bytes!("../examples/minimal/game.fluxr"),
+        )
+        .unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../examples/minimal/game.json")).unwrap();
+        manifest["required_capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push("assets.catalog".into());
+        std::fs::write(
+            root.join("game.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(root.join("assets/catalog.json"), br#"{"schema":"fluxr-game-assets-v1","resources":["unit-box"],"imports":{"1":{"path":"cue.wav","format":"Audio","semantic":true}}}"#).unwrap();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend(40u32.to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(3u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(44100u32.to_le_bytes());
+        wav.extend((44100u32 * 4).to_le_bytes());
+        wav.extend(4u16.to_le_bytes());
+        wav.extend(32u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(4u32.to_le_bytes());
+        wav.extend(0.1f32.to_le_bytes());
+        std::fs::write(root.join("assets/cue.wav"), wav).unwrap();
+        let mut host = crate::Host::new();
+        let mut game = host.load(&root.join("game.json")).unwrap();
+        let historical = game.world.clone();
+        let old = historical.asset_catalog.lookup(1).unwrap();
+        let data: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
+        let mut doc = serde_json::to_vec(&serde_json::json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]})).unwrap();
+        while doc.len() % 4 != 0 {
+            doc.push(b' ');
+        }
+        let mut glb = b"glTF".to_vec();
+        glb.extend(2u32.to_le_bytes());
+        glb.extend(((28 + doc.len() + data.len()) as u32).to_le_bytes());
+        glb.extend((doc.len() as u32).to_le_bytes());
+        glb.extend(b"JSON");
+        glb.extend(doc);
+        glb.extend((data.len() as u32).to_le_bytes());
+        glb.extend(b"BIN\0");
+        glb.extend(data);
+        std::fs::write(root.join("assets/model.glb"), glb).unwrap();
+        let mut provider = Assets::new(
+            game.asset_owner().clone(),
+            root.join("assets"),
+            Default::default(),
+            false,
+        )
+        .unwrap();
+        let ticket = provider
+            .request(
+                1,
+                crate::assets::Source {
+                    path: "model.glb".into(),
+                    format: Format::Glb,
+                    clips: vec![],
+                    anchors: vec![],
+                    semantic: true,
+                },
+            )
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            provider.publish_cpu_boundary().unwrap();
+            let receipt = provider.receipt(ticket).unwrap();
+            if receipt.status != crate::assets::Status::Loading {
+                assert_eq!(receipt.status, crate::assets::Status::Ready, "{receipt:?}");
+                break;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        provider.release_ticket(ticket).unwrap();
+        game.admit_assets(&mut provider).unwrap();
+        let fresh = game.world.asset_catalog.lookup(1).unwrap();
+        assert_ne!(old, fresh);
+        let mut services = game.services.lock().unwrap();
+        services.begin_evaluation(&historical, None).unwrap();
+        assert_eq!(
+            services
+                .presentation
+                .invoke("game_asset_lookup", &[Value::U64(1)])
+                .unwrap(),
+            Value::U64(old.to_wire())
+        );
+        services
+            .presentation
+            .invoke(
+                "game_audio_play",
+                &[Value::U64(old.to_wire()), Value::F32(0f32.to_bits())],
+            )
+            .unwrap();
+        services.discard_native_transaction();
+        services.begin_evaluation(&game.world, None).unwrap();
+        assert_eq!(
+            services
+                .presentation
+                .invoke("game_asset_lookup", &[Value::U64(1)])
+                .unwrap(),
+            Value::U64(fresh.to_wire())
+        );
+        assert_eq!(
+            services.presentation.invoke(
+                "game_audio_play",
+                &[Value::U64(fresh.to_wire()), Value::F32(0f32.to_bits())]
+            ),
+            Err(ApiError::WrongKind)
+        );
+        assert_eq!(
+            services.presentation.invoke(
+                "game_audio_play",
+                &[Value::U64(old.to_wire()), Value::F32(0f32.to_bits())]
+            ),
+            Err(ApiError::StaleHandle)
+        );
+        services.discard_native_transaction();
+        assert_eq!(
+            services.presentation.ledger().lock().unwrap().watermark(),
+            0
+        );
     }
 }

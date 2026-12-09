@@ -168,6 +168,7 @@ pub struct WorldGeneration {
     state_entities: Arc<Vec<Vec<usize>>>,
     resource_schema: Option<Arc<state_schema::Schema>>,
     asset_logicals: Arc<BTreeMap<u64, u64>>,
+    asset_catalog: Arc<presentation::Catalog>,
     physics: Arc<physics::Observation>,
     writable: bool,
 }
@@ -187,6 +188,7 @@ impl Clone for WorldGeneration {
             state_entities: self.state_entities.clone(),
             resource_schema: self.resource_schema.clone(),
             asset_logicals: self.asset_logicals.clone(),
+            asset_catalog: self.asset_catalog.clone(),
             physics: self.physics.clone(),
             writable: false,
         }
@@ -415,13 +417,14 @@ impl Host {
             &assets,
             bounds.map(|(_, retained, workspace)| (retained, workspace)),
         )?;
-        let catalog =
-            presentation::Catalog::from_bindings(bootstrap.as_ref().map(|b| b.bindings.as_ref()))?;
+        let catalog = Arc::new(presentation::Catalog::from_bindings(
+            bootstrap.as_ref().map(|b| b.bindings.as_ref()),
+        )?);
         services
             .lock()
             .map_err(|_| Fault::new("poisoned", "load", "service lock poisoned"))?
             .presentation
-            .configure(catalog);
+            .configure(catalog.clone());
         let state = init.call(&[], &[], limits).map_err(Fault::runtime)?.value;
         let physics = services
             .lock()
@@ -496,6 +499,7 @@ impl Host {
                         .map(|b| b.bindings.logical_handles())
                         .unwrap_or_default(),
                 ),
+                asset_catalog: catalog,
                 physics,
                 writable: true,
             },
@@ -834,7 +838,7 @@ impl Game {
             ));
         }
         let retained = assets.retain_bindings(assets::PinReason::World)?;
-        let catalog = presentation::Catalog::from_bindings(Some(&retained))?;
+        let catalog = Arc::new(presentation::Catalog::from_bindings(Some(&retained))?);
         let state_revision = self
             .world
             .pin
@@ -856,7 +860,8 @@ impl Game {
             .lock()
             .map_err(|_| Fault::new("poisoned", "assets", "service lock poisoned"))?;
         let imported_revision = assets.freeze_semantic()?;
-        services.presentation.configure(catalog);
+        services.presentation.configure(catalog.clone());
+        self.world.asset_catalog = catalog;
         let revision = digest(
             &serde_json::to_vec(&(digest(&self.assets.catalog), imported_revision)).unwrap(),
         );

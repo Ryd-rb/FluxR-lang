@@ -109,18 +109,18 @@ impl Coordinator {
             owner.clone(),
             data.world.seed,
         )?));
+        let asset_catalog = Arc::new(crate::presentation::Catalog::from_bindings(
+            staged_assets
+                .as_ref()
+                .map(|(_, snapshot, _)| snapshot.as_ref()),
+        )?);
         {
             let mut s = services
                 .lock()
                 .map_err(|_| fault("poisoned", "fork services"))?;
             s.physics = native.world;
             s.discard_native_transaction();
-            s.presentation
-                .configure(crate::presentation::Catalog::from_bindings(
-                    staged_assets
-                        .as_ref()
-                        .map(|(_, snapshot, _)| snapshot.as_ref()),
-                )?);
+            s.presentation.configure(asset_catalog.clone());
             // The primitive is an immutable built-in resource, but its handle
             // still belongs to the new arena, never the parent's arena.
             let old_primitive = retained
@@ -196,6 +196,7 @@ impl Coordinator {
             state_entities: retained.value.state_entities.clone(),
             resource_schema: Some(Arc::new(data.schema.clone())),
             asset_logicals,
+            asset_catalog,
             physics,
             writable: true,
         };

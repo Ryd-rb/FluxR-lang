@@ -873,11 +873,12 @@ impl Coordinator {
             world_id: current.world_id.clone(),
             resource_generation: resource_generation.parse().expect("host counter"),
         })?;
-        staged_presentation.configure(crate::presentation::Catalog::from_bindings(
+        let staged_catalog = Arc::new(crate::presentation::Catalog::from_bindings(
             staged_assets
                 .as_ref()
                 .map(|(_, snapshot, _)| snapshot.as_ref()),
         )?);
+        staged_presentation.configure(staged_catalog.clone());
         staged_presentation.bind_ledger(self.checkpoints.ledger.clone());
         let reissued = map.iter().filter(|(a, b)| a != b).count();
         data.world.state = data.schema.remap(&data.world.state, &map)?;
@@ -886,6 +887,7 @@ impl Coordinator {
         crate::replay::remap_state(&mut data.world.state, &entity_paths, &entity_translation)?;
         let native_observation = Arc::new(native.world.observation().map_err(Fault::api)?);
         let mut world = self.game.world.clone_for_publication();
+        world.asset_catalog = staged_catalog;
         world.physics = native_observation;
         world.state_entities = entity_paths;
         world.resource_schema = Some(Arc::new(data.schema.clone()));
