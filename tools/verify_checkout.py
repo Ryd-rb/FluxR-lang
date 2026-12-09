@@ -133,7 +133,7 @@ class Check:
     inventory_prefix: str | None = None
     executed_prefix: str | None = None
     required_marker: str | None = None
-    require_rust_test_count: bool = False
+    require_rust_test_count: bool = True
 
 
 def profile_checks(repository, profile):
@@ -146,7 +146,7 @@ def profile_checks(repository, profile):
             checks.append(Check("overlay-" + gate,
                                 (sys.executable, "-B", "-m", "tools.overlay_conformance", gate),
                                 "overlay_" + gate, ("cargo-target",),
-                                required_marker="FLUXR_OVERLAY_GATE_COMPLETE " + gate))
+                                required_marker="FLUXR_OVERLAY_GATE_COMPLETE " + gate, require_rust_test_count=False))
         return checks, skipped
     if profile in ("debug", "full"):
         checks.append(Check("cargo-debug", ("cargo", "test", "--locked", "--all-targets"), "runtime_tests", ("cargo-target",)))
@@ -398,7 +398,7 @@ def run_check(check, repository, log_path, timeout_seconds, max_log_bytes, cance
                 contract_errors.append("no required native tests completed successfully")
         if check.required_marker:
             if check.required_marker not in output_text.splitlines():
-                contract_errors.append("required completion marker absent")
+                contract_errors.append("required render completion marker absent" if check.require_rust_test_count else "required completion marker absent")
             if check.require_rust_test_count and not re.search(r"test result: ok\. [1-9][0-9]* passed;", output_text):
                 contract_errors.append("no smoke test completed successfully")
         if contract_errors and terminal == "passed":
