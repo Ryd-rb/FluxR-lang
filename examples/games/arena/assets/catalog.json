@@ -5,7 +5,7 @@
   ],
   "imports": {
     "1": {
-      "path": "beacon.glb",
+      "path": "beacon-scene-assets.glb",
       "format": "Glb",
       "semantic": true
     },

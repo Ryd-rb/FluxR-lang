@@ -1,0 +1,19 @@
+{
+  "schema": "relay-yard-scene-description-v1",
+  "name": "Combat arena",
+  "scene_selector": 1,
+  "checked_layout": {"source": "game.fluxr", "helper": "scene_layout", "scene_argument": 1},
+  "publication": "Edit the checked helper through a revision-checked body proposal; scene-owned entities are recreated on transition/restart with fresh handles.",
+  "floor_half_extents": [6, 0.5, 6],
+  "wall_planes_xz": [-6, 6],
+  "player_spawn": [-4, 0.81, -4],
+  "enemy_spawns": [[-1, 0.81, -3], [3, 0.81, 2]],
+  "healing_pickup": [-3, 0.3, 1],
+  "enemy_health": [3, 3],
+  "objectives": ["Defeat both enemies", "Survive with positive health"],
+  "failure": "Player health reaches zero",
+  "restart": "R press edge recreates the training run with fresh player/scene handles",
+  "scene_handle_slots": 16,
+  "asset_catalog": "assets/catalog.json",
+  "presentation_assets": {"beacon": 1, "attack": 2, "damage": 3, "pickup": 4, "victory": 6, "defeat": 7}
+}

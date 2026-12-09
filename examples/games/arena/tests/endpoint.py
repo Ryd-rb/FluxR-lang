@@ -53,6 +53,12 @@ class Rejected(RuntimeError):
         super().__init__(str(response.get("error")))
 
 
+class StepFailed(AssertionError):
+    def __init__(self, result):
+        self.result = result
+        super().__init__(f"gameplay step failed or only partly committed: {result}")
+
+
 class Episode:
     """One actual client connection and an append-only request/result ledger."""
     def __init__(self, client, ledger, label):
@@ -142,7 +148,7 @@ class Episode:
         result = self.settle(submitted["ticket"])
         if (result["status"] != "completed" or result["fault"] is not None
                 or result["completed_ticks"] != ticks):
-            raise AssertionError(f"gameplay step failed or only partly committed: {result}")
+            raise StepFailed(result)
         return result["world"], result
 
     def check(self, name, condition, **observations):

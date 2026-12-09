@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from endpoint import Episode, Rejected, decode, snapshot
+from endpoint import Episode, Rejected, StepFailed, decode, snapshot
 
 
 class Replies:
@@ -53,8 +53,10 @@ class DriverChecks(unittest.TestCase):
                        requested_ticks=3, world=dict(tick="1"), ticks=[dict(tick="1")])
         episode, client, ledger = self.episode([
             ok(dict(world=pin)), ok(dict(ticket=7)), ok(partial), ok(dict(released=7))])
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(StepFailed) as error:
             episode.advance(pin, 3, x=1)
+        self.assertEqual(error.exception.result["world"], dict(tick="1"))
+        self.assertEqual(error.exception.result["completed_ticks"], 1)
         self.assertEqual([x["op"] for x in client.operations], ["input", "step", "poll", "release"])
         records = [json.loads(line) for line in ledger.read_text().splitlines()]
         self.assertTrue(any(r.get("response", {}).get("result") == partial for r in records))

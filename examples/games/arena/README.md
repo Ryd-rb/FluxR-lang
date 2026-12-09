@@ -36,6 +36,35 @@ stored in game state.
 The preregistered mechanics, independent-author protocol and scope drafts are
 in `DESIGN.md`, `PROTOCOL.md`, `agent-exercise.json` and `author-briefs.json`.
 `tests/endpoint.py` reuses the qualified upstream authoring client. Its unit
-fixtures validate the driver only; actual acceptance requires retained game,
-production-provider and four-real-author execution evidence. Implementation and
-qualification are in progress; this README does not claim final acceptance.
+fixtures validate the driver only. The retained FLX-027 evidence qualifies the
+game, production-provider composition and four actual overlapping authors on
+Windows x64 release. See `QUALIFICATION.md` for exact scopes and limitations.
+
+Final tuning is 0.18 m/tick movement, a 0.25 aim dead zone, a camera following
+35% of player translation, a 10-tick attack cooldown, healing of at most four
+health, and a 30-tick enemy attack interval. The real scene author moved cover
+to (1,1,0.75) and published the taller blue beacon. Placement edits take effect
+when checked scene creation runs on transition/restart; code publication itself
+preserves current state. The original beacon remains as a licensed baseline
+variant; the startup catalog selects `beacon-scene-assets.glb`.
+
+With an existing authenticated endpoint, the reusable scenarios accept its safe
+endpoint metadata, your private credential-file reference and a new output
+directory. They never start a compiler or implement game rules:
+
+```text
+python -B examples/games/arena/tests/scenarios.py ENDPOINT.json CREDENTIAL_REFERENCE.json OUTPUT --case win
+python -B examples/games/arena/tests/scenarios.py ENDPOINT.json CREDENTIAL_REFERENCE.json OUTPUT --case lose_restart
+python -B examples/games/arena/tests/scenarios.py ENDPOINT.json CREDENTIAL_REFERENCE.json OUTPUT --case cover_occlusion
+python -B examples/games/arena/tests/replay.py ENDPOINT.json CREDENTIAL_REFERENCE.json examples/games/arena/tests/traces/win.json NEW_OUTPUT
+```
+
+Endpoint metadata supplies `port`, `host_pid`, `sha256` and the absolute
+`upstream_client` path to the qualified host's `examples/authoring/client.py`.
+The private credential reference supplies `author` and `secret`; keep it outside
+source and transcripts. Use your own available author identity and connection.
+The host's `AUTHORING.md` describes provisioning and the standard-library broker.
+Sealed records are specific to their exact retained provenance. Full records
+use bounded existing Input/Step calls; they do not extend the host's 128-tick
+Tools Replay operation. The replay driver checks every semantic tick hash and
+the final independent outcome. No image tests are created or run.

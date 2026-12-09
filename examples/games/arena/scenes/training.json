@@ -1,0 +1,18 @@
+{
+  "schema": "relay-yard-scene-description-v1",
+  "name": "Training courtyard",
+  "scene_selector": 0,
+  "checked_layout": {"source": "game.fluxr", "helper": "scene_layout", "scene_argument": 0},
+  "publication": "Edit the checked helper through a revision-checked body proposal; this description is not an implicit file watcher or extra host loader.",
+  "floor_half_extents": [6, 0.5, 6],
+  "wall_planes_xz": [-6, 6],
+  "player_spawn": [-4, 0.81, -4],
+  "target": [-1, 0.81, -4],
+  "relay_pickup": [-1, 0.3, -1],
+  "gate": [4, 0.8, 4],
+  "objectives": ["Move at least one metre", "Destroy the target with aimed attacks", "Collect the relay cell", "Reach the gate"],
+  "scene_handle_slots": 16,
+  "retained_player_fields": ["player", "health", "score", "relay", "aim"],
+  "asset_catalog": "assets/catalog.json",
+  "presentation_assets": {"beacon": 1, "attack": 2, "pickup": 4, "transition": 5}
+}
