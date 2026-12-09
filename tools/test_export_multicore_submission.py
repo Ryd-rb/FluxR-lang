@@ -28,6 +28,12 @@ def inventory(path):
 
 
 class SubmissionExportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The verifier supplies a real prebuilt frontend; fake Cargo below only
+        # tests shell publication/lifecycle and never stands in for the compiler.
+        cls.frontend = export.native.Frontend(os.environ.get("FLUXR_TEST_COMPILER"))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -64,7 +70,8 @@ class SubmissionExportTests(unittest.TestCase):
         )
         cargo.chmod(0o755)
         env = os.environ.copy()
-        env.update(CARGO=str(cargo), FLUXR_TEST_CARGO_ARGS=str(self.root / "cargo-args.jsonl"))
+        env.update(CARGO=str(cargo), FLUXR_TEST_CARGO_ARGS=str(self.root / "cargo-args.jsonl"),
+                   FLUXR_COMPILER=str(self.frontend.compiler))
         return env
 
     def run_build(self, destination, env):
@@ -186,6 +193,11 @@ class SubmissionExportTests(unittest.TestCase):
         self.assertFalse(list((destination / "bin").glob(".conduit.*")))
         logs = list((destination / "build-logs").iterdir())
         self.assertEqual(len(logs), 2)
+        successful = next(json.loads((p / "build.json").read_text()) for p in logs
+                          if json.loads((p / "build.json").read_text())["exit_code"] == 0)
+        admission = successful["emission"]["admission"]
+        self.assertEqual("checked", admission["status"])
+        self.assertEqual(self.frontend.identity, admission["compiler"])
         self.assertEqual(sorted(json.loads((p / "build.json").read_text())["exit_code"] for p in logs), [0, 7])
         runtime = os.environ.copy()
         expected = {"DATABASE_URL": "postgres://user:password@127.0.0.1:5432/db",
@@ -198,6 +210,18 @@ class SubmissionExportTests(unittest.TestCase):
         observed = json.loads(output)
         self.assertEqual(observed["config"], expected)
         self.assertEqual(observed["pid"], process.pid, "start.sh must exec the server in the foreground")
+
+    def test_missing_prebuilt_frontend_refuses_before_output_or_cargo(self):
+        destination, _ = self.export()
+        env = self.fake_cargo()
+        env.pop("FLUXR_COMPILER", None)
+        result = self.run_build(destination, env)
+        self.assertEqual(2, result.returncode)
+        self.assertIn(b"already built compatible fluxr-cli", result.stderr)
+        self.assertFalse((destination / "bin").exists())
+        self.assertFalse((destination / "build-logs").exists())
+        self.assertFalse((self.root / "cargo-args.jsonl").exists())
+        self.assertFalse(list(destination.glob(".fluxr-build.*")))
 
     def test_successful_cargo_without_binary_cannot_replace_previous_executable(self):
         destination, _ = self.export()

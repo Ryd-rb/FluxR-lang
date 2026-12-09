@@ -1,6 +1,7 @@
 """Fair-ready dispatch, independent sweep oracle and transaction/crash faults."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import multiprocessing
 import os
@@ -37,15 +38,15 @@ def claim_process(database, objects, mode, barrier=None, output=None):
         queue.connection = CrashCommit()
         queue.claim_fair("lost-response", scan_limit=1)
     else:
-        barrier.wait(timeout=15)
         claimed = []
         for _ in range(120):
+            # This tests committed sweep progress, not SQLite writer-lock
+            # fairness: a hot process must not lap waiting peers indefinitely.
+            barrier.wait(timeout=15)
             result = queue.claim_fair(f"worker-{os.getpid()}", scan_limit=3)
             if result.lease is not None:
                 claimed.append((result.lease.task, result.lease.token))
-            if result.examined == 0:
-                break
-        output.put(claimed)
+        output.put({"pid": os.getpid(), "calls": 120, "claimed": claimed})
     queue.close()
 
 
@@ -265,17 +266,29 @@ class FairTests(unittest.TestCase):
         barrier, output = context.Barrier(4), context.Queue()
         processes = [context.Process(target=claim_process, args=(str(self.database), str(self.store.root),
             "drain", barrier, output)) for _ in range(4)]
-        for process in processes:
-            process.start()
-        batches = [output.get(timeout=30) for _ in processes]
-        for process in processes:
-            process.join(timeout=30)
-            self.assertEqual(0, process.exitcode)
-        jobs = [job for batch in batches for job, token in batch]
-        self.assertEqual(24, len(jobs))
-        self.assertEqual({f"ready-{i}" for i in range(24)}, set(jobs))
-        self.assertTrue(all(token == 1 for batch in batches for _, token in batch))
-        self.assertEqual(24, self.queue.connection.execute("SELECT count(*) FROM tasks WHERE state='queued'").fetchone()[0])
+        try:
+            for process in processes:
+                process.start()
+            batches = [output.get(timeout=30) for _ in processes]
+            for process in processes:
+                process.join(timeout=30)
+                self.assertEqual(0, process.exitcode)
+            self.assertEqual({process.pid for process in processes}, {batch["pid"] for batch in batches})
+            self.assertTrue(all(batch["calls"] == 120 for batch in batches))
+            jobs = [job for batch in batches for job, token in batch["claimed"]]
+            self.assertEqual(24, len(jobs))
+            self.assertEqual({f"ready-{i}" for i in range(24)}, set(jobs))
+            self.assertTrue(all(token == 1 for batch in batches for _, token in batch["claimed"]))
+            self.assertEqual(24, self.queue.connection.execute("SELECT count(*) FROM tasks WHERE state='queued'").fetchone()[0])
+        finally:
+            # Failed children must not leave peers or a test DB writer behind.
+            for process in processes:
+                if process.pid is not None:
+                    if process.is_alive():
+                        process.terminate()
+                    process.join(timeout=5)
+            output.close()
+            output.join_thread()
 
     def test_independent_finite_sweep_oracle_under_scope_changes(self):
         rng = random.Random(0xF8A1)
@@ -420,7 +433,7 @@ class FairMigrationTests(unittest.TestCase):
                 queue.close()
                 with self.assertRaises(ValueError):
                     WorkQueue(database, store, lambda: 2000)
-                with sqlite3.connect(database) as connection:
+                with closing(sqlite3.connect(database)) as connection:
                     self.assertEqual([tuple(row) for row in before], connection.execute("SELECT * FROM metadata ORDER BY key").fetchall())
 
     def test_v4_unexpected_partial_state_refuses_activation(self):

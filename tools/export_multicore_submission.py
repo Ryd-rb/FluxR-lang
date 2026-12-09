@@ -30,6 +30,10 @@ if [[ -z "${CARGO:-}" && -x /usr/local/cargo/bin/cargo ]]; then
   FLUXR_CARGO_BIN=/usr/local/cargo/bin/cargo
 fi
 export RUSTUP_TOOLCHAIN=1.99.1
+if [[ -z "${FLUXR_COMPILER:-}" ]]; then
+  printf '%s\n' "set FLUXR_COMPILER to an already built compatible fluxr-cli; compiler bootstrap is a separate step" >&2
+  exit 2
+fi
 for FLUXR_OUTPUT_DIR in bin build-logs; do
   if [[ -L "$FLUXR_SUBMISSION_DIR/$FLUXR_OUTPUT_DIR" ]]; then
     printf '%s\n' "refusing symlink output directory: $FLUXR_OUTPUT_DIR" >&2
@@ -50,6 +54,7 @@ FLUXR_LOG_DIR="$FLUXR_SUBMISSION_DIR/build-logs/$(basename -- "$FLUXR_BUILD_STAG
 python3 "$FLUXR_SUBMISSION_DIR/compiler.py" build \
   "$FLUXR_SUBMISSION_DIR/program/fluxr.json" "$FLUXR_BUILD_STAGE/emitted" \
   --target-dir "$FLUXR_BUILD_STAGE/target" --logs "$FLUXR_LOG_DIR" \
+  --compiler "$FLUXR_COMPILER" \
   --cargo "$FLUXR_CARGO_BIN" --jobs "${FLUXR_BUILD_JOBS:-2}" \
   --timeout "${FLUXR_BUILD_TIMEOUT:-600}" --online
 FLUXR_BINARY_TMP="$(mktemp "$FLUXR_SUBMISSION_DIR/bin/.conduit.XXXXXXXX")"
@@ -125,9 +130,13 @@ to exact source digests; live replacement cannot introduce uncompiled Rust.
 
 On the challenge host, `install.sh` installs Rust {TOOLCHAIN}, Python and native
 build tools. Review it before running as root; the exporter never executes it.
-Then, as a normal user:
+Select an already built compatible `fluxr-cli` for the authoritative checked
+frontend. Compiler installation/bootstrap is a separate step; this source export
+contains no prebuilt compiler and never substitutes the Python compatibility
+parser for checked admission. Then, as a normal user:
 
 ```bash
+export FLUXR_COMPILER=/absolute/path/to/fluxr-cli
 bash build.sh
 DATABASE_URL=postgres://conduit:conduit@127.0.0.1:5432/conduit \\
 JWT_SECRET=multicore-server-challenge HOST=127.0.0.1 PORT=3000 bash start.sh
@@ -148,6 +157,7 @@ environment variables pass through unchanged. For live control, additionally set
 the Runtime publishes its selected loopback address to that file. With no endpoint
 configured, the same embedded Runtime and Rust host API remain available in process.
 
+`FLUXR_COMPILER` is required and is passed explicitly to checked admission.
 Build overrides are `CARGO`, `FLUXR_BUILD_JOBS` (default 2), and
 `FLUXR_BUILD_TIMEOUT` (default 600 seconds). The Rustup toolchain remains pinned to
 {TOOLCHAIN}. No prebuilt application, compiler cache or database is included.
