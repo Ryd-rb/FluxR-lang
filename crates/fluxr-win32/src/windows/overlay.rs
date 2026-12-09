@@ -38,6 +38,7 @@ pub(super) fn retain_config(config: &mut Value, data: &Value) {
     for key in [
         "pause_key",
         "history_limit",
+        "capture_generation",
         "note_limit",
         "touch_keyboard",
         "source_path",
@@ -94,10 +95,55 @@ pub(super) struct Overlay {
     dragging: Option<POINT>,
     region: Value,
     components: Value,
+    capture_generation: u64,
+    more_components: bool,
     events: std::collections::VecDeque<String>,
     history_limit: usize,
     pause_key: usize,
     scale: f64,
+}
+
+fn bounded_rows<'a>(rows: impl Iterator<Item = (&'a str, Value)>) -> (Vec<Value>, bool) {
+    let mut selected = std::collections::BTreeMap::new();
+    let mut more = false;
+    for (id, row) in rows {
+        selected.insert(id, row);
+        if selected.len() > 512 {
+            more = true;
+            selected.pop_last();
+        }
+    }
+    (selected.into_values().collect(), more)
+}
+
+unsafe fn control_rows(
+    root: HWND,
+    widgets: &HashMap<String, Widget>,
+    area: (i32, i32, i32, i32),
+) -> (Vec<Value>, bool) {
+    let (x, y, w, h) = area;
+    bounded_rows(widgets.iter().filter_map(|(id,widget)| {
+        if IsWindowVisible(widget.hwnd)==0 {return None;}
+        let mut r: RECT=std::mem::zeroed();
+        if GetWindowRect(widget.hwnd,&mut r)==0 {return None;}
+        let mut p=POINT {x:r.left,y:r.top};
+        ScreenToClient(root,&mut p);
+        let width=r.right-r.left;
+        let height=r.bottom-r.top;
+        (p.x < x+w && p.y < y+h && p.x+width > x && p.y+height > y).then(||
+            (id.as_str(),json!({"id":id,"kind":format!("{:?}",widget.spec.kind),"bounds":{"x":p.x,"y":p.y,"width":width,"height":height}})))
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn keyed_control_selection_is_bounded_after_hit_testing() {
+    let keys: Vec<_> = (0..610).rev().map(|n| format!("id-{n:03}")).collect();
+    let (rows, more) = bounded_rows(keys.iter().map(|id| (id.as_str(), json!({"id":id}))));
+    assert!(more);
+    assert_eq!(rows.len(), 512);
+    assert_eq!(rows[0]["id"], "id-000");
+    assert_eq!(rows.last().unwrap()["id"], "id-511");
 }
 
 impl Overlay {
@@ -210,6 +256,8 @@ impl Overlay {
                 dragging: None,
                 region: json!({"x":0,"y":0,"width":1,"height":1}),
                 components: json!([]),
+                capture_generation: 1,
+                more_components: false,
                 events: Default::default(),
                 history_limit: 12,
                 pause_key: VK_F12 as usize,
@@ -218,7 +266,7 @@ impl Overlay {
             SetWindowLongPtrW(panel, GWLP_USERDATA, &mut *overlay as *mut Self as isize);
             overlay.heading = overlay.child(
                 "STATIC",
-                "FluxR development — drag here",
+                "FluxR development â€” drag here",
                 STATIC_NOTIFY,
                 0,
                 10,
@@ -226,7 +274,7 @@ impl Overlay {
                 385,
                 28,
             );
-            overlay.child("BUTTON", "×", 0, CLOSE, 420, 6, 34, 30);
+            overlay.child("BUTTON", "Ã—", 0, CLOSE, 420, 6, 34, 30);
             overlay.capture =
                 overlay.child("BUTTON", "Capture region", 0, CAPTURE, 10, 42, 144, 36);
             overlay.pause = overlay.child("BUTTON", "Pause app", 0, PAUSE, 162, 42, 132, 36);
@@ -372,6 +420,9 @@ impl Overlay {
     }
 
     pub(super) fn configure(&mut self, data: &Value) {
+        if let Some(g) = data["capture_generation"].as_u64() {
+            self.capture_generation = g;
+        }
         if data["resume"] == true {
             self.paused = false;
             self.visible = false;
@@ -450,10 +501,10 @@ impl Overlay {
         );
         let label = match &self.buffer.loaded {
             Some(buffer) => format!(
-                "Loaded: {} · {}{}",
+                "Loaded: {} Â· {}{}",
                 buffer.path,
                 &buffer.revision[..buffer.revision.len().min(12)],
-                if buffer.dirty { " · draft" } else { "" }
+                if buffer.dirty { " Â· draft" } else { "" }
             ),
             None => "No module loaded".into(),
         };
@@ -493,7 +544,7 @@ impl Overlay {
         let budget = note_budget::NoteBudget::new(&text(self.note), self.note_limit);
         set_text(
             self.send_note,
-            &format!("Send · {}/{} B", budget.used, budget.limit),
+            &format!("Send Â· {}/{} B", budget.used, budget.limit),
         );
         EnableWindow(self.send_note, i32::from(budget.valid()));
         budget.valid()
@@ -525,7 +576,12 @@ impl Overlay {
         if action == "preview" && preview.is_none() {
             return;
         }
-        let _ = self.outgoing.send(json!({"type":"dev_overlay","action":action,"paused":self.paused,
+        let mut viewport: RECT = unsafe { std::mem::zeroed() };
+        unsafe {
+            GetClientRect(self.root, &mut viewport);
+        }
+        let _ = self.outgoing.send(json!({"capture_generation":self.capture_generation,
+            "viewport":{"width":viewport.right,"height":viewport.bottom,"dpi":unsafe { GetDpiForWindow(self.root).max(96) } as f64 / 96.0},"more_components":self.more_components,"type":"dev_overlay","action":action,"paused":self.paused,
             "region":self.region,"components":self.components,"note":note_budget::submitted(&text(self.note)),
             "source":if action=="preview" {preview.map(|b| b.text.clone())} else {None},
             "buffer_revision":preview.map(|b| b.revision.clone()),
@@ -658,30 +714,8 @@ impl Overlay {
                             let w = (b.x - a.x).abs().max(1);
                             let h = (b.y - a.y).abs().max(1);
                             self.region = json!({"x":x,"y":y,"width":w,"height":h});
-                            let mut components = Vec::new();
-                            for (id, widget) in widgets {
-                                if components.len() >= 512 {
-                                    break;
-                                }
-                                if IsWindowVisible(widget.hwnd) == 0 {
-                                    continue;
-                                }
-                                let mut r: RECT = std::mem::zeroed();
-                                GetWindowRect(widget.hwnd, &mut r);
-                                let mut p = POINT {
-                                    x: r.left,
-                                    y: r.top,
-                                };
-                                ScreenToClient(self.root, &mut p);
-                                if p.x < x + w
-                                    && p.y < y + h
-                                    && p.x + r.right - r.left > x
-                                    && p.y + r.bottom - r.top > y
-                                {
-                                    components.push(json!({"id":id,"kind":format!("{:?}",widget.spec.kind),"bounds":{"x":p.x,"y":p.y,"width":r.right-r.left,"height":r.bottom-r.top}}));
-                                }
-                            }
-                            components.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                            let (components, more) = control_rows(self.root, widgets, (x, y, w, h));
+                            self.more_components = more;
                             self.components = json!(components);
                             let labels: Vec<_> = components
                                 .iter()
@@ -692,7 +726,7 @@ impl Overlay {
                             set_text(
                                 self.detail,
                                 &format!(
-                                    "Region {x},{y} {w}×{h}\r\n{}\r\nRecent: {}",
+                                    "Region {x},{y} {w}Ã—{h}\r\n{}\r\nRecent: {}",
                                     labels.join("\r\n"),
                                     self.events.iter().cloned().collect::<Vec<_>>().join(", ")
                                 ),
@@ -858,6 +892,7 @@ impl Overlay {
             components.push(json!({"id":id,"kind":kind,"bounds":{"x":p.x,"y":p.y,"width":r.right-r.left,"height":r.bottom-r.top}}));
         }
         self.components = json!(components);
+        self.more_components = false;
         set_text(
             self.detail,
             "Selected native overlay controls. Rust changes require rebuilding; configuration uses FLUXR_OVERLAY_CONFIG.",
@@ -890,7 +925,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
             o.paused = true;
             set_text(o.pause, "Resume app");
             o.emit("pause");
-            set_text(o.capture, "Drag app region…");
+            set_text(o.capture, "Drag app regionâ€¦");
             ShowWindow(o.outline, SW_HIDE);
             ShowWindow(o.panel, SW_HIDE);
         }
@@ -914,12 +949,13 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize)
                 let budget = note_budget::NoteBudget::new(&text(o.note), o.note_limit);
                 set_text(
                     o.status,
-                    &format!("Edit the note before sending · {}", budget.count()),
+                    &format!("Edit the note before sending Â· {}", budget.count()),
                 );
                 return 0;
             }
             if SendMessageW(o.target, BM_GETCHECK, 0, 0) == BST_CHECKED as isize {
                 o.select_overlay();
+                o.emit("capture");
             }
             o.emit("send");
         }
@@ -1051,7 +1087,7 @@ unsafe extern "system" fn outline_proc(hwnd: HWND, msg: u32, wp: usize, lp: isiz
             FillRect(dc, &rect, (COLOR_INFOBK + 1) as HBRUSH);
             SetTextColor(dc, GetSysColor(COLOR_INFOTEXT));
             SetBkMode(dc, TRANSPARENT as i32);
-            let hint = wide("Paused · Drag an area");
+            let hint = wide("Paused Â· Drag an area");
             DrawTextW(
                 dc,
                 hint.as_ptr(),

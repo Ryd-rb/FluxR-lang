@@ -1,0 +1,11 @@
+# Development component inspection
+
+Version 2 reports bind the annotation to the admitted code and presentation observation. A selection freezes its components, retained matching events, event sequence range, viewport and available source information. An open draft may still describe an earlier presentation after publication. Use the report's expected code when preparing an edit. Selecting again captures a new observation.
+
+Each row has an ID, kind and client bounds. Additive `metadata` describes `stability`, `bounds_method`, optional `parent` and optional `source`. A source reference names an admitted module, its SHA-256, its producing declaration and a half-open UTF-8 byte span. A frame function can identify the producer of a group of draws without identifying a separate declaration for each primitive. A missing reference means the adapter has no verified location. Reader implementations should accept older rows without metadata.
+
+Native draw hosts can call `Panel::set_draw_ids(tick, entries)` with unique application IDs and indices for the current presentation. Explicit keys are scoped to that observation. Unidentified draws use the presentation generation, tick and draw position and are labelled `frame_local`. The bounded activity sampler follows explicit IDs across positions. A draw leaving the sampled prefix is recorded as leaving observation. Win32 controls use their owner-issued widget IDs. Browser extension hooks may provide explicit component IDs and metadata in a captured component list.
+
+The bounds method is one of `client_rect`, `projected_line`, `conservative_volume`, `mesh_estimate` or `scene_wide`. Logical client coordinates and DPI belong to the capture. The list is bounded to 512 rows. `more_components` warns when either the adapter or selection omitted candidates. The event range describes the observation window. Selected events are filtered by ID and retained generation. The sequence high-water mark persists across generation changes.
+
+Inspector clients should retain the displayed selection, show the selected and live identities, and offer a deliberate refresh. Source opening must validate the admitted module and revision against the editor's bound buffer. State observations and source spans are optional. A report, source location or displayed object ID carries no publication authority.

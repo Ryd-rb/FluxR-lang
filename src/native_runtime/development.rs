@@ -8,6 +8,8 @@ use macroquad::prelude::*;
 
 #[path = "development_activity.rs"]
 mod activity;
+#[path = "development_ids.rs"]
+mod ids;
 #[cfg(windows)]
 #[path = "../dev_overlay/windows_keyboard.rs"]
 mod keyboard;
@@ -19,6 +21,9 @@ mod windows_note;
 
 pub struct Panel {
     activity: activity::Activity,
+    ids: ids::DrawIds,
+    producer: Option<crate::dev_overlay::inspection::SourceRef>,
+    omitted: bool,
     outcomes: outcomes::Outcomes,
     #[cfg(windows)]
     composer: Option<windows_note::Composer>,
@@ -81,6 +86,9 @@ impl Panel {
         let key = keys[config.pause_key[1..].parse::<usize>().unwrap() - 1];
         Ok(Self {
             activity: Default::default(),
+            ids: Default::default(),
+            producer: None,
+            omitted: false,
             outcomes: Default::default(),
             #[cfg(windows)]
             composer: None,
@@ -164,6 +172,53 @@ impl Panel {
             macroquad::miniquad::window::show_keyboard(true);
         }
     }
+    pub fn set_draw_ids(&mut self, tick: u64, entries: &[(usize, String)]) {
+        self.ids
+            .install(tick, self.presentation_generation, entries);
+        self.geometry = None;
+    }
+    pub fn set_producer(&mut self, producer: Option<crate::dev_overlay::inspection::SourceRef>) {
+        self.producer = producer;
+    }
+    fn capture(&mut self, panel: Rect) {
+        use crate::dev_overlay::inspection::*;
+        let (Some(key), Some(area)) = (self.geometry, self.area) else {
+            return;
+        };
+        let controls = [Component {
+            id: "overlay.panel".into(),
+            kind: "annotation panel".into(),
+            bounds: rect(panel),
+        }];
+        let (rows, target) = if self.overlay_target {
+            (&controls[..], "overlay")
+        } else {
+            (&self.components[..], "app")
+        };
+        let metadata = rows
+            .iter()
+            .filter(|c| area.intersects(c.bounds))
+            .map(|c| {
+                let mut m = Metadata::new(ids::stability(&c.id), ids::method(&c.kind));
+                if !self.overlay_target {
+                    m.source = self.producer.clone();
+                }
+                (c.id.clone(), m)
+            })
+            .collect();
+        let observation = serde_json::json!({"tick":key.tick,"presentation_generation":key.generation,
+            "viewport":{"width":key.size.x,"height":key.size.y,"dpi":key.dpi}});
+        if let Err(e) = self.session.capture_selection(
+            area,
+            rows,
+            target,
+            &metadata,
+            observation,
+            self.omitted && !self.overlay_target,
+        ) {
+            self.status = e;
+        }
+    }
     pub fn update_components(
         &mut self,
         draws: &[Value],
@@ -204,12 +259,14 @@ impl Panel {
             if let Some(composer) = self.composer.take() {
                 self.note = composer.value();
             }
+            self.session.clear_selection();
             self.status = "Viewport changed. Select the region again.".into();
         }
-        self.components = super::canvas::components(draws, labels, font, key.size);
-        for c in &mut self.components {
-            c.kind.push_str(&format!(" at frame {}", key.tick));
-        }
+        self.components = super::canvas::components(draws, labels, font, key.size, |i| {
+            self.ids.identity(key.tick, key.generation, i)
+        });
+        self.omitted = self.components.len() > crate::dev_overlay::MAX_COMPONENTS;
+        self.components.truncate(crate::dev_overlay::MAX_COMPONENTS);
         self.geometry = Some(key);
     }
     /// True consumes the entire frame, including the key used to resume.
@@ -228,7 +285,13 @@ impl Panel {
                 InspectionGeometry::current(tick, self.presentation_generation),
             );
         } else {
-            self.activity.observe(&mut self.session, draws, tick);
+            self.activity.observe(
+                &mut self.session,
+                draws,
+                tick,
+                self.presentation_generation,
+                &self.ids,
+            );
         }
         let pressed = is_mouse_button_pressed(MouseButton::Left);
         let point = mouse_position();
@@ -259,6 +322,7 @@ impl Panel {
         #[cfg(not(windows))]
         let native_submit = false;
         if is_key_pressed(self.key) || (self.open && is_key_pressed(KeyCode::Escape)) {
+            self.session.clear_selection();
             self.open = !self.open;
             self.outcomes.close_view();
             self.start = None;
@@ -298,6 +362,7 @@ impl Panel {
                     labels,
                     font,
                     vec2(screen_width(), screen_height()),
+                    |i| self.ids.identity(tick, self.presentation_generation, i),
                 )
                 .iter()
                 .filter(|c| c.bounds.intersects(p))
@@ -321,7 +386,9 @@ impl Panel {
                 self.area = self.overlay_target.then(|| rect(panel));
                 self.session
                     .event("overlay.panel", "feedback target selected");
+                self.session.clear_selection();
                 if self.overlay_target {
+                    self.capture(panel);
                     self.ask_keyboard();
                 }
             } else if editing && send.contains(p) {
@@ -329,6 +396,7 @@ impl Panel {
             } else if editing && editor.contains(p) {
                 self.ask_keyboard();
             } else {
+                self.session.clear_selection();
                 self.start = Some(point);
                 self.status.clear();
             }
@@ -345,6 +413,7 @@ impl Panel {
                     r.width = r.width.max(1.);
                     r.height = r.height.max(1.);
                 }
+                self.capture(panel);
                 self.ask_keyboard();
             }
         }

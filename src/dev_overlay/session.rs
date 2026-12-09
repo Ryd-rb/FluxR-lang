@@ -52,6 +52,12 @@ fn publish_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 static SERIAL: AtomicU64 = AtomicU64::new(0);
+struct Selection {
+    area: Region,
+    target: String,
+    snapshot: Option<HostSnapshot>,
+    report: serde_json::Value,
+}
 pub struct Session {
     pub config: Config,
     app: String,
@@ -59,6 +65,7 @@ pub struct Session {
     instructions: String,
     history: History,
     bound: bound::Ledger,
+    selection: Option<Selection>,
     dir: Option<PathBuf>,
     sequence: u64,
     attempt: u64,
@@ -75,6 +82,7 @@ impl Session {
             instructions,
             history: History::default(),
             bound: Default::default(),
+            selection: None,
             dir: None,
             sequence: 0,
             attempt: 1,
@@ -114,6 +122,42 @@ impl Session {
         self.dir = Some(dir.clone());
         Ok(dir)
     }
+    /// Freeze only bounded intersecting rows, events and the owner's current pin.
+    pub fn capture_selection(
+        &mut self,
+        area: Region,
+        components: &[Component],
+        target: &str,
+        metadata: &inspection::MetadataMap,
+        observation: serde_json::Value,
+        omitted: bool,
+    ) -> Result<(), String> {
+        self.selection = None;
+        let mut report = self
+            .history
+            .report(&self.config, area, "x", components, target)?;
+        let snapshot = self.bound.current.clone();
+        inspection::annotate(
+            &mut report,
+            metadata,
+            snapshot.as_ref().map(|s| &s.code),
+            snapshot.as_ref().and_then(|s| s.module.as_deref()),
+        );
+        if omitted {
+            report["more_components"] = true.into();
+        }
+        report["capture"] = observation;
+        self.selection = Some(Selection {
+            area,
+            target: target.into(),
+            snapshot,
+            report,
+        });
+        Ok(())
+    }
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
     pub fn submit(
         &mut self,
         area: Region,
@@ -121,9 +165,21 @@ impl Session {
         components: &[Component],
         target: &str,
     ) -> Result<PathBuf, String> {
-        let mut report = self
-            .history
-            .report(&self.config, area, note, components, target)?;
+        let (mut report, captured) = if let Some(selected) = &self.selection {
+            if selected.area != area || selected.target != target {
+                return Err("Selection changed. Capture the region again.".into());
+            }
+            let mut report = selected.report.clone();
+            let validated = self.history.report(&self.config, area, note, &[], target)?;
+            report["request"] = validated["request"].clone();
+            (report, selected.snapshot.clone())
+        } else {
+            (
+                self.history
+                    .report(&self.config, area, note, components, target)?,
+                None,
+            )
+        };
         let dir = self.directory()?;
         let sequence = protocol::next_counter(self.sequence)?;
         report["app"] = serde_json::json!(self.app);
@@ -131,9 +187,14 @@ impl Session {
         report["preview"] = serde_json::json!({"directory":dir,"next_file":format!("preview-{}.fluxr",self.attempt),"format":self.instructions,
             "delivery":"Write a temporary file in this directory and rename it to next_file. Read receipt-N.json for the outcome and the next filename."});
         if self.config.preview_protocol == 2 {
-            let path = self
-                .bound
-                .report(&dir, sequence, self.host, self.attempt, report)?;
+            let path = self.bound.report(
+                &dir,
+                sequence,
+                self.host,
+                self.attempt,
+                report,
+                captured.as_ref(),
+            )?;
             self.sequence = sequence;
             return Ok(path);
         }
@@ -144,6 +205,14 @@ impl Session {
         Ok(path)
     }
     pub fn bind_report(&mut self, snapshot: HostSnapshot) {
+        if self
+            .bound
+            .current
+            .as_ref()
+            .is_some_and(|s| s.code != snapshot.code || s.module != snapshot.module)
+        {
+            self.history.events.clear();
+        }
         self.observe_snapshot(&snapshot);
         self.bound.current = Some(snapshot);
     }

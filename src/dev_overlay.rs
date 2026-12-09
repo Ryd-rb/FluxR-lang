@@ -10,6 +10,7 @@ pub use session::{Delivery, HostSnapshot, Session, executable_digest};
 mod browser;
 
 pub const MAX_COMPONENTS: usize = 512;
+pub mod inspection;
 pub(crate) mod note_budget;
 pub mod protocol;
 const PROMPT: &str = "Use the selected components and their recent events to understand the user's request. When applicable, inject a small checked FluxR change into this running session, inspect the receipt and visible result, then iterate. Consolidate the accepted feature or bug fix in the authored source and verify it. For an overlay request, edit the development overlay itself. Keep development tools out of release builds.";
@@ -108,7 +109,7 @@ pub struct Component {
     pub bounds: Region,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Event {
     sequence: u64,
     id: String,
@@ -121,6 +122,9 @@ struct History {
     events: VecDeque<Event>,
 }
 impl History {
+    fn range(&self) -> serde_json::Value {
+        serde_json::json!({"first":self.events.front().map(|e| e.sequence), "last":self.sequence})
+    }
     fn event(&mut self, limit: usize, id: &str, action: &str) {
         if limit == 0 {
             return;
@@ -154,8 +158,7 @@ impl History {
         if !area.valid() || !matches!(target, "app" | "overlay") {
             return Err("Select an area and enter a request within the note limit".into());
         }
-        let mut hits = components.iter().filter(|c| area.intersects(c.bounds));
-        let selected: Vec<_> = hits.by_ref().take(MAX_COMPONENTS).collect();
+        let (selected, more) = inspection::select(components, area);
         let events: Vec<_> = self
             .events
             .iter()
@@ -163,11 +166,14 @@ impl History {
             .collect();
         Ok(
             serde_json::json!({"schema":"fluxr-development-report-v1","area":area,"request":note,"target":target,
-            "components":selected,"more_components":hits.next().is_some(),"events":events,"agent_prompt":PROMPT,
+            "components":selected,"more_components":more,"event_range":self.range(),"events":events,"agent_prompt":PROMPT,
             "additional_instructions":config.agent_instructions}),
         )
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod inspection_tests;
 
 #[cfg(test)]
 mod tests {

@@ -50,10 +50,10 @@ impl Ledger {
         host: &str,
         delivery: u64,
         mut annotation: serde_json::Value,
+        captured: Option<&HostSnapshot>,
     ) -> Result<PathBuf, String> {
-        let snapshot = self
-            .current
-            .as_ref()
+        let snapshot = captured
+            .or(self.current.as_ref())
             .ok_or("Host has no admitted source identity")?;
         let session = dir
             .file_name()
@@ -67,7 +67,9 @@ impl Ledger {
                 host: host.into(),
                 versions: vec![1, 2],
                 payload_formats: vec![snapshot.format],
-                source_inspection: false,
+                source_inspection: annotation["components"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|r| r["metadata"]["source"].is_object())),
                 state_observation: snapshot.state_revision.is_some(),
                 stepping: false,
                 replay: false,

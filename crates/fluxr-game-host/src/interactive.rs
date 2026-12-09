@@ -23,6 +23,17 @@ fn problem(fault: Fault) -> Problem {
     };
     Problem::new(code, &fault.to_string())
 }
+fn producer(owner: &Coordinator) -> Option<fluxr::dev_overlay::inspection::SourceRef> {
+    let generation = owner.generation();
+    let code = snapshot(generation.world.pin()).ok()?.code;
+    let [module] = generation.code.revision.modules.as_slice() else {
+        return None;
+    };
+    let doc = fluxr::structured::SourceDocument::parse_named(&module.name, &generation.code.source)
+        .ok()?;
+    fluxr::dev_overlay::inspection::SourceRef::producer(&module.name, &doc, "game_frame", &code)
+}
+
 pub(super) async fn run(game: Game, manifest: &Path) -> Result<(Game, Result<bool, Fault>), Fault> {
     let mut panel=Panel::new(std::path::absolute(manifest).unwrap_or_else(|_|manifest.into()).display().to_string(),"game",
         r#"Send a JSON PrepareRequest with checked FluxR function body edits, e.g. {"edits":[{"name":"game_frame","tail":"ret ..."}]}. Preserve the game's state schema and capabilities. See crates/fluxr-game-host/PUBLICATION.md."#.into())
@@ -32,6 +43,9 @@ pub(super) async fn run(game: Game, manifest: &Path) -> Result<(Game, Result<boo
         json!({"world":game.world.pin(),"state":game.world.state()}),
     );
     let mut owner = Coordinator::new(game, Bounds::default())?;
+    if panel.session.config.preview_protocol == 2 {
+        panel.set_producer(producer(&owner));
+    }
     let compiler = Sha256::digest(env!("FLUXR_RUNTIME_ID").as_bytes()).into();
     let mut saved = Default::default();
     let mut effects = Effects::rendered();
@@ -84,6 +98,9 @@ pub(super) async fn run(game: Game, manifest: &Path) -> Result<(Game, Result<boo
                     let activated = outcome.is_ok();
                     let result = panel.session.finish_candidate(delivery, outcome);
                     if activated {
+                        if panel.session.config.preview_protocol == 2 {
+                            panel.set_producer(producer(&owner));
+                        }
                         panel.update_components(
                             &saved.1,
                             &[],

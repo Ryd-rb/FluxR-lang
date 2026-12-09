@@ -456,6 +456,7 @@ struct Development {
     prep: fluxr::native_preview_worker::Worker<PreviewJob, Linked>,
     observation: Option<fluxr::dev_overlay::HostSnapshot>,
     presented: Option<(u64, String)>,
+    captured_module: Option<String>,
     watching: bool,
     session: fluxr::dev_overlay::Session,
     source_path: String,
@@ -485,6 +486,7 @@ impl Development {
             prep: Default::default(),
             observation: None,
             presented: None,
+            captured_module: None,
             watching: false,
             generation: 1,
             session,
@@ -545,7 +547,7 @@ impl Desktop {
     fn development_data(&self, status: &str) -> Result<Value> {
         let c = &self.development.session.config;
         let data = json!({"pause_key":c.pause_key,"history_limit":c.history_limit,"note_limit":c.note_limit,
-            "touch_keyboard":c.touch_keyboard,"status":status,"source_path":self.development.source_path});
+            "capture_generation":self.development.generation,"touch_keyboard":c.touch_keyboard,"status":status,"source_path":self.development.source_path});
         Ok(data)
     }
     fn development_frame(&mut self, status: &str) -> Result<Value> {
@@ -604,14 +606,59 @@ impl Desktop {
 
         let outcome = (|| -> Result<String> {
             match action {
-                "open" | "pause" | "capture" => {
-                    Ok(if self.development.paused.load(Ordering::Acquire) {
-                        "Application paused"
+                "capture" => {
+                    use fluxr::dev_overlay::{Component, inspection::*};
+                    self.development.captured_module = None;
+                    self.development.session.clear_selection();
+                    let module = input["source_path"].as_str().context("Select a module")?;
+                    self.development_module(module)?;
+                    let target = input["target"].as_str().unwrap_or("app");
+                    ensure!(
+                        input["capture_generation"].as_u64() == Some(self.development.generation),
+                        "Presentation changed. Select again"
+                    );
+                    let area = serde_json::from_value(input["region"].clone())?;
+                    let rows: Vec<Component> = serde_json::from_value(input["components"].clone())?;
+                    let app = self.app.lock().unwrap();
+                    let mut pin = Development::snapshot(&app, module, self.development.generation)?;
+                    pin.presentation = self
+                        .development
+                        .presented
+                        .as_ref()
+                        .filter(|(g, _)| *g == pin.code.generation)
+                        .map(|(_, id)| id.clone());
+                    let source = if target == "app" {
+                        let doc = fluxr::structured::SourceDocument::parse_named(
+                            module,
+                            &app.dev_source(module)?,
+                        )?;
+                        self.exports["frame"]
+                            .as_str()
+                            .and_then(|name| SourceRef::producer(module, &doc, name, &pin.code))
                     } else {
-                        "Application running"
-                    }
-                    .into())
+                        None
+                    };
+                    let metadata = rows
+                        .iter()
+                        .map(|c| {
+                            let mut m = Metadata::new(Stability::Stable, BoundsMethod::ClientRect);
+                            m.source = source.clone();
+                            (c.id.clone(), m)
+                        })
+                        .collect();
+                    self.development.session.bind_report(pin);
+                    self.development.session.capture_selection(area,&rows,target,&metadata,
+                        json!({"viewport":input["viewport"],"presentation_generation":self.development.generation}),
+                        input["more_components"]==true).map_err(anyhow::Error::msg)?;
+                    self.development.captured_module = Some(module.into());
+                    Ok("Selection captured".into())
                 }
+                "open" | "pause" => Ok(if self.development.paused.load(Ordering::Acquire) {
+                    "Application paused"
+                } else {
+                    "Application running"
+                }
+                .into()),
                 "code" | "reload" => {
                     input["load_request"]
                         .as_u64()
@@ -650,6 +697,10 @@ impl Desktop {
                         .context("Missing source module")?
                         .to_owned();
                     self.development_module(&path)?;
+                    ensure!(
+                        self.development.captured_module.as_deref() == Some(path.as_str()),
+                        "Select the region for this module first"
+                    );
                     self.development.source_path = path;
                     let target = input["target"].as_str().unwrap_or("app");
                     let area = serde_json::from_value(input["region"].clone())?;
@@ -663,20 +714,6 @@ impl Desktop {
                             &self.app.lock().unwrap().bundle,
                             &self.development.source_path,
                         ));
-                    if self.development.session.config.preview_protocol == 2 {
-                        let mut snapshot = Development::snapshot(
-                            &self.app.lock().unwrap(),
-                            &self.development.source_path,
-                            self.development.generation,
-                        )?;
-                        snapshot.presentation = self
-                            .development
-                            .presented
-                            .as_ref()
-                            .filter(|(g, _)| *g == snapshot.code.generation)
-                            .map(|(_, id)| id.clone());
-                        self.development.session.bind_report(snapshot);
-                    }
                     let report = self
                         .development
                         .session
@@ -966,6 +1003,7 @@ mod tests {
         std::fs::write(bundle.join("b.fluxr"), b)?;
         let mut app = App::open(&bundle, &temporary.path().join("data"))?;
         let mut development = Development {
+            captured_module: None,
             prep: Default::default(),
             observation: None,
             presented: None,
@@ -1062,8 +1100,8 @@ mod tests {
 
     #[test]
     fn normalized_caret_counts_utf16_units_with_newlines_and_emoji() {
-        let mut e = json!({"value":"ðŸ™‚\r\na\r\nb","start":4,"end":8});
+        let mut e = json!({"value":"Ã°Å¸â„¢â€š\r\na\r\nb","start":4,"end":8});
         normalize_edit(&mut e);
-        assert_eq!(e, json!({"value":"ðŸ™‚\na\nb","start":3,"end":6}));
+        assert_eq!(e, json!({"value":"Ã°Å¸â„¢â€š\na\nb","start":3,"end":6}));
     }
 }

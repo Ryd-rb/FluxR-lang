@@ -119,6 +119,7 @@ pub(in crate::native_runtime) fn components(
     labels: &[String],
     font: Option<&Font>,
     size: Vec2,
+    identity: impl Fn(usize) -> String,
 ) -> Vec<Component> {
     if !size.is_finite() || size.min_element() <= 0. {
         return vec![];
@@ -205,10 +206,13 @@ pub(in crate::native_runtime) fn components(
         };
         if let Some(area) = area.filter(|r| r.intersects(viewport)) {
             result.push(Component {
-                id: format!("draw[{index}]"),
+                id: identity(index),
                 kind: kind.into(),
                 bounds: area,
             });
+            if result.len() > crate::dev_overlay::MAX_COMPONENTS {
+                break;
+            }
         }
     }
     result
