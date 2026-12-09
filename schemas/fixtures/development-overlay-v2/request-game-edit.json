@@ -1,0 +1,20 @@
+{
+  "schema": "fluxr-development-request-v2",
+  "session": "session-example",
+  "report": 1,
+  "attempt": 1,
+  "candidate": "candidate-example",
+  "module": null,
+  "expected_code": {
+    "generation": 1,
+    "source_sha256": "f1e67baef8ac07cff8fa0adf1ec232df51e5aa78f75a3ae545230993199ed98c",
+    "native_digest": "19fe71a7f7082441ab6fe563ba6fced981ac5d1c55d7469badeb6bc58e22bcec",
+    "compiler_sha256": "8891b6f9debab803430d89613a4eb48c8dae4e3a64dad2c745d4aa34d55cc81c"
+  },
+  "state": {
+    "policy": "code_independent"
+  },
+  "payload_format": "game_edit",
+  "payload": "{\"edits\":[{\"name\":\"game_frame\",\"tail\":\"ret new Frame 3 add state call gain 0 list enum Draw 1 wrap Draw Clear 611219199 false\"}]}",
+  "payload_sha256": "dc27cbe3d6b3a481d067f79be637dc4e73ac6101a9f09e7ed1de7dd8b79b0c03"
+}

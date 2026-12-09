@@ -1,0 +1,50 @@
+{
+  "schema": "fluxr-development-report-v2",
+  "session": "session-example",
+  "report": 1,
+  "host": "win32-application",
+  "module": "app.fluxr",
+  "code": {
+    "generation": 1,
+    "source_sha256": "f1e67baef8ac07cff8fa0adf1ec232df51e5aa78f75a3ae545230993199ed98c",
+    "native_digest": "19fe71a7f7082441ab6fe563ba6fced981ac5d1c55d7469badeb6bc58e22bcec",
+    "compiler_sha256": "8891b6f9debab803430d89613a4eb48c8dae4e3a64dad2c745d4aa34d55cc81c"
+  },
+  "state_revision": "state-41",
+  "presentation": null,
+  "annotation": {
+    "schema": "fluxr-development-report-v1",
+    "area": {
+      "x": 10,
+      "y": 20,
+      "width": 80,
+      "height": 40
+    },
+    "request": "Make the selected label clearer",
+    "target": "app",
+    "components": [
+      {
+        "id": "label",
+        "kind": "label",
+        "bounds": {
+          "x": 12,
+          "y": 24,
+          "width": 50,
+          "height": 20
+        },
+        "accessibility_label": "Current status"
+      }
+    ],
+    "events": [
+      {
+        "sequence": 1,
+        "id": "label",
+        "action": "selected",
+        "adapter_metadata": "example"
+      }
+    ],
+    "more_components": false,
+    "agent_prompt": "Prepare a small checked change.",
+    "additional_instructions": "Retain application state."
+  }
+}

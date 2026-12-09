@@ -1,0 +1,659 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fluxr:development-overlay:v2",
+  "title": "FluxR opt-in development overlay protocol v2",
+  "description": "Structural contract. Authoritative Rust validation also checks UTF-8 byte lengths, payload hashes, canonical notes, geometry arithmetic and the 8 MiB complete wire bound. v1 remains the default.",
+  "x-max-wire-bytes": 8388608,
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/report"
+    },
+    {
+      "$ref": "#/$defs/receipt"
+    },
+    {
+      "$ref": "#/$defs/capabilities"
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "maxLength": 256,
+      "x-max-utf8-bytes": 256,
+      "minLength": 1
+    },
+    "counter": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "payloadFormat": {
+      "enum": [
+        "module_source",
+        "game_edit",
+        "scene_source"
+      ]
+    },
+    "codePin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/counter"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "native_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "compiler_sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": [
+        "generation",
+        "source_sha256",
+        "native_digest",
+        "compiler_sha256"
+      ]
+    },
+    "state": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "policy": {
+              "const": "code_independent"
+            }
+          },
+          "required": [
+            "policy"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "policy": {
+              "const": "exact_state"
+            },
+            "state_revision": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "policy",
+            "state_revision"
+          ]
+        }
+      ]
+    },
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_request",
+            "validation",
+            "stale_code",
+            "stale_state",
+            "conflict",
+            "resource_limit",
+            "cancelled",
+            "expired",
+            "unsupported",
+            "observation",
+            "delivery",
+            "unknown"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 2048,
+          "x-max-utf8-bytes": 2048,
+          "minLength": 1
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "region": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "x-finite-f32-arithmetic": true
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 256,
+          "x-max-utf8-bytes": 256,
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 256,
+          "x-max-utf8-bytes": 256,
+          "minLength": 1
+        },
+        "bounds": {
+          "$ref": "#/$defs/region"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "bounds"
+      ]
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "sequence": {
+          "$ref": "#/$defs/counter"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 256,
+          "x-max-utf8-bytes": 256
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 2048,
+          "x-max-utf8-bytes": 2048,
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sequence",
+        "id",
+        "action"
+      ]
+    },
+    "annotation": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "schema": {
+          "const": "fluxr-development-report-v1"
+        },
+        "area": {
+          "$ref": "#/$defs/region"
+        },
+        "request": {
+          "type": "string",
+          "maxLength": 16384,
+          "x-max-utf8-bytes": 16384,
+          "minLength": 1
+        },
+        "target": {
+          "enum": [
+            "app",
+            "overlay"
+          ]
+        },
+        "components": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/component"
+          }
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "area",
+        "request",
+        "target",
+        "components",
+        "events"
+      ],
+      "$comment": "The v1 annotation and its legacy nested objects remain extensible. Rust validates canonical nonempty notes, UTF-8 bytes and finite geometry arithmetic."
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "fluxr-development-request-v2"
+        },
+        "session": {
+          "$ref": "#/$defs/id"
+        },
+        "report": {
+          "$ref": "#/$defs/counter"
+        },
+        "attempt": {
+          "$ref": "#/$defs/counter"
+        },
+        "candidate": {
+          "$ref": "#/$defs/id"
+        },
+        "module": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_code": {
+          "$ref": "#/$defs/codePin"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "payload_format": {
+          "$ref": "#/$defs/payloadFormat"
+        },
+        "payload": {
+          "type": "string",
+          "maxLength": 1048576,
+          "x-max-utf8-bytes": 1048576,
+          "minLength": 1
+        },
+        "payload_sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": [
+        "schema",
+        "session",
+        "report",
+        "attempt",
+        "candidate",
+        "module",
+        "expected_code",
+        "state",
+        "payload_format",
+        "payload",
+        "payload_sha256"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "payload_format": {
+                "enum": [
+                  "game_edit",
+                  "scene_source"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "module": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "fluxr-development-report-v2"
+        },
+        "session": {
+          "$ref": "#/$defs/id"
+        },
+        "report": {
+          "$ref": "#/$defs/counter"
+        },
+        "host": {
+          "$ref": "#/$defs/id"
+        },
+        "module": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code": {
+          "$ref": "#/$defs/codePin"
+        },
+        "state_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "presentation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "annotation": {
+          "$ref": "#/$defs/annotation"
+        }
+      },
+      "required": [
+        "schema",
+        "session",
+        "report",
+        "host",
+        "module",
+        "code",
+        "state_revision",
+        "presentation",
+        "annotation"
+      ]
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "fluxr-development-receipt-v2"
+        },
+        "session": {
+          "$ref": "#/$defs/id"
+        },
+        "report": {
+          "$ref": "#/$defs/counter"
+        },
+        "attempt": {
+          "$ref": "#/$defs/counter"
+        },
+        "candidate": {
+          "$ref": "#/$defs/id"
+        },
+        "payload_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "phase": {
+          "enum": [
+            "prepared",
+            "activated",
+            "presented",
+            "rejected",
+            "cancelled",
+            "expired",
+            "unknown"
+          ]
+        },
+        "accepted": {
+          "type": "boolean"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/codePin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "presentation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/problem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/problem"
+          },
+          "maxItems": 8
+        },
+        "duplicate": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema",
+        "session",
+        "report",
+        "attempt",
+        "candidate",
+        "payload_sha256",
+        "phase",
+        "accepted",
+        "code",
+        "presentation",
+        "error",
+        "warnings",
+        "duplicate"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "activated",
+                  "presented"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "accepted": {
+                "const": true
+              },
+              "code": {
+                "$ref": "#/$defs/codePin"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "accepted": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "presented"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "presentation": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "presentation": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "rejected",
+                  "cancelled",
+                  "expired",
+                  "unknown"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "$ref": "#/$defs/problem"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "fluxr-development-capabilities-v2"
+        },
+        "host": {
+          "$ref": "#/$defs/id"
+        },
+        "versions": {
+          "const": [
+            1,
+            2
+          ]
+        },
+        "payload_formats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/payloadFormat"
+          },
+          "uniqueItems": true,
+          "maxItems": 3
+        },
+        "source_inspection": {
+          "type": "boolean"
+        },
+        "state_observation": {
+          "type": "boolean"
+        },
+        "stepping": {
+          "type": "boolean"
+        },
+        "replay": {
+          "type": "boolean"
+        },
+        "checkpoints": {
+          "type": "boolean"
+        },
+        "restore_code": {
+          "type": "boolean"
+        },
+        "restore_state": {
+          "type": "boolean"
+        },
+        "cancellation": {
+          "type": "boolean"
+        },
+        "max_payload_bytes": {
+          "const": 1048576
+        },
+        "max_reports": {
+          "const": 64
+        },
+        "max_receipts": {
+          "const": 64
+        }
+      },
+      "required": [
+        "schema",
+        "host",
+        "versions",
+        "payload_formats",
+        "source_inspection",
+        "state_observation",
+        "stepping",
+        "replay",
+        "checkpoints",
+        "restore_code",
+        "restore_state",
+        "cancellation",
+        "max_payload_bytes",
+        "max_reports",
+        "max_receipts"
+      ]
+    }
+  }
+}
