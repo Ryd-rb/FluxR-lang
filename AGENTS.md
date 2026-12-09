@@ -28,8 +28,6 @@
   coordinator for sustained concurrent qualification; see
   `docs/resource-safety-v1.md`. Never treat trusted native code or the local
   verification driver as a hostile-code sandbox.
-- When integrating with development and standalone release repositories, carry
-  accepted language, runtime, tooling and example changes to both and run
-  equivalent behavior and compatibility checks. Preserve each repository's Git
-  history and report any unresolved parity work. A source snapshot alone does
-  not demonstrate synchronization or authorize remote publication.
+- Follow the mandatory [FluxR repository alignment policy](docs/repository-alignment.md)
+  for every change. It governs private experiments, public promotion and
+  completion checks across both repositories.
