@@ -1,7 +1,6 @@
 {
   "schema": "fluxr-game-product-scenarios-v1",
   "platform": "x86_64-pc-windows-msvc",
-  "host_sha256": "30382f99689bf633307850878d17e00365268cf6cf23315de4be06e27ce74344",
   "native_source_commit": "25322c41e648092d11f99bd090945c7f3a5f9d46",
   "native_identity": "c87591514f7b3aa58711f9f4b63d76f0e468f51c6b87acb766751341c1cdd9ac",
   "game_source_sha256": "4f55ecb53e4156cca0d60f38a5d35e771d7b511ebbf30736d8c6cc7bf9a4658a",
@@ -34,7 +33,10 @@
   ],
   "rendered": [
     "regular-entry",
-    "target-contract"
+    "target-contract",
+    "renderer-smoke",
+    "normal-render",
+    "transparency-render"
   ],
   "coverage": {
     "bootstrap": "Four authenticated persistent sockets, exact source/assets/runtime identity before gameplay; bad identity fails admission.",
@@ -61,7 +63,11 @@
     "presentation_assets": "Actual checked cue/mesh frame rejection and state/asset preservation.",
     "composed_cue_providers": "Production muted cue continuation through rollback, fork and asset publication.",
     "process-admission": "Actual malformed bootstrap, source parse, native identity, schema, budget and stale replay provenance failures exit 1 before any tick/window activation.",
-    "structured_diagnostics": "Accepted hosted recovery: checked source spans and platform-specific fallback classifications."
+    "structured_diagnostics": "Accepted hosted recovery: checked source spans and platform-specific fallback classifications.",
+    "renderer-geometry": "Existing independent normal-transform, queue order/permutation/barrier and bounded lifetime geometry contracts.",
+    "renderer-smoke": "FLX-007 actual bounded current renderer scene, three frames and selected vendor/renderer adapter metadata.",
+    "normal-render": "FLX-005 actual transformed/geometric-reference scene, three frames and sixty mixed draws, finite transforms; manual visual match remains separately attributed.",
+    "transparency-render": "FLX-006 actual opaque/blended global ordering for six permutations, boundaries and eight render frames; no image readback."
   },
   "limits": {
     "command_seconds": 600,
@@ -101,5 +107,19 @@
   },
   "process_cases": [
     "process-admission"
-  ]
+  ],
+  "reference_host_sha256": "30382f99689bf633307850878d17e00365268cf6cf23315de4be06e27ce74344",
+  "primitive_fixtures": {
+    "renderer-geometry": {
+      "binary": "fluxr",
+      "filters": [
+        "native_runtime::transform_math::tests::",
+        "native_runtime::canvas::queue_tests::",
+        "native_runtime::mesh::normal_tests::model_preparation"
+      ],
+      "skip": [
+        "scene_queue_real_graphics"
+      ]
+    }
+  }
 }

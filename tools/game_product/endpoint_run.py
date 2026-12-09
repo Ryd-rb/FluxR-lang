@@ -100,6 +100,17 @@ class Run:
         finally:
             game.close()
 
+    def injected_checkpoint_failure(self):
+        game = Game(self.episodes[0])
+        try:
+            game.enter_combat()  # actual meaningful game checkpoint first
+            result = self.episodes[0].tools("assert", expected=game.world,
+                checks=[dict(path=[2], equals=dict(i64=-999))])
+            self.episodes[0].check("deliberately-false-checkpoint-assertion", result["passed"], result=result)
+            raise AssertionError("negative assertion was incorrectly reported as passed")
+        finally:
+            game.close()
+
     def replay(self, case):
         e = self.episodes[0]
         record = read(self.game / ("tests/traces/" + case + ".json"))
@@ -340,10 +351,14 @@ class Run:
 
 
 def main():
-    binary, digest, directory, run_id = sys.argv[1:]
+    binary, digest, directory, run_id, *options = sys.argv[1:]
+    if options not in ([], ["--inject-checkpoint-failure"]):
+        raise ValueError("unsupported endpoint diagnostic option")
     run = Run(Path(binary), digest, Path(directory), run_id)
     try:
         run.scenario("bootstrap", run.bootstrap)
+        if options:
+            run.scenario("injected-checkpoint-failure", run.injected_checkpoint_failure)
         for case in ["win", "lose_restart", "cover_occlusion"]:
             run.scenario("game-"+case, lambda case=case: run.gameplay(case))
             run.scenario("sealed-"+case, lambda case=case: run.replay(case))

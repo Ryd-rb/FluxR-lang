@@ -76,7 +76,7 @@ def checked(result):
 
 class FrozenProcess:
     """The small Popen interface consumed by the qualified HostMux."""
-    def __init__(self, command, *, expected_sha256, evidence, stdin=None, stdout=None, desktop=None, **kwargs):
+    def __init__(self, command, *, expected_sha256, evidence, stdin=None, stdout=None, desktop=None, env=None, **kwargs):
         if kwargs or stdin != subprocess.PIPE or stdout != subprocess.PIPE:
             raise ValueError("only explicit piped frozen launches are supported")
         self.command = list(map(str, command))
@@ -113,7 +113,7 @@ class FrozenProcess:
         startup.wShowWindow = subprocess.SW_HIDE
         startup.hStdInput, startup.hStdOutput, startup.hStdError = child_handles
         startup.lpAttributeList = {"handle_list": child_handles}
-        environment = dict(os.environ, PATH="")
+        environment = {**os.environ, **(env or {}), "PATH": ""}
         process = thread = None
         try:
             process, thread, self.pid, self.thread_id = _winapi.CreateProcess(

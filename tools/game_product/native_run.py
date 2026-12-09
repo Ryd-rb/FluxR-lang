@@ -8,13 +8,14 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import threading
 import time
 
-from qualify_game_product import ROOT, read, sha, write
+from qualify_game_product import ROOT, checked_path, read, sha, write
 from game_product.frozen_process import FrozenProcess
 
 
@@ -37,10 +38,10 @@ def desktop():
             raise ctypes.WinError(ctypes.get_last_error())
 
 
-def frozen(command, directory, digest, *, desktop_name=None, timeout=60):
+def frozen(command, directory, digest, *, desktop_name=None, timeout=60, env=None):
     directory.mkdir()
     p = FrozenProcess(command, expected_sha256=digest, evidence=directory / "process",
-                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, desktop=desktop_name)
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, desktop=desktop_name, env=env)
     p.stdin.close()
     overflow, errors = [], []
     def drain():
@@ -123,6 +124,7 @@ def admission(args, output, identity):
 
 def qualify(args, output, identity):
     game = ROOT / "examples/games/arena"
+    target_contract = checked_path(args.target_contract)
     inputs = output / "native-game"
     inputs.mkdir()
     shutil.copytree(game / "assets", inputs / "assets")
@@ -133,6 +135,7 @@ def qualify(args, output, identity):
     bounded = source.replace(old, "fn should_close 1 s record State bool do 0  1\n  ret le 8 field s ticks")
     (inputs / "game.fluxr").write_text(bounded, newline="\n")
     (inputs / "game.json").write_bytes((game / "game.json").read_bytes())
+    extra = {}
     with desktop() as name:
         code, raw, process = frozen([args.host.resolve(), inputs / "game.json"], output / "regular-process",
                                     identity["host_sha256"], desktop_name=name)
@@ -158,14 +161,33 @@ def qualify(args, output, identity):
                 raise ValueError("runtime failure falsely succeeded")
             negatives.append(dict(case=label, process=finish, failure=failures[0]))
         (inputs / "game.fluxr").write_text(bounded, newline="\n")
-        code, target_log, target_process = frozen([args.target_contract.resolve(), output / "target-inputs"],
-            output / "target-process", sha(args.target_contract), desktop_name=name)
+        code, target_log, target_process = frozen([target_contract, output / "target-inputs"],
+            output / "target-process", sha(target_contract), desktop_name=name)
         expected = [
             "FLX024_TARGET_CONTRACT_COMPLETE presentations=6 cameras=12 clears=12 overlays=12 state_rng_preserved=true readback=not_executed",
             "FLX024_CAPTURE_LIFECYCLE_COMPLETE actual_target_render=true cancellation_before_readback=true bounded_retirement=true exact_world_preserved=true"]
         if code != 0 or target_log.splitlines() != expected:
             raise ValueError("actual target/depth/cancellation contracts incomplete")
-    return {"regular-entry": dict(scenario="regular-entry", status="passed", run_id=identity["run_id"],
+        candidates = list(args.task_fixtures.glob("fluxr-*.exe"))
+        if len(candidates) != 1:
+            raise ValueError("unambiguous native renderer contract binary required")
+        renderer = checked_path(candidates[0])
+        checks = [
+            ("renderer-smoke", "native_runtime::render_smoke::renders_bounded_scene", "FLUXR_NATIVE_RENDER_COMPLETE frames=3"),
+            ("normal-render", "native_runtime::mesh::normal_tests::manual_normal_lighting_reference", "FLX005_RENDER_CONTRACT passed frames=3 draws=60 finite_transforms=true; visual_match=manual_unrecorded"),
+            ("transparency-render", "native_runtime::canvas::queue_tests::scene_queue_real_graphics", "FLX006_GRAPHICS_COMPLETE frames=8 permutations=6 non_image_contracts=passed visual_review=not_performed")]
+        for label, test, marker in checks:
+            code, log, finish = frozen([renderer, "--ignored", "--exact", test, "--nocapture", "--test-threads=1"],
+                output / label, sha(renderer), desktop_name=name, env=dict(FLUXR_NORMAL_FRAMES="3"))
+            if code != 0 or marker not in log.splitlines() or not re.search(r"test result: ok\. 1 passed; 0 failed; 0 ignored;", log):
+                raise ValueError("actual renderer contract did not complete: " + label)
+            metadata = dict(re.findall(r"^graphics_(vendor|renderer)=(.+)$", log, re.M))
+            if label == "renderer-smoke" and set(metadata) != {"vendor", "renderer"}:
+                raise ValueError("selected graphics adapter metadata absent")
+            extra[label] = dict(scenario=label, status="passed", run_id=identity["run_id"], process=finish,
+                                test=test, completion=marker, adapter=metadata,
+                                scope="actual non-image renderer assertions; manual visual match not inferred")
+    return {**extra, "regular-entry": dict(scenario="regular-entry", status="passed", run_id=identity["run_id"],
                 process=process, frames=len(frames), cues=cues, negative_processes=negatives,
                 source_sha256=sha(game / "game.fluxr"), bounded_source_sha256=sha(inputs / "game.fluxr"),
                 source_delta="Only should_close becomes ticks >= 8. Failure cases separately labelled.",

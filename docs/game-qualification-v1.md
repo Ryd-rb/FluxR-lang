@@ -30,7 +30,8 @@ python -B tools/qualify_game_product.py verify C:/qualification/evidence/NEW_ATT
   --host C:/qualification/fluxr-game-host.exe `
   --expected-source-commit EXACT_QUALIFICATION_COMMIT `
   --expected-target x86_64-pc-windows-msvc --expected-profile rendered `
-  --expected-manifest-sha256 EXACT_SCENARIO_MANIFEST_SHA256
+  --expected-manifest-sha256 EXACT_SCENARIO_MANIFEST_SHA256 `
+  --scenario-manifest C:/qualification/evidence/NEW_ATTEMPT/scenario-manifest.json
 ```
 
 Output must be new and outside the checkout. The driver never invokes Cargo or
@@ -57,6 +58,10 @@ scenario manifest identity. A copied record cannot qualify a different binary
 or silently substitute a headless result for a rendered package. Separately
 built root test fixtures may name `--task-source-commit`; old test executables
 must not be relabelled after their test source changes.
+Each run retains the exact sealed manifest bytes. Consumers can verify an older
+record with its retained seal independently of a later checkout's inventory.
+The reference host digest in the inventory identifies the accepted FLX-027
+artifact; a newly built executable binds its own digest and requires its own run.
 
 Display-free provider tests reuse the production physics/asset composition and
 rollback fixtures. Root `task_control` and `task_steps` exercise actual bounded
@@ -81,6 +86,15 @@ visual review remain supporting renderer evidence. Physical keyboard play by a
 human and a selected hardware adapter name are unavailable from the frozen CLI;
 they must not be inferred from a semantic render pass.
 
+The profile also selects the existing root normal-transform and scene-queue
+geometry tests. Rendered execution runs the FLX-005 finite-transform/mixed-draw
+scene (three frames, sixty draws), FLX-006 global opaque/transparent ordering
+(six permutations, eight frames) and FLX-007 renderer smoke (three frames).
+The last fixture reports the actual diagnostic context's OpenGL vendor/renderer.
+It does not infer a shipping CLI adapter from system device enumeration. The
+normal reference's visual match remains explicitly unrecorded; retained FLX-027
+human review applies to the exact original shipping artifact/game.
+
 ## Evidence and failure contract
 
 `product.json` uses `fluxr-game-product-v1`. Identity binds a random attempt ID,
@@ -102,12 +116,19 @@ Harness tests use real false-success, nonzero, timeout and output-overflow child
 and test the downstream CLI exit. They test missing/duplicate outcomes and
 corruption independently of the product's own assertions.
 
+For a real integration negative, use the same `run` command and add
+`--inject-failure checkpoint-assertion`. It reaches the actual combat checkpoint,
+submits an intentionally false state assertion to the product endpoint, and
+must exit 1 with `status=failed` and no passing completion. Successful owner EOF
+cleanup does not erase the primary scenario failure. This diagnostic is never
+enabled in normal push checks and does not manufacture a failing main commit.
+
 ## CI and downstream packaging
 
 `.github/workflows/game-product.yml` runs on scoped source, dependency, lock,
 schema, game, test and harness changes, including root/shared edits. The normal
 Windows hosted job builds once with Rust 1.99.1, lockfiles, two jobs and separate
-host/root manifest targets, then runs the complete headless profile. No build
+host/root manifest targets (root tests use `native-runtime`), then runs the complete headless profile. No build
 occurs between source edits. An explicit workflow dispatch with `render=true`
 requires actual device execution; missing graphics/audio fails and retains the
 attempt. It is not converted into a passing skip. Every workflow command

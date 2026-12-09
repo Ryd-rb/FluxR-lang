@@ -78,7 +78,7 @@ jobs:
           cargo -V | Out-File -Append "$env:RUNNER_TEMP/product-build/toolchain.txt"
           cargo build --manifest-path crates/fluxr-game-host/Cargo.toml --release --locked -j 2 --target-dir "$env:RUNNER_TEMP/product-host" --bin fluxr-game-host --tests --example target_render_contract 2>&1 | Tee-Object "$env:RUNNER_TEMP/product-build/host.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release --locked -j 2 --features host-transport --target-dir "$env:RUNNER_TEMP/product-tasks" --test task_control --test task_steps --test structured_diagnostics 2>&1 | Tee-Object "$env:RUNNER_TEMP/product-build/tasks.log"
+          cargo test --release --locked -j 2 --features native-runtime --lib --no-run --target-dir "$env:RUNNER_TEMP/product-tasks" --test task_control --test task_steps --test structured_diagnostics 2>&1 | Tee-Object "$env:RUNNER_TEMP/product-build/tasks.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Qualify actual game lifecycle without compiling Rust
         shell: pwsh

@@ -145,15 +145,19 @@ class Harness(unittest.TestCase):
     def test_scoped_child_environment_preserves_empty_parent_values(self):
         before=dict(os.environ)
         row=bounded([sys.executable,"-B","-c","import os; assert os.environ['PRODUCT_FIXTURE_ONLY']=='yes'; assert os.environ['PRODUCT_EMPTY_VALUE']==''"],
-                    self.directory/"environment.log",env=dict(os.environ,PRODUCT_FIXTURE_ONLY="yes",PRODUCT_EMPTY_VALUE=""))
+                    self.directory/"environment.log",env=dict(PRODUCT_FIXTURE_ONLY="yes",PRODUCT_EMPTY_VALUE=""))
         require_process(row)
         self.assertEqual(dict(os.environ),before)
 
     def test_downstream_cli_failure_is_nonzero(self):
         # A standalone CI step really exits nonzero for missing/false records.
         path=self.directory / "product.json";write(path,dict(status="passed"))
-        result=subprocess.run([sys.executable,"-B",ROOT/"tools/qualify_game_product.py","verify",path],capture_output=True)
-        self.assertNotEqual(result.returncode,0)
+        binary=self.directory/"host.exe";binary.write_bytes(b"fixture")
+        result=subprocess.run([sys.executable,"-B",ROOT/"tools/qualify_game_product.py","verify",path,
+            "--host",binary,"--expected-source-commit","source","--expected-target","windows",
+            "--expected-profile","headless","--expected-manifest-sha256",sha(ROOT/"tests/game_product/scenarios.json")],capture_output=True)
+        self.assertEqual(result.returncode,1)
+        self.assertIn(b"qualification rejected",result.stderr)
 
 
 if __name__ == "__main__":

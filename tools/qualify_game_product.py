@@ -72,7 +72,7 @@ def source_inventory():
                                     "tools/game_product", "tools/qualify_game_product.py",
                                     "tests/game_product", "examples/games/arena", "crates/fluxr-game-host/tests",
                                     ".github/workflows/game-product.yml", "docs/game-qualification-v1.md", "schemas/game-product-v1.json",
-                                    "crates/fluxr-game-host/examples", "tests/task_control.rs", "tests/task_steps.rs", "tests/structured_diagnostics.rs"], cwd=ROOT).decode().split("\0")
+                                    "crates/fluxr-game-host/examples", "tests/task_control.rs", "tests/task_steps.rs", "tests/structured_diagnostics.rs", "tests/native_runtime_smoke/fixture.rs"], cwd=ROOT).decode().split("\0")
     # Include newly authored qualification files before their first commit.
     paths += [p.relative_to(ROOT).as_posix() for directory in ("tools/game_product", "tests/game_product")
               for p in (ROOT / directory).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
@@ -83,22 +83,10 @@ def source_inventory():
 
 def bounded(command, log, *, timeout=600, limit=33554432, env=None):
     """Reuse FLX-007's bounded drain, private temp and process-tree cleanup."""
-    from unittest.mock import patch
-    import verify_checkout as verifier
+    from verify_checkout import Check, run_check
     command = tuple(map(str, command))
-    original = verifier.subprocess.Popen
-    def launch(*args, **kwargs):
-        # Never clear/restore process-global os.environ. On Windows restoring an
-        # empty value can delete it from the native environment (notably injected
-        # GIT_CONFIG_VALUE_n). Preserve the verifier's private temp directories.
-        private = kwargs.get("env") or dict(os.environ)
-        environment = dict(env or private)
-        environment.update({key: private[key] for key in ("TMPDIR", "TMP", "TEMP") if key in private})
-        kwargs["env"] = environment
-        return original(*args, **kwargs)
-    with patch.object(verifier.subprocess, "Popen", launch):
-        result = verifier.run_check(verifier.Check(Path(log).stem, command, "complete_product_fixture"),
-                                    ROOT, Path(log), timeout, limit)
+    result = run_check(Check(Path(log).stem, command, "complete_product_fixture"),
+                       ROOT, Path(log), timeout, limit, env_overrides=env)
     terminal = result["terminal"]
     if terminal in {"passed", "failed"} and result["exit_code"] is not None:
         terminal = "exited"
@@ -114,7 +102,7 @@ def require_process(row, expected=0):
         raise ValueError(f"command failed: {row}")
 
 
-def validate_record(record, directory, manifest, *, host=None, expected=None):
+def validate_record(record, directory, manifest, *, host=None, expected=None, manifest_sha256=None):
     """Strict downstream gate; never infer completion from an exit or log phrase."""
     directory = checked_path(directory)
     if record.get("schema") != "fluxr-game-product-v1" or record.get("status") != "passed":
@@ -129,11 +117,11 @@ def validate_record(record, directory, manifest, *, host=None, expected=None):
         if key in manifest and identity.get(key) != manifest[key]:
             raise ValueError("record does not bind the sealed game/input identity")
     if manifest.get("schema") == "fluxr-game-product-scenarios-v1":
-        if identity.get("scenario_manifest_sha256") != sha(MANIFEST):
+        if manifest_sha256 is not None and identity.get("scenario_manifest_sha256") != manifest_sha256:
             raise ValueError("scenario manifest changed since qualification")
         if not record.get("supporting_evidence"):
             raise ValueError("missing supporting process traces and ledgers")
-        if len(record["commands"]) != 1 + 2 * len(manifest["fixtures"] + manifest["task_fixtures"]):
+        if len(record["commands"]) != 1 + 2 * len(manifest["fixtures"] + manifest["task_fixtures"] + list(manifest.get("primitive_fixtures", {}))):
             raise ValueError("missing or duplicated command outcome")
     for key, value in (expected or {}).items():
         actual = record["profile"] if key == "profile" else identity.get(key)
@@ -145,7 +133,7 @@ def validate_record(record, directory, manifest, *, host=None, expected=None):
         raise ValueError("missing or stale completion")
     if not record["commands"]:
         raise ValueError("missing command results")
-    required = manifest["endpoint"] + manifest["fixtures"] + manifest.get("task_fixtures", []) + manifest.get("process_cases", [])
+    required = manifest["endpoint"] + manifest["fixtures"] + manifest.get("task_fixtures", []) + manifest.get("process_cases", []) + list(manifest.get("primitive_fixtures", {}))
     if record["profile"] == "rendered":
         required += manifest["rendered"]
         if record.get("device_gate") != "executed_non_image_contracts":
@@ -237,6 +225,8 @@ def run(args):
             raise ValueError("supplied host identity mismatch")
         source = source_inventory()
         write(output / "source-inventory.json", source)
+        with (output / "scenario-manifest.json").open("xb") as retained:
+            retained.write(MANIFEST.read_bytes())
         identity["source_inventory_sha256"] = sha(output / "source-inventory.json")
         if sha(ROOT / "examples/games/arena/game.fluxr") != manifest["game_source_sha256"]:
             raise ValueError("sealed game source mismatch")
@@ -254,7 +244,7 @@ def run(args):
         for commit, paths in [(args.fixture_source_commit or args.native_source_commit,
                               ["crates/fluxr-game-host/tests", "crates/fluxr-game-host/examples"]),
                              (args.task_source_commit or args.native_source_commit,
-                              ["tests/task_control.rs", "tests/task_steps.rs", "tests/structured_diagnostics.rs"])]:
+                              ["tests/task_control.rs", "tests/task_steps.rs", "tests/structured_diagnostics.rs", "tests/native_runtime_smoke/fixture.rs"])]:
             if subprocess.check_output(["git", "diff", commit, "--", *paths], cwd=ROOT):
                 raise ValueError("prebuilt fixture test source differs from its declared build commit")
         from game_product.native_run import admission
@@ -263,6 +253,8 @@ def run(args):
         report["outcomes"].append(dict(scenario="process-admission", status="passed", run_id=identity["run_id"], evidence=evidence.name, evidence_sha256=sha(evidence)))
         worker = [sys.executable, "-B", ROOT / "tools/game_product/endpoint_run.py",
                   args.host.resolve(), args.host_sha256, output, identity["run_id"]]
+        if args.inject_failure == "checkpoint-assertion":
+            worker.append("--inject-checkpoint-failure")
         row = bounded(worker, output / "endpoint.log")
         report["commands"].append(row)
         # Exact owned ephemeral credential file; never upload it after a failed
@@ -278,18 +270,21 @@ def run(args):
             if outcome["scenario"] != name or outcome["run_id"] != identity["run_id"]:
                 raise ValueError("wrong scenario identity")
             report["outcomes"].append(dict(outcome, evidence=path.name, evidence_sha256=sha(path)))
-        for name in manifest["fixtures"] + manifest["task_fixtures"]:
-            directory = args.task_fixtures if name in manifest["task_fixtures"] else args.fixtures
-            candidates = list(directory.glob(name + "-*.exe"))
+        primitives = manifest.get("primitive_fixtures", {})
+        root_fixtures = manifest["task_fixtures"] + list(primitives)
+        for name in manifest["fixtures"] + root_fixtures:
+            directory = args.task_fixtures if name in root_fixtures else args.fixtures
+            spec = primitives.get(name, {})
+            candidates = list(directory.glob(spec.get("binary", name) + "-*.exe"))
             if len(candidates) != 1:
                 raise ValueError(f"fixture binary missing or ambiguous: {name}")
-            binary = candidates[0].resolve()
-            fixture_digest = sha(checked_path(candidates[0]))
-            env = dict(os.environ, FLUXR_GAME_TEST_ROOT=str(output / (name + "-inputs")))
+            binary = checked_path(candidates[0])
+            fixture_digest = sha(binary)
+            env = dict(FLUXR_GAME_TEST_ROOT=str(output / (name + "-inputs")))
             Path(env["FLUXR_GAME_TEST_ROOT"]).mkdir()
             # Device-only cases and the optional measurement are explicit. The
             # rendered regular entry supplies actual process/closure contracts.
-            selected = [word for skip in manifest["fixture_exclusions"].get(name, []) for word in ("--skip", skip)]
+            selected = spec.get("filters", []) + [word for skip in manifest["fixture_exclusions"].get(name, []) + spec.get("skip", []) for word in ("--skip", skip)]
             inventory = bounded([binary, *selected, "--list"], output / (name + "-inventory.log"), env=env)
             report["commands"].append(inventory)
             require_process(inventory)
@@ -302,7 +297,7 @@ def run(args):
             evidence = output / (name + ".json")
             write(evidence, dict(scenario=name, run_id=identity["run_id"], status="passed", executable=str(binary),
                   sha256=fixture_digest, native_source_commit=args.native_source_commit,
-                  fixture_source_commit=(args.task_source_commit if name in manifest["task_fixtures"] else args.fixture_source_commit) or args.native_source_commit, tests=tests,
+                  fixture_source_commit=(args.task_source_commit if name in root_fixtures else args.fixture_source_commit) or args.native_source_commit, tests=tests,
                   inventory=inventory, execution=row))
             report["outcomes"].append(dict(scenario=name, run_id=identity["run_id"], status="passed",
                                           evidence=evidence.name, evidence_sha256=sha(evidence)))
@@ -319,7 +314,7 @@ def run(args):
         if source_inventory() != source or sha(args.host) != identity["host_sha256"]:
             raise ValueError("source or executable changed during qualification")
         # Explicit non-image trace paths only. Never hash captures or raster data.
-        support = ["endpoint-result.json", "invocation.json", "host-process/start.json", "host-process/finish.json", "host-process/job-events.jsonl"]
+        support = ["endpoint-result.json", "invocation.json", "scenario-manifest.json", "host-process/start.json", "host-process/finish.json", "host-process/job-events.jsonl"]
         support += [f"fixture_{n}.jsonl" for n in range(4)]
         support += [f"game-{case}-trace.json" for case in ("win", "lose_restart", "cover_occlusion")]
         for case in ("missing-bootstrap", "native-identity", "missing-schema", "budget", "parse-error", "stale-trace"):
@@ -327,10 +322,13 @@ def run(args):
         if args.profile == "rendered":
             for name in ("regular-process", "checked-trap", "fuel", "target-process"):
                 support += [f"{name}/events.log", f"{name}/process/start.json", f"{name}/process/finish.json"]
+            for name in manifest["rendered"]:
+                if name in {"renderer-smoke", "normal-render", "transparency-render"}:
+                    support += [f"{name}/events.log", f"{name}/process/start.json", f"{name}/process/finish.json"]
         report["supporting_evidence"] = {name: sha(output / name) for name in support}
         report["status"] = "passed"
         report["completion"] = dict(run_id=identity["run_id"], scenario_count=len(report["outcomes"]), terminal=True)
-        validate_record(report, output, manifest)
+        validate_record(report, output, manifest, manifest_sha256=sha(MANIFEST))
     except Exception as error:
         report["status"] = "failed"
         report["error"] = dict(kind=type(error).__name__, detail=str(error))
@@ -353,6 +351,8 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--profile", choices=("headless", "rendered"), default="headless")
     p.add_argument("--target-contract", type=Path)
+    p.add_argument("--inject-failure", choices=("checkpoint-assertion",),
+                   help="diagnostic only: deliberately fail a real game's checkpoint assertion; this run must exit 1")
     p = sub.add_parser("verify")
     p.add_argument("record", type=Path)
     p.add_argument("--host", type=Path, required=True)
@@ -360,12 +360,18 @@ def main():
     p.add_argument("--expected-target", required=True)
     p.add_argument("--expected-profile", choices=("headless", "rendered"), required=True)
     p.add_argument("--expected-manifest-sha256", required=True)
+    p.add_argument("--scenario-manifest", type=Path, default=MANIFEST,
+                   help="exact retained seal; permits verifying an older qualification independently of the current inventory")
     args = parser.parse_args()
     try:
         if args.action == "run":
             return run(args)
         checked_path(args.record)
-        validate_record(read(args.record), args.record.parent, read(MANIFEST), host=args.host,
+        sealed_manifest = checked_path(args.scenario_manifest)
+        if sha(sealed_manifest) != args.expected_manifest_sha256:
+            raise ValueError("consumer scenario manifest differs from expected seal")
+        validate_record(read(args.record), args.record.parent, read(sealed_manifest), host=args.host,
+                        manifest_sha256=sha(sealed_manifest),
                         expected=dict(source_commit=args.expected_source_commit, target=args.expected_target,
                                       profile=args.expected_profile, scenario_manifest_sha256=args.expected_manifest_sha256))
         print("complete product record verified")
