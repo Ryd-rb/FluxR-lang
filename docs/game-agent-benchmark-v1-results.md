@@ -119,7 +119,7 @@ and total project/coordinator usage remain unknown. The original signed grading
 audit correctly recorded `usage_unknown`; this later native receipt supplements
 accounting without altering gameplay grades.
 
-Observed author friction was two metadata-tool validation errors, one incorrect
+Author self-reports identified two metadata-tool validation errors; FLX-030's full native-record review found three (T1/P1 twice and T3/P4 once). Other observed friction was one incorrect
 documentation path followed by reading the shipped JSON API, and one repeated
 bounded read after truncation. These are retained tooling/discoverability
 events, not evidence of failed checked math or collection operations.

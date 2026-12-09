@@ -34,7 +34,11 @@ class GeneratorTests(unittest.TestCase):
 
     def test_catalog_has_all_profile_contracts(self):
         schema = json.loads((ROOT / "schemas/game-api-v1.json").read_text())
-        self.assertEqual(len(schema["services"]),25)
+        self.assertEqual(len(schema["services"]),26)
+        lookup = next(service for service in schema["services"] if service["name"] == "game_asset_lookup")
+        self.assertEqual(lookup["params"], [{"name": "asset_id", "type": "uint"}])
+        self.assertEqual(lookup["result"], {"name": "asset", "type": "uint", "handle": "Asset"})
+        self.assertEqual((lookup["effect"], lookup["permission"]), ("Snapshot", "assets"))
         for service in schema["services"]:
             self.assertEqual(len(service["params"]),len(service["example"]))
             self.assertTrue(service["permission"])
