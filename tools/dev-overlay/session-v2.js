@@ -39,6 +39,11 @@ export class BrowserPreviewSession {
     }
 
     validate(value) { return JSON.parse(this.vm.protocol_validate(JSON.stringify(value))); }
+    assertActive() {
+        if (this.isActive?.() === false) {
+            const error = Error('Overlay attachment disposed'); error.name = 'AbortError'; throw error;
+        }
+    }
     async call(path, body) {
         try { return await this.api(`v2/${this.session}/${path}`, body); }
         catch (error) {
@@ -48,6 +53,7 @@ export class BrowserPreviewSession {
     }
 
     async report(note, parts, target, capture) {
+        this.assertActive();
         if (this.expired) throw Error('Browser session expired; explicitly reconnect before sending another report');
         if (!this.pendingReport) {
             if (this.reports.size >= 64) throw Error('Browser report capacity reached; explicitly reconnect');
@@ -75,6 +81,7 @@ export class BrowserPreviewSession {
     }
 
     async evaluate(request) {
+        this.assertActive();
         const receipt = { schema: 'fluxr-development-receipt-v2', session: request.session,
             report: request.report, attempt: request.attempt, candidate: request.candidate,
             payload_sha256: request.payload_sha256, phase: 'rejected', accepted: false,
@@ -85,14 +92,20 @@ export class BrowserPreviewSession {
         if (!this.capabilities.payload_formats.includes(request.payload_format))
             return reject(problem('unsupported', 'Host does not support this payload format'));
         let activation;
+        let applying = false;
         try {
             const live = await this.snapshot();
+            this.assertActive();
             const mismatch = JSON.parse(this.vm.protocol_check_base(JSON.stringify(request), JSON.stringify(report), JSON.stringify(live)));
             if (mismatch) return reject(mismatch);
             this.state = 'applying';
+            applying = true;
             // The adapter must repeat the compare at its actual commit boundary.
             activation = await this.apply(request.payload, request);
         } catch (error) {
+            if (!applying && error?.name === 'AbortError') throw error;
+            if (error?.name === 'AbortError' && this.isActive?.() === false)
+                return reject(problem('cancelled', error), 'cancelled');
             return reject(problem(error?.code === 'stale_code' || error?.code === 'stale_state' ? error.code : 'validation', error));
         }
         try {
@@ -104,6 +117,7 @@ export class BrowserPreviewSession {
         }
         // Successful publication is retained before optional presentation/inspection.
         this.outcome = { request, receipt };
+        if (this.isActive?.() === false) return receipt;
         const warning = error => {
             receipt.warnings.push(problem('observation', error));
             try { this.onWarning?.(receipt.warnings[receipt.warnings.length - 1].message); } catch {}
@@ -117,14 +131,18 @@ export class BrowserPreviewSession {
                 }
             } catch (error) { warning(error); }
         }
-        try { await this.observe?.(); } catch (error) { warning(error); }
+        if (this.isActive?.() !== false) {
+            try { await this.observe?.(); } catch (error) { warning(error); }
+        }
         return receipt;
     }
 
     async advance() {
+        this.assertActive();
         if (this.expired) throw Error('Browser session expired; retained outcomes will not be replayed');
         if (!this.outcome) {
             const incoming = await this.call('preview');
+            this.assertActive();
             if (!incoming) { this.state = 'idle'; return; }
             const request = this.validate(incoming);
             if (request.schema !== 'fluxr-development-request-v2' || request.session !== this.session)
@@ -140,6 +158,7 @@ export class BrowserPreviewSession {
                 this.completed.set(request.attempt, this.outcome);
             }
         }
+        if (this.isActive?.() === false) { this.state = 'disposed'; return this.outcome.receipt; }
         this.state = 'receipt_delivery';
         const reply = await this.call('receipt', this.outcome.receipt);
         const acknowledged = this.validate(reply.receipt);

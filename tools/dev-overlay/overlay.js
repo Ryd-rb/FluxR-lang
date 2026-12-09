@@ -2,6 +2,12 @@ import { DevelopmentOverlay } from '/pkg/fluxr.js';
 import { BrowserPreviewSession } from './session-v2.js';
 
 const endpoint = '/__fluxr/';
+const attachments = new WeakMap();
+function disposedError() {
+    const error = Error('Overlay attachment disposed');
+    error.name = 'AbortError';
+    return error;
+}
 function noteBudget(draft, limit) {
     // Rust str::trim uses Unicode White_Space (unlike JS trim, this includes
     // U+0085 and excludes U+FEFF). Count the exact canonical submission bytes.
@@ -19,15 +25,16 @@ function diagnostic(cause, fallback) {
     return fallback;
 }
 
-async function api(path, body) {
+async function requestApi(path, body, signal) {
     const response = await fetch(
         endpoint + path,
         body === undefined
-            ? { cache: 'no-store' }
+            ? { cache: 'no-store', signal }
             : {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify(body),
+                  signal,
               },
     );
     if (!response.ok) {
@@ -40,9 +47,93 @@ async function api(path, body) {
 
 // Call from a development entry after initializing FluxR WASM. The host owns its clock and checked publication boundary.
 export async function attachOverlay({ setPaused, apply, components, instructions, protocol = 1,
-    capabilities, snapshot, present }) {
+    capabilities, snapshot, present, getPaused = () => false, acquirePause, signal,
+    disposeTimeoutMs = 250 }) {
     if (protocol !== 1 && protocol !== 2) throw Error('Unsupported development protocol');
+    if (!Number.isInteger(disposeTimeoutMs) || disposeTimeoutMs < 1 || disposeTimeoutMs > 1000)
+        throw Error('disposeTimeoutMs must be 1..1000');
+    if (attachments.has(document)) throw Error('Overlay already attached or disposing on this document');
+    let disposed = false, finalized = false, finalizing = false, operations = 1,
+        initialized = false, initializationFinished = false, timer = null, panelOpen = false, pauseOwned = false,
+        closePanel = () => false, openPanel = () => false, viewStatus = () => ({}),
+        releaseWasm = () => {}, terminal = async () => ({}), disposedResult;
+    const requests = new Set(), cleanups = [], sessions = new Map(), cancellation = new AbortController();
+    let resolveDisposed;
+    const disposal = new Promise(resolve => { resolveDisposed = resolve; });
+    const current = () => { if (disposed) throw disposedError(); };
+    const copy = value => value == null ? null : JSON.parse(JSON.stringify(value));
+    async function finalize() {
+        if (!disposed || operations || finalizing) return;
+        finalizing = true;
+        let result;
+        try { result = await terminal(); }
+        catch (error) { result = { cleanupError: diagnostic(error, 'Overlay cleanup failed') }; }
+        try { releaseWasm(); }
+        catch (error) { result.cleanupError = diagnostic(error, 'WASM release failed'); }
+        finalized = true;
+        attachments.delete(document);
+        disposedResult = { ...result, state: 'disposed', protocol };
+        resolveDisposed(copy(disposedResult));
+    }
+    const finish = () => { operations--; void finalize(); };
+    const begin = () => { current(); operations++; return finish; };
+    function dispose() {
+        if (!disposed) {
+            disposed = true;
+            cancellation.abort();
+            if (timer !== null) { clearTimeout(timer); timer = null; }
+            for (const request of requests) request.abort();
+            try { closePanel(); } catch {}
+            for (const cleanup of cleanups.splice(0)) { try { cleanup(); } catch {} }
+        }
+        void finalize();
+        return disposal;
+    }
+    const controller = {
+        open: () => disposed ? false : openPanel(),
+        close: () => closePanel(),
+        dispose,
+        status: () => copy(disposedResult ?? { ...viewStatus(), protocol,
+            state: disposed ? 'disposing' : initialized ? (panelOpen ? 'open' : 'closed') : 'initializing',
+            pauseOwned, scheduled: timer !== null, requests: requests.size }),
+    };
+    attachments.set(document, controller);
+    const abort = () => { void dispose(); };
+    signal?.addEventListener('abort', abort, { once: true });
+    cleanups.push(() => signal?.removeEventListener('abort', abort));
+    if (signal?.aborted) void dispose();
+    async function api(path, body) {
+        current();
+        const request = new AbortController();
+        requests.add(request);
+        try {
+            const result = await requestApi(path, body, request.signal);
+            if (typeof result?.session === 'string') sessions.set(result.session, path.startsWith('v2/') ? 2 : 1);
+            current();
+            return result;
+        } finally { requests.delete(request); }
+    }
+    async function boundedRequest(path, body) {
+        const request = new AbortController();
+        let timeout;
+        try {
+            return await Promise.race([requestApi(path, body, request.signal), new Promise((_, reject) => {
+                timeout = setTimeout(() => { request.abort(); reject(Error('Terminal delivery timed out')); }, disposeTimeoutMs);
+            })]);
+        } finally { clearTimeout(timeout); request.abort(); }
+    }
+    terminal = async () => {
+        const closed = [];
+        for (const [session, version] of sessions) {
+            try { await boundedRequest(`${version === 2 ? 'v2/' : ''}${encodeURIComponent(session)}/close`, {}); closed.push({ session, closed: true }); }
+            catch (error) { closed.push({ session, closed: error.status === 410, status: error.status ?? null }); }
+        }
+        return { sessions: closed };
+    };
+    try {
+    current();
     const vm = new DevelopmentOverlay(JSON.stringify(await api('config')));
+    releaseWasm = () => vm.free?.();
     const config = JSON.parse(vm.settings());
     const modal = document.createElement('dialog');
     modal.setAttribute('aria-label', 'Annotate the paused app');
@@ -58,6 +149,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     <div class="region" hidden></div><form><span role="status">Drag an area</span><div class="actions"><button type="button" class="target">Overlay feedback</button><button type="button" class="close" aria-label="Resume app">Resume</button></div><textarea hidden aria-label="Describe the change" aria-describedby="fluxr-note-budget" placeholder="Describe the change"></textarea><button hidden class="send">Send</button><small id="fluxr-note-budget" class="budget" role="status" aria-live="polite"></small></form>`;
     modal.className = 'fluxr-annotation';
     document.body.append(modal);
+    cleanups.push(() => { try { modal.close(); } finally { modal.remove?.(); } });
     const get = (s) => modal.querySelector(s);
     const form = get('form'),
         note = get('textarea'),
@@ -73,25 +165,54 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         previousFocus,
         frozen = [];
     let captured, reportDraft, polling = false;
+    let releasePause = () => {};
+    function releasePointer() {
+        if (activePointer !== null) {
+            try {
+                if (!modal.hasPointerCapture || modal.hasPointerCapture(activePointer)) modal.releasePointerCapture?.(activePointer);
+            } catch {}
+            activePointer = null;
+            vm.end();
+        }
+    }
+    function restoreFocus() {
+        if (previousFocus?.isConnected === true) previousFocus.focus?.({ preventScroll: true });
+        previousFocus = undefined;
+    }
+    closePanel = () => {
+        if (!panelOpen) return false;
+        releasePointer();
+        panelOpen = false;
+        if (vm.paused()) vm.toggle();
+        modal.close();
+        try { releasePause(); } finally { pauseOwned = false; releasePause = () => {}; }
+        restoreFocus();
+        return true;
+    };
+    cleanups.push(releasePointer);
     if (protocol === 2 && (typeof snapshot !== 'function' || typeof apply !== 'function'))
         throw Error('V2 requires admitted snapshot and checked compare-and-apply callbacks');
     const v2 = protocol === 2 ? await BrowserPreviewSession.connect({ vm, api, capabilities, instructions,
-        snapshot, apply, present,
-        observe: async () => { if (vm.paused()) frozen = await components(); },
-        onWarning: message => { status.textContent = 'Preview activated; observation warning: ' + message; },
+        snapshot, apply: (source, request) => apply(source, request, { signal: cancellation.signal }), present,
+        isActive: () => !disposed,
+        observe: async () => { if (!disposed && vm.paused()) { const parts = await components(); if (!disposed) frozen = parts; } },
+        onWarning: message => { if (!disposed) status.textContent = 'Preview activated; observation warning: ' + message; },
     }) : null;
+    current();
     function updateNoteBudget() {
         const result = noteBudget(note.value, config.note_limit);
+        if (disposed) return result;
         budget.textContent = `${result.bytes}/${config.note_limit} UTF-8 bytes` +
             (result.bytes === 0 ? ' — enter a note' : result.bytes > config.note_limit ? ' — over limit' : '');
         send.disabled = sending || composing || !result.valid;
         return result;
     }
-    note.oninput = updateNoteBudget;
-    note.oncompositionstart = () => { composing = true; updateNoteBudget(); };
-    note.oncompositionend = () => { composing = false; updateNoteBudget(); };
+    note.oninput = () => { if (!disposed) updateNoteBudget(); };
+    note.oncompositionstart = () => { if (!disposed) { composing = true; updateNoteBudget(); } };
+    note.oncompositionend = () => { if (!disposed) { composing = false; updateNoteBudget(); } };
     updateNoteBudget();
     function display(r) {
+        if (disposed) return;
         Object.assign(region.style, {
             left: r.x + 'px',
             top: r.y + 'px',
@@ -101,6 +222,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         region.hidden = false;
     }
     function editNote() {
+        if (disposed) return;
         note.hidden = send.hidden = false;
         updateNoteBudget();
         note.focus({ preventScroll: true });
@@ -110,11 +232,22 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             } catch {}
         }
     }
-    function toggle() {
-        if (sending) return;
-        const paused = vm.toggle();
-        setPaused(paused);
-        if (paused) {
+    openPanel = () => {
+        if (disposed || panelOpen || sending) return false;
+        previousFocus = document.activeElement;
+        if (acquirePause) {
+            const release = acquirePause();
+            if (typeof release !== 'function') throw Error('acquirePause must return a release function');
+            releasePause = release;
+            pauseOwned = true;
+        } else if (!getPaused()) {
+            setPaused(true);
+            pauseOwned = true;
+            releasePause = () => setPaused(false);
+        }
+        if (!vm.paused()) vm.toggle();
+        panelOpen = true;
+        try {
             if (v2) {
                 const viewport = { width: globalThis.innerWidth ?? 0, height: globalThis.innerHeight ?? 0,
                     device_scale: globalThis.devicePixelRatio ?? 1 };
@@ -122,19 +255,26 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                     captured = Promise.resolve(snapshot()).then(value => ({ value: { ...value, viewport } }), error => ({ error }));
                 } catch (error) { captured = Promise.resolve({ error }); }
             }
-            previousFocus = document.activeElement;
             frozen = JSON.parse(JSON.stringify(components()));
+            current();
             status.textContent = v2 ? 'Drag an area · revision-pinned previews' : 'Drag an area · legacy unpinned previews';
             note.hidden = send.hidden = region.hidden = true;
             target = 'app';
-            activePointer = null;
+            releasePointer();
             modal.showModal();
-        } else {
-            modal.close();
-            previousFocus?.focus?.({ preventScroll: true });
-        }
+            return true;
+        } catch (error) { closePanel(); throw error; }
+    };
+    function toggle() {
+        if (disposed) return;
+        if (panelOpen) closePanel(); else openPanel();
     }
-    document.addEventListener(
+    function listen(target, event, handler, options) {
+        const guarded = e => { if (!disposed) handler(e); };
+        target.addEventListener(event, guarded, options);
+        cleanups.push(() => target.removeEventListener?.(event, guarded, options));
+    }
+    listen(document,
         'keydown',
         (e) => {
             if (e.key === config.pause_key || (vm.paused() && e.key === 'Escape')) {
@@ -146,7 +286,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         true,
     );
     for (const action of ['click', 'change', 'input'])
-        document.addEventListener(
+        listen(document,
             action,
             (e) => {
                 if (!vm.paused() && e.target instanceof Element) {
@@ -156,12 +296,13 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             },
             true,
         );
-    get('.close').onclick = toggle;
+    get('.close').onclick = () => { if (!disposed) closePanel(); };
     modal.oncancel = (e) => {
         e.preventDefault();
         toggle();
     };
     get('.target').onclick = () => {
+        if (disposed) return;
         target = 'overlay';
         const r = form.getBoundingClientRect();
         vm.begin(r.x, r.y);
@@ -171,7 +312,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         editNote();
     };
     modal.onpointerdown = (e) => {
-        if (form.contains(e.target) || !e.isPrimary || e.button !== 0 || sending) return;
+        if (disposed || !panelOpen || form.contains(e.target) || !e.isPrimary || e.button !== 0 || sending) return;
         activePointer = e.pointerId;
         note.hidden = send.hidden = true;
         modal.setPointerCapture(activePointer);
@@ -180,37 +321,79 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         region.hidden = true;
     };
     modal.onpointermove = (e) => {
+        if (disposed) return;
         if (activePointer === e.pointerId) display(JSON.parse(vm.drag(e.clientX, e.clientY)));
     };
     modal.onpointerup = (e) => {
-        if (activePointer !== e.pointerId) return;
+        if (disposed || activePointer !== e.pointerId) return;
         display(JSON.parse(vm.drag(e.clientX, e.clientY)));
         vm.end();
-        activePointer = null;
+        releasePointer();
         editNote();
     };
     modal.onpointercancel = () => {
-        vm.end();
-        activePointer = null;
+        if (disposed) return;
+        releasePointer();
         region.hidden = true;
     };
     note.onkeydown = (e) => {
+        if (disposed) return;
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !composing) {
             e.preventDefault();
             form.requestSubmit();
         }
     };
     let receipt;
+    viewStatus = () => ({ session: v2?.session ?? session ?? null, transport: v2?.state ?? 'legacy_unpinned',
+        sending, pendingReceipt: copy(v2?.outcome?.receipt ?? receipt), pendingReport: copy(v2?.pendingReport) });
+    terminal = async () => {
+        const pending = v2?.outcome?.receipt ?? receipt;
+        const ownerSession = v2?.session ?? session;
+        let acknowledgement = null;
+        if (pending && ownerSession) {
+            try {
+                const reply = await boundedRequest(`${v2 ? 'v2/' : ''}${encodeURIComponent(ownerSession)}/receipt`, pending);
+                if (v2) {
+                    const acknowledged = JSON.parse(vm.protocol_validate(JSON.stringify(reply.receipt)));
+                    if (JSON.stringify({ ...acknowledged, duplicate: false }) !== JSON.stringify(pending))
+                        throw Error('Terminal acknowledgement did not match the retained outcome');
+                    v2.outcome = null;
+                } else receipt = null;
+                acknowledgement = 'delivered';
+            } catch (error) { acknowledgement = diagnostic(error, 'Terminal acknowledgement failed'); }
+        }
+        const closed = [];
+        for (const [id, version] of sessions) {
+            try { await boundedRequest(`${version === 2 ? 'v2/' : ''}${encodeURIComponent(id)}/close`, {}); closed.push({ session: id, closed: true }); }
+            catch (error) { closed.push({ session: id, closed: error.status === 410, status: error.status ?? null }); }
+        }
+        return { session: ownerSession ?? null, pendingReceipt: copy(v2?.outcome?.receipt ?? receipt),
+            pendingReport: copy(v2?.pendingReport), draft: note.value, acknowledgement, sessions: closed };
+    };
+    cleanups.push(() => {
+        for (const [node, handlers] of [[note, ['oninput', 'oncompositionstart', 'oncompositionend', 'onkeydown']],
+            [form, ['onsubmit']], [modal, ['oncancel', 'onpointerdown', 'onpointerup', 'onpointermove', 'onpointercancel']],
+            [get('.close'), ['onclick']], [get('.target'), ['onclick']]])
+            for (const handler of handlers) node[handler] = null;
+    });
+    function schedulePoll() {
+        if (disposed || timer !== null) return;
+        timer = setTimeout(() => { timer = null; return poll(); }, config.poll_ms);
+    }
     async function poll() {
+        if (disposed) return;
+        const done = begin();
+        try {
         if (v2) {
             try {
                 const outcome = await v2.poll();
+                if (disposed) return;
                 if (outcome?.error) status.textContent = `Preview ${outcome.phase} (${outcome.error.code}): ${outcome.error.message}`;
                 else if (outcome?.warnings.length) status.textContent = `Preview ${outcome.phase}; observation warning: ${outcome.warnings[0].message}`;
                 else if (outcome) status.textContent = `Preview ${outcome.phase}`;
             }
-            catch (error) { status.textContent = diagnostic(error, 'Browser preview delivery failed'); }
-            if (!v2.expired) setTimeout(poll, config.poll_ms);
+            catch (error) { if (!disposed) status.textContent = diagnostic(error, 'Browser preview delivery failed'); }
+            if (!v2.expired) schedulePoll();
             return;
         }
         try {
@@ -219,7 +402,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 if (patch) {
                     let accepted = false, error;
                     try {
-                        await apply(patch.source);
+                        await apply(patch.source, undefined, { signal: cancellation.signal });
                         accepted = true;
                     } catch (e) {
                         error = diagnostic(e, 'Preview application rejected without a diagnostic.');
@@ -227,31 +410,34 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                     // Retain the application outcome until its receipt is acknowledged.
                     // Inspection observes a committed candidate; failure cannot undo it.
                     receipt = { attempt: patch.attempt, accepted, error };
-                    if (accepted && vm.paused()) {
+                    if (accepted && !disposed && vm.paused()) {
                         try {
-                            frozen = await components();
+                            const parts = await components();
+                            if (!disposed) frozen = parts;
                         } catch (e) {
-                            status.textContent = 'Preview applied; component inspection warning: ' +
+                            if (!disposed) status.textContent = 'Preview applied; component inspection warning: ' +
                                 diagnostic(e, 'Component inspection failed without a diagnostic.');
                         }
                     }
                 }
             }
-            if (receipt) {
+            if (receipt && !disposed) {
                 await api(session + '/receipt', receipt);
                 receipt = null;
             }
         } catch (e) {
-            status.textContent = e.message;
+            if (!disposed) status.textContent = e.message;
         }
-        setTimeout(poll, config.poll_ms);
+        schedulePoll();
+        } finally { done(); }
     }
     form.onsubmit = async (e) => {
         e.preventDefault();
-        if (sending) return;
+        if (disposed || sending) return;
         const validation = updateNoteBudget();
         if (composing || !validation.valid) return;
         const draft = note.value;
+        const done = begin();
         try {
             sending = true;
             updateNoteBudget();
@@ -279,10 +465,12 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             }
             if (v2) {
                 const capture = v2.pendingReport ? { value: {} } : await captured;
+                current();
                 if (!capture || capture.error) throw capture?.error ?? Error('Pause to capture an admitted report base');
                 if (!v2.pendingReport) reportDraft = draft;
                 await v2.report(validation.canonical, parts, target, capture.value);
-                if (!polling) { polling = true; setTimeout(poll, config.poll_ms); }
+                current();
+                if (!polling) { polling = true; schedulePoll(); }
                 if (note.value === reportDraft) note.value = '';
                 reportDraft = undefined;
             } else {
@@ -290,16 +478,27 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 const reply = await api('report', { session, report, app: location.pathname, instructions });
                 const first = !session;
                 session = reply.session;
-                if (first) setTimeout(poll, config.poll_ms);
+                if (first) schedulePoll();
                 if (note.value === draft) note.value = '';
             }
             sending = false;
-            toggle();
+            closePanel();
         } catch (e) {
-            status.textContent = e.message;
+            if (!disposed) status.textContent = e.message;
         } finally {
             sending = false;
             updateNoteBudget();
+            done();
         }
     };
+    initialized = true;
+    return controller;
+    } catch (error) {
+        void dispose();
+        initializationFinished = true;
+        finish();
+        const result = await disposal;
+        if (error && typeof error === 'object') error.disposal = result;
+        throw error;
+    } finally { if (!initializationFinished) finish(); }
 }

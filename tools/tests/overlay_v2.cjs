@@ -202,7 +202,7 @@ test('real overlay entry wires report-time capture, paused warnings and receipt 
     modal.querySelector = selector => { if (!nodes.has(selector)) nodes.set(selector, node()); return nodes.get(selector); };
     const info = { session: 'session-' + 'a'.repeat(32), report: 1, attempt: 1, candidate: 'candidate-node' };
     const requests = [];
-    const sandbox = vm.createContext({ TextEncoder, BrowserPreviewSession,
+    const sandbox = vm.createContext({ TextEncoder, BrowserPreviewSession, AbortController, clearTimeout() {},
         DevelopmentOverlay: function(settings) { const result = new wasm.DevelopmentOverlay(settings); models.push(result); return result; },
         document: { createElement: () => modal, body: { append() {} }, addEventListener: (key, callback) => listeners.set(key, callback) },
         location: { pathname: '/' }, innerWidth: 800, innerHeight: 600, devicePixelRatio: 2,
@@ -274,8 +274,8 @@ async function editorHarness(development) {
                 : { ok: true, text: async () => fs.readFileSync(path.join(__dirname, '../../web/well.fluxr'), 'utf8') };
         },
     };
-    if (development) Object.assign(globals, { TextEncoder, URL, crypto: crypto.webcrypto,
-        attachOverlay: options => { adapter = options; return Promise.resolve(); } });
+    if (development) Object.assign(globals, { TextEncoder, URL, crypto: crypto.webcrypto, AbortController,
+        attachOverlay: options => { adapter = options; return Promise.resolve({ dispose: async () => ({ state: 'disposed' }) }); } });
     const sandbox = vm.createContext(globals);
     const playback = fs.readFileSync(path.join(__dirname, development ? '../dev-overlay/playback.js' : '../../web/playback.js'), 'utf8')
         .replace("import { attachOverlay } from '/__fluxr/overlay.js';", '')
