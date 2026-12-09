@@ -5,7 +5,7 @@ const { harness, deferred, flush, fixture } = require('./overlay_harness.cjs');
 
 test('attach/close/dispose/reattach owns one handler/dialog/poll chain and frees once', { timeout: 5000 }, async () => {
     const h = harness(), first = await h.attach();
-    assert.equal(h.stats().listeners, 4); assert.equal(h.stats().dialogs, 1);
+    assert.equal(h.stats().listeners, 5); assert.equal(h.stats().dialogs, 1);
     await assert.rejects(h.attach(), /already attached/);
     h.select(first); await h.submit();
     assert.equal(first.status().state, 'closed');

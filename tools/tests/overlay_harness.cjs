@@ -12,18 +12,22 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 
-function harness({ initiallyPaused = false, applyGate, cooperative = false, receiptBeforeGate = true, reportFailures = 0 } = {}) {
+function harness({ initiallyPaused = false, applyGate, cooperative = false, receiptBeforeGate = true, reportFailures = 0, windowEvents = false } = {}) {
     let clock = 0, serial = 0, hostPaused = initiallyPaused, active = fixture('report').code;
     let created = 0, frees = 0, afterFree = 0, applyCalls = 0, commits = 0, presentationCalls = 0, restores = 0;
-    let nextSession = 0;
+    let nextSession = 0, pointerReleases = 0, pointerEnds = 0, documentFocused = true;
+    const windowListeners = new Map(), viewportListeners = new Map();
+    const visualViewport = { width: 800, height: 600, offsetLeft: 0, offsetTop: 0,
+        addEventListener(event, callback) { if (!viewportListeners.has(event)) viewportListeners.set(event, new Set()); viewportListeners.get(event).add(callback); },
+        removeEventListener(event, callback) { viewportListeners.get(event)?.delete(callback); } };
     const listeners = new Map(), dialogs = new Set(), timers = new Map(), nodes = new Map();
     const calls = [], gates = new Map(), pauseWrites = [], previews = [], serverSessions = new Map();
     const applyEntered = deferred();
     const rect = { x: 0, y: 0, left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100,
         toJSON() { return { x: 0, y: 0, width: 100, height: 100 }; } };
     class Element {
-        constructor() { this.style = {}; this.value = ''; this.textContent = ''; this.hidden = false; this.isConnected = true; }
-        setAttribute() {}
+        constructor() { this.style = {}; this.value = ''; this.textContent = ''; this.hidden = false; this.isConnected = true; this.attributes = {}; }
+        setAttribute(name, value) { this.attributes[name] = value; }
         focus() { document.activeElement = this; }
         getBoundingClientRect() { return rect; }
         contains() { return false; }
@@ -33,15 +37,16 @@ function harness({ initiallyPaused = false, applyGate, cooperative = false, rece
     originalFocus.focus = () => { restores++; document.activeElement = originalFocus; };
     const document = {
         activeElement: originalFocus,
+        hasFocus: () => documentFocused,
         body: { append(modal) { dialogs.add(modal); modal.isConnected = true; } },
         createElement() {
             const modal = new Element(); modal.open = false; modal.pointers = new Set();
-            modal.showModal = () => { assert.equal(modal.isConnected, true); modal.open = true; };
+            modal.showModal = () => { assert.equal(modal.isConnected, true); modal.open = true; document.activeElement = modal; };
             modal.close = () => { modal.open = false; };
             modal.remove = () => { modal.isConnected = false; dialogs.delete(modal); };
             modal.setPointerCapture = pointer => { modal.pointers.add(pointer); };
             modal.hasPointerCapture = pointer => modal.pointers.has(pointer);
-            modal.releasePointerCapture = pointer => { modal.pointers.delete(pointer); };
+            modal.releasePointerCapture = pointer => { if (modal.pointers.delete(pointer)) { pointerReleases++; modal.onlostpointercapture?.({ pointerId: pointer }); } };
             const children = new Map();
             modal.querySelector = selector => {
                 if (!children.has(selector)) children.set(selector, new Element());
@@ -62,7 +67,7 @@ function harness({ initiallyPaused = false, applyGate, cooperative = false, rece
             if (key === 'free') return () => { assert.equal(freed, false, 'one free per model'); freed = true; frees++; real.free(); };
             const value = target[key];
             if (typeof value !== 'function') return value;
-            return (...args) => { if (freed) { afterFree++; throw Error('Use after WASM free'); } return value.apply(target, args); };
+            return (...args) => { if (freed) { afterFree++; throw Error('Use after WASM free'); } if (key === 'end') pointerEnds++; return value.apply(target, args); };
         } });
     };
     const response = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
@@ -108,6 +113,9 @@ function harness({ initiallyPaused = false, applyGate, cooperative = false, rece
         return response(value, status);
     };
     const sandbox = vm.createContext({ TextEncoder, AbortController, DevelopmentOverlay: model, document, Element,
+        ...(windowEvents ? { visualViewport,
+            addEventListener(event, callback) { if (!windowListeners.has(event)) windowListeners.set(event, new Set()); windowListeners.get(event).add(callback); },
+            removeEventListener(event, callback) { windowListeners.get(event)?.delete(callback); } } : {}),
         location: { pathname: '/' }, innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, fetch,
         setTimeout(callback, delay) { const id = ++serial; timers.set(id, { callback, at: clock + delay }); return id; },
         clearTimeout(id) { timers.delete(id); } });
@@ -148,10 +156,16 @@ function harness({ initiallyPaused = false, applyGate, cooperative = false, rece
         submit: () => nodes.get('form').onsubmit({ preventDefault() {} }),
         hotkey() { for (const listener of listeners.get('keydown') ?? []) listener({ key: 'F12', preventDefault() {}, stopImmediatePropagation() {} }); },
         fire() { const [id, timer] = [...timers].sort((a, b) => a[1].at - b[1].at)[0]; timers.delete(id); clock = timer.at; return timer.callback(); },
-        stats: () => ({ created, frees, afterFree, applyCalls, commits, presentationCalls, restores, hostPaused,
-            listeners: [...listeners.values()].reduce((sum, set) => sum + set.size, 0), dialogs: dialogs.size, timers: timers.size }),
+        stats: () => ({ created, frees, afterFree, applyCalls, commits, presentationCalls, restores, hostPaused, pointerReleases, pointerEnds,
+            listeners: [...listeners.values(), ...windowListeners.values(), ...viewportListeners.values()].reduce((sum, set) => sum + set.size, 0), dialogs: dialogs.size, timers: timers.size }),
         pauseWrites,
         focused: () => document.activeElement,
+        emitWindow(event) { for (const listener of windowListeners.get(event) ?? []) listener({}); },
+        resizeViewport(values) { Object.assign(visualViewport, values); for (const listener of viewportListeners.get('resize') ?? []) listener({}); },
+        setDocumentFocus(value) { documentFocused = value; },
+        hide(value) { document.hidden = value; for (const listener of listeners.get('visibilitychange') ?? []) listener({}); },
+        transition: sandbox.interactionTransition,
+        viewport: sandbox.interactionViewport,
     };
 }
 
