@@ -129,6 +129,9 @@ packages publish an MIT declaration but omit a standalone license file; for them
 the bundle retains exact upstream Cargo metadata/authors and the standard MIT
 terms for that declared option, explicitly labelled as a generated rendering.
 It does not pretend an original upstream license file was supplied.
+The pinned Rust toolchain's standard-runtime copyright inventory and license
+texts are included separately because statically linked Rust runtime components
+do not appear in the project's Cargo lockfile.
 
 `native-libraries.json` lists actual host, utility and CRT imports plus runtime
 origins and digests. OpenGL and platform audio need a working device. A missing
@@ -158,3 +161,12 @@ upstream ZIP, API run/artifact identities and digest. If the upstream Actions
 artifact expires, restore that retained ZIP and verify its pinned digest before
 assembly; never substitute another run or a native rebuild. Ordinary installed
 use remains entirely offline and does not consult the upstream service.
+
+PowerShell 5.1 clients must write BOM-free UTF-8 JSON lines. Its .NET Framework
+`Process` creates and auto-flushes the stdin writer at process creation, so a
+console-dependent encoding can emit a preamble before the first request. The
+shipped client selects BOM-free UTF-8 for that process creation, immediately
+restores its caller's encoding, and writes exact bytes. The host protocol remains
+strict. CI retains a fixed public-message byte probe, never credentials, before
+the real authoring workflow; it distinguishes the default writer from the
+explicit UTF-8 path on the actual clean target.

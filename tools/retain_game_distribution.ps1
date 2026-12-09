@@ -18,11 +18,12 @@ function Retain([string]$relative) {
     New-Item -ItemType Directory -Path (Split-Path $to) -Force|Out-Null
     Copy-Item -LiteralPath $from -Destination $to
 }
-foreach($name in @('upstream.zip','upstream-run.json','upstream-artifact.json','image-inspect.json','utility-build.log','utility-tests.log','native-identities.json','sentinel-self-test.log','clean-container.log','sentinel-container.log')){Retain $name}
+foreach($name in @('upstream.zip','upstream-run.json','upstream-artifact.json','image-inspect.json','toolchain.txt','utility-build.log','utility-tests.log','native-identities.json','sentinel-self-test.log','clean-container.log','sentinel-container.log')){Retain $name}
 foreach($name in @('assembly.json','bootstrap.json','bootstrap.log','verify-upstream.json','verify-upstream.log','host-imports.txt','utility-imports.txt','crt-imports.txt')){Retain "assembly/$name"}
 foreach($name in @('cargo.exe','rustc.exe','vcruntime140.dll')){Retain "sentinels/$name"}
+foreach($name in @('wire-probe.exe','vcruntime140.dll','test_game_wire.ps1')){Retain "wire-probe/$name"}
 foreach($run in @('clean-data','sentinel-data')) {
-    foreach($name in @('target-inventory.json','compiler-audit.json','compiler-invocations.log')){Retain "$run/$name"}
+    foreach($name in @('target-inventory.json','wire-probe.json','compiler-audit.json','compiler-invocations.log')){Retain "$run/$name"}
     foreach($name in @('environment.json','result.json','failed.json','persistent-host.json')){Retain "$run/workflow/$name"}
     $at=Join-Path $root "$run/workflow"
     if(Test-Path -LiteralPath $at){

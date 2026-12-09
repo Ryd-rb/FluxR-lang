@@ -24,24 +24,31 @@ cargo build --manifest-path crates/fluxr-game-pack/Cargo.toml --release --locked
 if($LASTEXITCODE){exit $LASTEXITCODE}
 cargo test --manifest-path crates/fluxr-game-pack/Cargo.toml --release --locked -j 2 --target-dir "$Output/producer-target" 2>&1|Tee-Object "$Output/utility-tests.log"
 if($LASTEXITCODE){exit $LASTEXITCODE}
-New-Item -ItemType Directory "$Output/microsoft-licenses","$Output/sentinels"|Out-Null
+New-Item -ItemType Directory "$Output/microsoft-licenses","$Output/sentinels","$Output/wire-probe"|Out-Null
+rustc -Vv|Out-File "$Output/toolchain.txt"
+cargo -V|Out-File -Append "$Output/toolchain.txt"
+$rustRoot=rustc --print sysroot
+if($LASTEXITCODE){exit $LASTEXITCODE}
 Invoke-WebRequest 'https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution' -OutFile "$Output/microsoft-licenses/Redistribution.html"
 Invoke-WebRequest 'https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/' -OutFile "$Output/microsoft-licenses/Runtime-License.html"
 $vs=& "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $dumpbin=@(Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe"|Sort-Object FullName -Descending)[0].FullName
 $crt=@(Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT/vcruntime140.dll"|Sort-Object FullName -Descending)[0].FullName
-python -B tools/package_game_host.py --host "$Output/upstream/product-host/release/fluxr-game-host.exe" --tool "$Output/producer-target/release/fluxr-game-pack.exe" --product "$Output/upstream/product-evidence" --output "$Output/bundle" --evidence "$Output/assembly" --dumpbin $dumpbin --crt $crt --microsoft-license "$Output/microsoft-licenses/Redistribution.html" --microsoft-license "$Output/microsoft-licenses/Runtime-License.html"
+python -B tools/package_game_host.py --host "$Output/upstream/product-host/release/fluxr-game-host.exe" --tool "$Output/producer-target/release/fluxr-game-pack.exe" --product "$Output/upstream/product-evidence" --output "$Output/bundle" --evidence "$Output/assembly" --dumpbin $dumpbin --crt $crt --rust-license-directory "$rustRoot/share/doc/rust" --microsoft-license "$Output/microsoft-licenses/Redistribution.html" --microsoft-license "$Output/microsoft-licenses/Runtime-License.html"
 if($LASTEXITCODE){exit $LASTEXITCODE}
 & "$Output/bundle/fluxr-game-pack.exe" archive "$Output/bundle" "$Output/shipping.fxpack"
 if($LASTEXITCODE){exit $LASTEXITCODE}
 Copy-Item "$Output/producer-target/release/compiler-sentinel.exe" "$Output/sentinels/cargo.exe"
 Copy-Item "$Output/producer-target/release/compiler-sentinel.exe" "$Output/sentinels/rustc.exe"
 Copy-Item $crt "$Output/sentinels/vcruntime140.dll"
+Copy-Item "$Output/producer-target/release/wire-probe.exe" "$Output/wire-probe/wire-probe.exe"
+Copy-Item $crt "$Output/wire-probe/vcruntime140.dll"
+Copy-Item tools/test_game_wire.ps1 "$Output/wire-probe/test_game_wire.ps1"
 $env:FLUXR_SENTINEL_LOG="$Output/sentinel-self-test.log"
 & "$Output/sentinels/cargo.exe"
 if($LASTEXITCODE -ne 87){throw 'Cargo sentinel self-test failed'}
 & "$Output/sentinels/rustc.exe"
 if($LASTEXITCODE -ne 87 -or @(Get-Content "$Output/sentinel-self-test.log").Count -ne 2){throw 'Rustc sentinel self-test failed'}
-Get-FileHash "$Output/sentinels/*","$Output/bundle/fluxr-game-pack.exe","$Output/bundle/runtime/fluxr-game-host.exe"|ConvertTo-Json|Set-Content "$Output/native-identities.json"
+Get-FileHash "$Output/sentinels/*","$Output/wire-probe/*","$Output/bundle/fluxr-game-pack.exe","$Output/bundle/runtime/fluxr-game-host.exe"|ConvertTo-Json|Set-Content "$Output/native-identities.json"
 # Both expected sentinel failures were checked; do not leak code 87 to CI.
 exit 0

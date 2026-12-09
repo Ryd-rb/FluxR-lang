@@ -12,6 +12,10 @@ default-run = "fluxr-game-pack"
 name = "compiler-sentinel"
 path = "src/sentinel.rs"
 
+[[bin]]
+name = "wire-probe"
+path = "src/wire_probe.rs"
+
 [dependencies]
 fluxr = { path = "../.." }
 serde = { version = "1", features = ["derive"] }

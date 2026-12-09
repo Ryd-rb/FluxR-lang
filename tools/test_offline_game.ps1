@@ -27,6 +27,14 @@ function Digest($path) {
     finally { $stream.Dispose(); $hasher.Dispose() }
 }
 function Check($condition,$name) { if (!$condition) { throw "Predicate failed: $name" } }
+function Start-Utf8Process($info) {
+    # .NET Framework creates and auto-flushes StandardInput at Process.Start,
+    # before BaseStream is accessible. Select a BOM-free client encoding for
+    # that creation, then immediately restore this caller's console encoding.
+    $previous=[Console]::InputEncoding
+    try { [Console]::InputEncoding=$utf8; return [Diagnostics.Process]::Start($info) }
+    finally { [Console]::InputEncoding=$previous }
+}
 function Invoke-Pack([string[]]$Arguments,[int]$Expected=0) {
     $script:counter++
     $start=[DateTime]::UtcNow
@@ -37,6 +45,7 @@ function Invoke-Pack([string[]]$Arguments,[int]$Expected=0) {
     $si.Arguments=($Arguments | ForEach-Object { if ($_ -match '["\r\n]' -or $_.EndsWith('\')) { throw 'unsupported argument quoting' }; '"'+$_+'"' }) -join ' '
     $si.UseShellExecute=$false; $si.CreateNoWindow=$true
     $si.RedirectStandardOutput=$true; $si.RedirectStandardError=$true
+    $si.StandardOutputEncoding=$utf8; $si.StandardErrorEncoding=$utf8
     $p=[Diagnostics.Process]::Start($si)
     $stdout=$p.StandardOutput.ReadToEndAsync(); $stderr=$p.StandardError.ReadToEndAsync()
     if (!$p.WaitForExit(120000)) { $p.Kill(); $p.WaitForExit(); throw 'pack command deadline' }
@@ -68,7 +77,12 @@ function Request($kind,$operation) {
     elseif ($kind -eq 'author') { $action=@{kind='author';operation=$operation} }
     else { $action=@{kind=$kind} }
     $envelope=@{protocol='fluxr-game-authoring-v1';request_id=$id;author='owner';credential_hex=$script:key;action=$action}
-    $script:hostProcess.StandardInput.WriteLine((Json $envelope)); $script:hostProcess.StandardInput.Flush()
+    # Windows PowerShell 5.1 can select a console-dependent StreamWriter encoding
+    # (including a preamble) for Process.StandardInput. The native protocol is
+    # strict UTF-8 JSON lines. Write exact UTF-8 bytes with no BOM or transcoding.
+    $wire=$utf8.GetBytes((Json $envelope)+"`n")
+    $script:hostProcess.StandardInput.BaseStream.Write($wire,0,$wire.Length)
+    $script:hostProcess.StandardInput.BaseStream.Flush()
     $read=$script:hostProcess.StandardOutput.ReadLineAsync()
     Check ($read.Wait(30000)) 'bounded author response'
     $line=$read.GetAwaiter().GetResult(); Check ($null -ne $line) 'host alive'
@@ -128,8 +142,9 @@ try {
     $si.Arguments='launch "'+$edited+'" "'+$cache+'" authoring'
     $si.UseShellExecute=$false; $si.CreateNoWindow=$true
     $si.RedirectStandardInput=$true; $si.RedirectStandardOutput=$true; $si.RedirectStandardError=$true
+    $si.StandardOutputEncoding=$utf8; $si.StandardErrorEncoding=$utf8
     $si.EnvironmentVariables['FLUXR_AUTHOR_KEY_HEX']=$script:key
-    $script:hostProcess=[Diagnostics.Process]::Start($si)
+    $script:hostProcess=Start-Utf8Process $si
     $errorRead=$script:hostProcess.StandardError.ReadToEndAsync()
     $null=Request 'connect' @{}
     $w=(Request 'tools' @{op='spawn';project='game';seed=7}).world
@@ -171,6 +186,7 @@ try {
     Negative 'version' {param($c) Manifest-Edit $c {param($m) $m.semantic_version=99}} 'incompatible'
     Negative 'target' {param($c) Manifest-Edit $c {param($m) $m.target='unqualified-target'}} 'incompatible'
     Negative 'unsafe' {param($c) Manifest-Edit $c {param($m) $m.files[0].path='../escape'}} 'unsafe_path'
+    Negative 'superscript-device' {param($c) Manifest-Edit $c {param($m) $m.files[0].path='COM².txt'}} 'unsafe_path'
     Negative 'duplicate' {param($c) Manifest-Edit $c {param($m) $m.files=@($m.files)+@($m.files[0])}} 'duplicate_path'
     Negative 'case-collision' {param($c) Manifest-Edit $c {param($m) $m.files[1].path=$m.files[0].path.ToUpperInvariant()}} 'duplicate_path'
     Negative 'oversized' {param($c) Manifest-Edit $c {param($m) $m.files[0].bytes=536870913}} 'size_limit'
@@ -179,6 +195,14 @@ try {
     $native=Join-Path $Evidence 'native-needed'; Copy-Item -LiteralPath $workspace -Destination $native -Recurse
     $gameManifest=Join-Path $native 'game.json'; $g=Get-Content $gameManifest -Raw|ConvertFrom-Json; $g.required_capabilities+=@('new.native.extension'); [IO.File]::WriteAllText($gameManifest,(Json $g),$utf8)
     $rejectedPack=Join-Path $Evidence 'must-not-exist.fxpack'
+    $schemaGame=Join-Path $Evidence 'schema-negative'; Copy-Item -LiteralPath $workspace -Destination $schemaGame -Recurse
+    $schemaPath=Join-Path $schemaGame 'state-schema.json'
+    foreach($schemaText in @('{','{"id":"different@v1","shape":"bool"}','{"id":"relay-yard@v1","shape":"bool"}')) {
+        [IO.File]::WriteAllText($schemaPath,$schemaText,$utf8)
+        $r=Invoke-Pack @('pack',$Bundle,$schemaGame,$rejectedPack) 1
+        Check ($r.stderr -match 'state_schema' -and !(Test-Path $rejectedPack)) 'malformed/incompatible schema rejected by actual host before archive publication'
+        Check ($r.stderr -notmatch 'game_host_started') 'schema failure never starts gameplay'
+    }
     $r=Invoke-Pack @('pack',$Bundle,$native,$rejectedPack) 1
     Check ($r.stderr -match 'host_rebuild_required' -and !(Test-Path $rejectedPack)) 'explicit native capability rebuild diagnostic'
     $g.required_capabilities=@($g.required_capabilities|Where-Object {$_ -ne 'new.native.extension'}); $g.native_identity='different-native-build'; [IO.File]::WriteAllText($gameManifest,(Json $g),$utf8)

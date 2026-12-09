@@ -62,10 +62,15 @@ fn safe(name: &str) -> Result<()> {
             || part
                 .chars()
                 .any(|c| c.is_control() || "<>\"|?*".contains(c))
-            || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$")
+            || matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+            )
             || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.len() == 4
-                && matches!(stem.as_bytes()[3], b'0'..=b'9'))
+                && matches!(
+                    &stem[3..],
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                ))
         {
             return fail(format!("unsafe_path: {name}"));
         }
@@ -342,6 +347,15 @@ fn check_game(base: &Path, capabilities: &Value) -> Result<Value> {
     {
         return fail("unsafe_path: supported game paths are game.fluxr and assets/catalog.json");
     }
+    let schema: Value = serde_json::from_slice(&read(&child(base, "state-schema.json")?, 65536)?)
+        .map_err(|e| {
+        format!("incompatible_state_schema: {e}; restore a matching checkpoint schema")
+    })?;
+    if schema["id"] != game["state_schema_id"] {
+        return fail(
+            "incompatible_state_schema: game/checkpoint schema IDs differ; supply a matching explicitly versioned schema",
+        );
+    }
     let caps = game["required_capabilities"]
         .as_array()
         .ok_or("incompatible: missing capabilities")?;
@@ -414,7 +428,12 @@ fn probe(exe: &Path, args: &[&std::ffi::OsStr], input: Option<&[u8]>) -> Result<
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut p = command.spawn()?;
+    let mut p = command.spawn().map_err(|e| {
+        format!(
+            "host_admission_failed: {}: {e}; check target and native-libraries.json",
+            exe.display()
+        )
+    })?;
     let stdout = p.stdout.take().unwrap();
     let stderr = p.stderr.take().unwrap();
     let drain = |mut stream: Box<dyn Read + Send>| {
@@ -452,17 +471,24 @@ fn probe(exe: &Path, args: &[&std::ffi::OsStr], input: Option<&[u8]>) -> Result<
     let (b, stderr) = err.join().map_err(|_| "probe error thread failed")?;
     a?;
     b?;
-    write_result?;
     if expired
         || !status.success()
         || stdout.len() > 2 * 1024 * 1024
         || stderr.len() > 2 * 1024 * 1024
     {
         return fail(format!(
-            "host_admission_failed: timeout/status/output bound: {status}; {}",
+            "host_admission_failed: timeout/status/output bound: {status}; stdout={}; stderr={}; check native-libraries.json for loader failures",
+            String::from_utf8_lossy(&stdout)
+                .chars()
+                .take(4096)
+                .collect::<String>(),
             String::from_utf8_lossy(&stderr)
+                .chars()
+                .take(4096)
+                .collect::<String>()
         ));
     }
+    write_result?;
     Ok(stdout)
 }
 fn capabilities(host: &Path) -> Result<Value> {
@@ -475,9 +501,17 @@ fn capabilities(host: &Path) -> Result<Value> {
 }
 fn admit(host: &Path, game: &Path) -> Result<()> {
     let request = b"{\"protocol\":\"fluxr-game-agent-tools-v1\",\"request_id\":\"pack-admission\",\"operation\":{\"op\":\"spawn\",\"project\":\"game\",\"seed\":7}}\n";
+    let schema = game
+        .parent()
+        .ok_or("missing game directory")?
+        .join("state-schema.json");
     let response: Value = serde_json::from_slice(&probe(
         host,
-        &["--agent-tools".as_ref(), game.as_os_str()],
+        &[
+            "--agent-tools".as_ref(),
+            game.as_os_str(),
+            schema.as_os_str(),
+        ],
         Some(request),
     )?)?;
     if response["outcome"] != "ok" {
@@ -1130,8 +1164,24 @@ mod tests {
     #[test]
     fn unsafe_paths_are_rejected() {
         for bad in [
-            "", "../a", "a/../b", "a//b", "/tmp/a", "C:/a", "a\\b", "a.", "a ", "CON.txt",
-            "com1.exe", "a/aux", "a\n",
+            "",
+            "../a",
+            "a/../b",
+            "a//b",
+            "/tmp/a",
+            "C:/a",
+            "a\\b",
+            "a.",
+            "a ",
+            "CON.txt",
+            "com1.exe",
+            "a/aux",
+            "a\n",
+            "COM¹.txt",
+            "lpt²",
+            "COM³",
+            "CONIN$",
+            "conout$.txt",
         ] {
             assert!(safe(bad).is_err(), "{bad}");
         }

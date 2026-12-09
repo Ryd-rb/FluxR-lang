@@ -6,6 +6,7 @@ on:
       - 'crates/fluxr-game-pack/**'
       - 'tools/package_game_host.py'
       - 'tools/test_offline_game.ps1'
+      - 'tools/test_game_wire.ps1'
       - 'tools/prepare_game_distribution.ps1'
       - 'tools/retain_game_distribution.ps1'
       - 'docs/game-distribution-v1.md'
@@ -61,6 +62,8 @@ jobs:
           try {[IO.File]::WriteAllText('C:\bundle\must-not-write.txt','invalid')} catch {$readonly=$true}
           @{os=[Environment]::OSVersion.ToString();tools_count=$tools.Count;development_location_count=$present.Count;active_external_interface_count=$interfaces.Count;tool_binary_count=$files.Count;checkout_count=$checkouts.Count;installation_read_only=$readonly;installation='C:\bundle';working_data='C:\data';image=$env:FLUXR_TEST_IMAGE;network='docker --network none'}|ConvertTo-Json|Set-Content C:\data\target-inventory.json
           if ($tools.Count -or $present.Count -or $interfaces.Count -or $checkouts.Count -or !$readonly) {exit 1}
+          & C:\wire\test_game_wire.ps1 -Probe C:\wire\wire-probe.exe -Output C:\data\wire-probe.json
+          if (!$?) {exit 1}
           if ($env:FLUXR_SENTINEL_AUDIT -eq '1') {
             if ($files.Count -ne 2) {exit 1}
             $env:PATH='C:\audit;'+$env:PATH
@@ -76,7 +79,7 @@ jobs:
           if($calls){exit 1}
           '@
             $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-            $args=@('run','--rm','--network','none','--mount',"type=bind,source=$env:RUNNER_TEMP/fluxr-offline/bundle,target=C:\bundle,readonly",'--mount',"type=bind,source=$data,target=C:\data",'--env',"FLUXR_TEST_IMAGE=$base")
+            $args=@('run','--rm','--network','none','--mount',"type=bind,source=$env:RUNNER_TEMP/fluxr-offline/bundle,target=C:\bundle,readonly",'--mount',"type=bind,source=$env:RUNNER_TEMP/fluxr-offline/wire-probe,target=C:\wire,readonly",'--mount',"type=bind,source=$data,target=C:\data",'--env',"FLUXR_TEST_IMAGE=$base")
             if($audit -eq 'sentinel'){$args+=@('--mount',"type=bind,source=$env:RUNNER_TEMP/fluxr-offline/sentinels,target=C:\audit,readonly",'--env','FLUXR_SENTINEL_AUDIT=1')}
             $args+=@($base,'powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded)
             docker @args 2>&1 | Tee-Object "$env:RUNNER_TEMP/fluxr-offline/$audit-container.log"

@@ -139,6 +139,15 @@ def assemble(args):
     for license_path in args.microsoft_license:
         copy(license_path,materials/"licenses/Microsoft"/license_path.name)
     license_inventory(materials,args.registry)
+    # Rust's statically linked standard runtime has its own attribution inventory
+    # outside Cargo.lock. Copy the actual installed pinned toolchain's notices.
+    rust_notice=args.rust_license_directory/"COPYRIGHT-library.html"
+    copy(rust_notice,materials/"licenses/rust-runtime/COPYRIGHT-library.html")
+    rust_texts=sorted((args.rust_license_directory/"licenses").glob("*.txt"))
+    if not rust_texts:
+        raise ValueError("missing pinned Rust standard-runtime license texts")
+    for path in rust_texts:
+        copy(path,materials/"licenses/rust-runtime"/path.name)
     for name in ["product.json","scenario-manifest.json"]:
         copy(args.product/name,materials/"qualification"/name)
     if args.rendered_product:
@@ -186,6 +195,7 @@ def main():
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--evidence",type=Path,required=True)
     parser.add_argument("--registry",type=Path,default=Path.home()/".cargo/registry/src")
+    parser.add_argument("--rust-license-directory",type=Path,default=Path.home()/".rustup/toolchains/1.99.1-x86_64-pc-windows-msvc/share/doc/rust")
     parser.add_argument("--dumpbin",type=Path,required=True)
     parser.add_argument("--crt",type=Path,required=True)
     parser.add_argument("--microsoft-license",type=Path,action="append",required=True)
