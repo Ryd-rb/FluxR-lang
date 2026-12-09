@@ -20,6 +20,80 @@ use std::{
     time::Duration,
 };
 const SOURCE: &str = include_str!("../examples/tasks/bounded_counter.fluxr");
+/// Each test owns a fresh child even when a caller supplies a shared root.
+/// Cleanup removes only our known file and then the empty owned directory.
+struct TaskFixtureDirectory {
+    path: std::path::PathBuf,
+    config: std::path::PathBuf,
+}
+impl TaskFixtureDirectory {
+    fn new() -> Self {
+        let parent = std::env::var_os("FLUXR_GAME_TEST_ROOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        Self::in_parent(&parent)
+    }
+    fn in_parent(parent: &std::path::Path) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(parent).unwrap();
+        for _ in 0..1000 {
+            let path = parent.join(format!(
+                "fluxr-task-control-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => {
+                    return Self {
+                        config: path.join("bootstrap.json"),
+                        path,
+                    };
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create isolated task fixture: {e}"),
+            }
+        }
+        panic!("cannot allocate a unique task fixture directory")
+    }
+    fn write(&self, data: &[u8]) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.config)
+            .unwrap()
+            .write_all(data)
+            .unwrap();
+    }
+}
+impl Drop for TaskFixtureDirectory {
+    fn drop(&mut self) {
+        match std::fs::symlink_metadata(&self.config) {
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
+                let _ = std::fs::remove_file(&self.config);
+            }
+            Ok(_) => return, // Never follow an unexpected entry or sweep a root.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return,
+        }
+        let _ = std::fs::remove_dir(&self.path); // Fails safely on unknown contents.
+    }
+}
+#[test]
+fn task_fixture_directories_are_isolated_and_preserve_the_override_parent() {
+    let parent = TaskFixtureDirectory::in_parent(&std::env::temp_dir());
+    parent.write(b"keep parent");
+    let first = TaskFixtureDirectory::in_parent(&parent.path);
+    let second = TaskFixtureDirectory::in_parent(&parent.path);
+    assert_ne!(first.path, second.path);
+    first.write(b"one");
+    second.write(b"two");
+    let (a, b) = (first.path.clone(), second.path.clone());
+    drop(first);
+    drop(second);
+    assert!(!a.exists() && !b.exists());
+    assert_eq!(std::fs::read(&parent.config).unwrap(), b"keep parent");
+}
 fn schema() -> StateSchema {
     StateSchema {
         id: "counter@v1".into(),
@@ -761,18 +835,12 @@ fn concurrent_native_tickets_respect_shared_count_and_byte_reservations() {
 }
 #[test]
 fn real_cli_task_endpoint_bootstraps_without_changing_legacy_serve() {
-    use std::{
-        fs,
-        process::{Command, Stdio},
-    };
+    use std::process::{Command, Stdio};
     let (_, _, w) = fixture(Default::default());
-    let root = std::env::var_os("FLUXR_GAME_TEST_ROOT")
-        .map(std::path::PathBuf::from)
-        .expect("external fixture root required");
-    fs::create_dir_all(&root).unwrap();
-    let config = root.join(format!("task-control-{}.json", std::process::id()));
+    let directory = TaskFixtureDirectory::new();
+    let config = &directory.config;
     let bootstrap = serde_json::json!({"listen":"127.0.0.1:0","control_listen":"127.0.0.1:0","credentials":{"secret":"alice"},"modules":[{"name":"task","source":SOURCE}],"worlds":[{"owner":"alice","pin":w,"schema":schema(),"memory":{"counter":0}}]});
-    fs::write(&config, serde_json::to_vec(&bootstrap).unwrap()).unwrap();
+    directory.write(&serde_json::to_vec(&bootstrap).unwrap());
     let mut child = Command::new(env!("CARGO_BIN_EXE_fluxr-cli"))
         .args(["serve-tasks", config.to_str().unwrap()])
         .stdin(Stdio::piped())
@@ -788,7 +856,7 @@ fn real_cli_task_endpoint_bootstraps_without_changing_legacy_serve() {
     let response = exchange(address, &request(&w, "cli", "done"));
     drop(child.stdin.take());
     let result = child.wait_with_output().unwrap();
-    fs::remove_file(config).unwrap();
+    drop(directory);
     assert!(
         result.status.success(),
         "{}",

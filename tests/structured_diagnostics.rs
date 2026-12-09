@@ -481,11 +481,34 @@ fn check_json_cli_errors_are_valid_json_on_stdout() {
 fn prepared_native_decline_reports_portable_source() {
     let text = "fluxr 1\npub main 0 int ret add 9223372036854775807 1";
     let module = SourceDocument::parse(text).unwrap().compile().unwrap();
-    assert!(module.prepare_native("main"));
+    let supported = cfg!(all(
+        target_arch = "x86_64",
+        any(
+            target_os = "windows",
+            all(target_os = "linux", target_env = "gnu")
+        )
+    ));
+    assert_eq!(module.prepare_native("main"), supported);
     let prepared = module.prepare_call("main").unwrap();
-    let (result, route) =
-        prepared.run_with_route(&[], &[], Limits::default(), &mut Workspace::default());
-    assert_eq!(route, fluxr::structured::ExecutionRoute::Portable);
+    let (result, attribution) =
+        prepared.run_with_attribution(&[], &[], Limits::default(), &mut Workspace::default());
+    assert_eq!(
+        attribution.route,
+        Some(fluxr::structured::ExecutionRoute::Portable)
+    );
+    if supported {
+        assert!(attribution.native_attempts > 0);
+        assert_eq!(
+            attribution.fallback,
+            Some(fluxr::structured::FallbackReason::InvocationDeclinedUnclassified)
+        );
+    } else {
+        assert_eq!(attribution.native_attempts, 0);
+        assert_eq!(
+            attribution.fallback,
+            Some(fluxr::structured::FallbackReason::PlatformUnsupported)
+        );
+    }
     assert_span(&result.unwrap_err(), text, "add 9223372036854775807 1");
 }
 
