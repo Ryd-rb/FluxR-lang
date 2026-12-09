@@ -74,6 +74,16 @@ def summarize_execution(path):
                         memory.append(value)
                 except (ValueError, TypeError):
                     pass
+    outer = directory.parent / "container-samples.jsonl"
+    if outer.exists():
+        inspect = directory / "guest/container-inspect.json"
+        container_id = read(inspect,4*1024*1024)["Id"] if inspect.exists() else None
+        for line in outer.read_text(encoding="utf-8").splitlines():
+            sample = json.loads(line)
+            if container_id is not None and sample.get("id") == container_id:
+                value = memory_bytes((sample.get("stats") or {}).get("MemUsage", ""))
+                if value is not None:
+                    memory.append(value)
     routes = dict(zip(telemetry.get("route_order", []), telemetry.get("producing_routes", [])))
     return dict(trial=record["trial"], kind=record.get("kind"), execution_file=str(path),
         execution_sha256=digest(path), seal_sha256=record.get("seal_sha256"),
@@ -97,7 +107,7 @@ def summarize_execution(path):
         provider_usage=record.get("provider_usage"), provider_cost=record.get("cost"))
 
 
-def analyze(audit, paths, episodes):
+def analyze(audit, paths, episodes, accounting=None):
     if audit.get("schema") != "fluxr-game-agent-report-v1" or audit.get("scheduled_suites") != 4:
         raise ValueError("independently verified four-suite audit required")
     if type(audit.get("accepted_suites")) is not int or not 0 <= audit["accepted_suites"] <= 4:
@@ -120,12 +130,34 @@ def analyze(audit, paths, episodes):
             attempt[key] = (observed-stamp)/1e9 if stamp is not None and observed is not None and observed >= stamp else None
         attempt["episode"] = episode
     accepted = audit["accepted_suites"]
+    native_usage = None
+    if accounting is not None:
+        actors = accounting["actors"]
+        if (accounting.get("schema") != "fluxr-benchmark-native-accounting-v1" or
+                accounting.get("model") != "gpt-6.1-sol" or accounting.get("effort") != "high" or
+                len(actors) != 6 or len({a["turn"] for a in actors}) != 6 or
+                any(a["api_omitted_ids"] or a["api_only_ids"] for a in actors)):
+            raise ValueError("incomplete/duplicate native author accounting")
+        counters = ["input_tokens","cached_input_tokens","output_tokens","reasoning_output_tokens","total_tokens"]
+        for actor in actors:
+            c = actor["counters"]
+            if (c["total_tokens"] != c["input_tokens"]+c["output_tokens"] or
+                    c["cached_input_tokens"] > c["input_tokens"] or c["reasoning_output_tokens"] > c["output_tokens"]):
+                raise ValueError("inconsistent native token counter subsets")
+        native_usage = dict(source="six exact native turns; unique response counters matched final turn totals by independent coordinator",
+            totals={k:sum(a["counters"][k] for a in actors) for k in counters},
+            responses=sum(a["recorded_responses"] for a in actors),
+            model=accounting["model"],effort=accounting["effort"],actors=actors,
+            scope="Includes reused long chat context and compaction; cached/reasoning counters are subsets. Provider billing and tokenizer remain unknown.")
+        if any(native_usage["totals"][k] != accounting["combined"][k] for k in counters):
+            raise ValueError("native per-turn totals differ from combined receipt")
     return dict(schema="fluxr-game-agent-analysis-v1", seal_sha256=audit["seal_sha256"],
         scheduled_suites=4, independently_accepted_suites=accepted, completion_fraction=accepted/4,
         attempts=attempts, total_retained_request_samples=sum(a["request_samples"] for a in attempts),
         total_retained_tick_samples=sum(a["sampled_ticks"] for a in attempts), campaign_elapsed_s=campaign_s,
         accepted_suites_per_campaign_hour=accepted*3600/campaign_s if campaign_s and campaign_s>0 else None,
-        total_provider_tokens=None, total_provider_cost=None, tokenizer="unknown unless independently exposed",
+        total_provider_tokens=None, total_provider_cost=None, native_author_usage=native_usage,
+        tokenizer="unknown unless independently exposed",
         exclusions=[], audit=audit,
         decision_table={
             "FLX-011":"Use measured Decision.preparation_ns/publication_ns and preparation_scope below; separated body-check/link attribution is unavailable. Compare observed candidate preparation with complete author/queue episodes before prioritizing caching.",
@@ -145,11 +177,14 @@ def main():
     parser.add_argument("--audit", type=Path, required=True)
     parser.add_argument("--episodes", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--accounting", type=Path)
     parser.add_argument("executions", type=Path, nargs="+")
     args = parser.parse_args()
-    result = analyze(read(args.audit, 4*1024*1024), args.executions, read(args.episodes, 4*1024*1024))
+    result = analyze(read(args.audit, 4*1024*1024), args.executions, read(args.episodes, 4*1024*1024),
+                     read(args.accounting,4*1024*1024) if args.accounting else None)
     result["audit_sha256"] = digest(args.audit)
     result["episodes_sha256"] = digest(args.episodes)
+    result["native_accounting_sha256"] = digest(args.accounting) if args.accounting else None
     save(args.output, result)
     print(json.dumps({k:result[k] for k in ["scheduled_suites","independently_accepted_suites","total_retained_request_samples","campaign_elapsed_s"]}))
 

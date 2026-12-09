@@ -130,7 +130,7 @@ sampled memory, full campaign elapsed throughput and explicit unknown usage.
 Run it after the evaluator verifies the audit:
 
 ```text
-python -B tools/game_agent_analysis.py --audit INDEPENDENT_AUDIT_JSON --episodes EPISODES_JSON --output NEW_ANALYSIS_JSON EXECUTION_JSONS...
+python -B tools/game_agent_analysis.py --audit INDEPENDENT_AUDIT_JSON --episodes EPISODES_JSON --accounting NATIVE_ACCOUNTING_JSON --output NEW_ANALYSIS_JSON EXECUTION_JSONS...
 ```
 
 Each episode row names `trial` and actual UTC nanosecond fields
@@ -139,3 +139,9 @@ Each episode row names `trial` and actual UTC nanosecond fields
 preserved. Missing timestamps remain unknown; a file modification time is not
 silently treated as an author edit-completion timestamp. Artifact identity and
 the independent audit's authentication are reviewed separately from analysis.
+Optional native accounting records six unique real author turns, checks their
+counter totals, and retains model/effort and visible-episode completeness.
+Cached input is included in input; reasoning output is included in output.
+Never add those subsets twice. Native request counters do not establish actual
+provider billing or tokenizer identity. The original signed grading audit's
+usage gap remains historically accurate when a later supplement recovers usage.

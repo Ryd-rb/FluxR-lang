@@ -10,6 +10,19 @@ import game_agent_analysis as analysis
 
 
 class Analysis(unittest.TestCase):
+    def test_native_usage_counts_turns_once_and_preserves_subsets(self):
+        counters=dict(input_tokens=100,cached_input_tokens=80,output_tokens=20,reasoning_output_tokens=5,total_tokens=120)
+        actors=[dict(turn=str(i),api_omitted_ids=0,api_only_ids=0,recorded_responses=2,counters=counters) for i in range(6)]
+        receipt=dict(schema="fluxr-benchmark-native-accounting-v1",model="gpt-6.1-sol",effort="high",actors=actors,
+                     combined={k:6*v for k,v in counters.items()})
+        audit=dict(schema="fluxr-game-agent-report-v1",scheduled_suites=4,accepted_suites=0,seal_sha256="s")
+        result=analysis.analyze(audit,[],[],receipt)
+        self.assertEqual(result["native_author_usage"]["totals"]["total_tokens"],720)
+        self.assertEqual(result["native_author_usage"]["totals"]["cached_input_tokens"],480)
+        self.assertIsNone(result["total_provider_cost"])
+        receipt["actors"].append(actors[0])
+        with self.assertRaises(ValueError): analysis.analyze(audit,[],[],receipt)
+
     def test_memory_samples_do_not_claim_peak(self):
         self.assertEqual(analysis.memory_bytes("12.5MiB / 2GiB"),13107200)
         self.assertIsNone(analysis.memory_bytes("unknown"))
