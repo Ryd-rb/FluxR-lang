@@ -159,6 +159,8 @@ export class BrowserPreviewSession {
                 const receipt = this.validate(await this.evaluate(request));
                 this.outcome = { request, receipt };
                 this.completed.set(request.attempt, this.outcome);
+                // Observation cannot change the retained application outcome.
+                try { this.onOutcome?.(receipt); } catch {}
             }
         }
         if (this.isActive?.() === false) { this.state = 'disposed'; return this.outcome.receipt; }
