@@ -62,7 +62,10 @@ export class BrowserPreviewSession {
                 host: this.capabilities.host, module: capture.module ?? null, code: capture.code,
                 state_revision: capture.state_revision ?? null, presentation: capture.presentation ?? null,
                 annotation: { capture: { clock: capture.clock ?? null, frame: capture.frame ?? null,
-                    viewport: capture.viewport ?? null, instructions: this.instructions ?? '' } },
+                    viewport: capture.viewport ?? null, instructions: this.instructions ?? '',
+                    more_components: capture.more_components === true, tick: capture.tick ?? null,
+                    ...(Array.isArray(capture.events) ? { events: capture.events,
+                        event_range: capture.event_range, history_available: capture.history_available === true } : {}) } },
             };
             this.pendingReport = JSON.parse(this.vm.report_v2(note, JSON.stringify(parts), target, JSON.stringify(context)));
             this.reports.set(this.pendingReport.report, this.pendingReport);

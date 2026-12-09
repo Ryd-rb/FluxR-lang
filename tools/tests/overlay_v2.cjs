@@ -90,7 +90,8 @@ test('real WASM report wrapper captures host code/presentation, viewport, clock 
     assert.deepEqual(report.code, h.capture.code);
     assert.equal(report.presentation, 'frame-1');
     assert.equal(report.annotation.schema, 'fluxr-development-report-v1');
-    assert.deepEqual(report.annotation.capture, { clock: 120, frame: 1, viewport: h.capture.viewport, instructions: '' });
+    assert.deepEqual(report.annotation.capture, { clock: 120, frame: 1, viewport: h.capture.viewport,
+        instructions: '', more_components: false, tick: null });
     h.overlay.free();
 });
 
@@ -259,9 +260,10 @@ async function editorHarness(development) {
     const nodes = new Map(), frames = [], fetched = [], initializations = [];
     let adapter;
     const document = { querySelector(selector) {
-        if (!nodes.has(selector)) nodes.set(selector, { value: '', dataset: {}, addEventListener() {}, setAttribute() {} });
+        if (!nodes.has(selector)) nodes.set(selector, { value: '', dataset: {}, tagName: 'DIV', id: selector.slice(1),
+            addEventListener() {}, setAttribute() {}, getBoundingClientRect: () => ({ toJSON: () => ({ x: 0, y: 0, width: 10, height: 10 }) }) });
         return nodes.get(selector);
-    } };
+    }, getElementById(id) { return this.querySelector('#' + id); } };
     const globals = { Scene: wasm.Scene, document, window: {}, performance, setTimeout, clearTimeout,
         init: async (...arguments_) => { initializations.push(arguments_); },
         configureTelemetry: wasm.configureTelemetry, recordTelemetryReload: wasm.recordTelemetryReload,
@@ -312,6 +314,9 @@ test('development-only playback uses actual Scene WASM and fences manual edits b
     assert.deepEqual(Buffer.from(h.initializations[0][0].module_or_path), h.wasmBytes);
     assert.deepEqual(Object.keys(scene).sort(), ['edit', 'encode', 'inspect', 'replay', 'telemetry']);
     const initial = await adapter.snapshot();
+    assert.equal(initial.components.length, 5);
+    assert.ok(initial.components.every(component => component.metadata.stability === 'stable'
+        && component.metadata.bounds_method === 'client_rect' && component.metadata.source === null));
     const source = h.nodes.get('#text').value;
     assert.equal(initial.code.compiler_sha256, hash(h.wasmBytes));
     assert.equal(initial.code.source_sha256, hash(source));

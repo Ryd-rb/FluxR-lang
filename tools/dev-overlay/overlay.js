@@ -25,6 +25,102 @@ function diagnostic(cause, fallback) {
     return fallback;
 }
 
+function inspectionText(value, limit = 256) {
+    if (typeof value !== 'string' || !value || value.length > limit || new TextEncoder().encode(value).length > limit) return false;
+    for (const character of value) {
+        const unit = character.charCodeAt(0);
+        if (character.length === 1 && unit >= 0xd800 && unit <= 0xdfff) return false;
+    }
+    return true;
+}
+
+function componentSnapshot(input, capture, observation) {
+    const source = Array.isArray(input) ? input : input?.components;
+    if (!Array.isArray(source)) throw Error('components must be an array or a bounded component collection');
+    let more = input?.more_components === true || capture.more_components === true;
+    const rows = source.slice(0, 4096);
+    if (rows.length < source.length) more = true;
+    const counts = new Map();
+    for (const row of rows) if (inspectionText(row?.id)) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
+    const allocated = new Set(counts.keys());
+    const frame = Number.isSafeInteger(capture.frame) && capture.frame >= 0 ? capture.frame : 'observation';
+    const generation = Number.isSafeInteger(capture.code?.generation) ? capture.code.generation : 'legacy';
+    const scope = `frame-${generation}-${frame}-${observation}`;
+    const mapped = new Map(), retained = [];
+    for (const [index, row] of rows.entries()) {
+        const bounds = row?.bounds;
+        if (!inspectionText(row?.kind) || !bounds || !['x', 'y', 'width', 'height'].every(key =>
+            typeof bounds[key] === 'number' && Number.isFinite(Math.fround(bounds[key]))) ||
+            Math.fround(bounds.width) <= 0 || Math.fround(bounds.height) <= 0 ||
+            !Number.isFinite(Math.fround(Math.fround(bounds.x) + Math.fround(bounds.width))) ||
+            !Number.isFinite(Math.fround(Math.fround(bounds.y) + Math.fround(bounds.height)))) {
+            more = true; continue;
+        }
+        const stable = inspectionText(row.id) && counts.get(row.id) === 1 && source.length <= 4096 && !input.incomplete_id_set
+            && (row.metadata?.stability === undefined || row.metadata.stability === 'stable');
+        let id = row.id;
+        if (!stable) {
+            id = `${scope}:${index}`;
+            let collision = 0;
+            while (allocated.has(id)) id = `${scope}:${index}:${++collision}`;
+        }
+        allocated.add(id);
+        const method = row.metadata?.bounds_method ?? 'client_rect';
+        if (!['client_rect', 'projected_line', 'conservative_volume', 'mesh_estimate', 'scene_wide'].includes(method)) {
+            more = true; continue;
+        }
+        let provenance = row.metadata?.source;
+        if (!provenance || !/^[0-9a-f]{64}$/.test(provenance.source_sha256) || provenance.source_sha256 !== capture.code?.source_sha256 ||
+            (capture.module != null && provenance.module !== capture.module) ||
+            !inspectionText(provenance.module) || !inspectionText(provenance.declaration) ||
+            !Number.isSafeInteger(provenance.start_byte) || !Number.isSafeInteger(provenance.end_byte) ||
+            provenance.start_byte < 0 || provenance.start_byte >= provenance.end_byte || provenance.end_byte > 8388608) provenance = null;
+        const component = { id, kind: row.kind,
+            bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+            metadata: { stability: stable ? 'stable' : 'frame_local', parent: null, bounds_method: method,
+                source: provenance ? { module: provenance.module, source_sha256: provenance.source_sha256,
+                    declaration: provenance.declaration, start_byte: provenance.start_byte, end_byte: provenance.end_byte } : null } };
+        if (inspectionText(row.event, 2048)) component.event = row.event;
+        if (inspectionText(row.metadata?.parent)) component.metadata.parent = row.metadata.parent;
+        if (inspectionText(row.id) && counts.get(row.id) === 1) mapped.set(row.id, id);
+        retained.push(component);
+    }
+    for (const component of retained) {
+        const parent = component.metadata.parent;
+        if (parent && counts.get(parent) > 1) component.metadata.parent = null;
+        else if (parent && mapped.has(parent)) component.metadata.parent = mapped.get(parent);
+    }
+    const encoder = new TextEncoder();
+    const keys = new Map(retained.map(row => [row.id, encoder.encode(row.id)]));
+    retained.sort((a, b) => {
+        const left = keys.get(a.id), right = keys.get(b.id);
+        for (let index = 0; index < Math.min(left.length, right.length); index++)
+            if (left[index] !== right[index]) return left[index] - right[index];
+        return left.length - right.length;
+    });
+    let bytes = 2, count = 0;
+    for (const component of retained) {
+        const size = encoder.encode(JSON.stringify(component)).length + 1;
+        if (bytes + size > 4 * 1024 * 1024) { more = true; break; }
+        bytes += size; count++;
+    }
+    return { components: retained.slice(0, count), more_components: more };
+}
+
+function freezeComponents(input) {
+    const rows = Array.isArray(input) ? input : input?.components;
+    if (!Array.isArray(rows)) throw Error('components must be an array or a bounded component collection');
+    return { more_components: input?.more_components === true || rows.length > 4096,
+        incomplete_id_set: rows.length > 4096,
+        components: rows.slice(0, 4096).map(row => ({ id: row?.id, kind: row?.kind, event: row?.event,
+            bounds: row?.bounds ? { x: row.bounds.x, y: row.bounds.y, width: row.bounds.width, height: row.bounds.height } : null,
+            metadata: row?.metadata ? { stability: row.metadata.stability, parent: row.metadata.parent,
+                bounds_method: row.metadata.bounds_method, source: row.metadata.source ? {
+                    module: row.metadata.source.module, source_sha256: row.metadata.source.source_sha256,
+                    declaration: row.metadata.source.declaration, start_byte: row.metadata.source.start_byte,
+                    end_byte: row.metadata.source.end_byte } : null } : undefined })) };
+}
+
 async function requestApi(path, body, signal) {
     const response = await fetch(
         endpoint + path,
@@ -47,7 +143,7 @@ async function requestApi(path, body, signal) {
 
 // Call from a development entry after initializing FluxR WASM. The host owns its clock and checked publication boundary.
 export async function attachOverlay({ setPaused, apply, components, instructions, protocol = 1,
-    capabilities, snapshot, present, getPaused = () => false, acquirePause, signal,
+    capabilities, snapshot, present, getPaused = () => false, acquirePause, signal, eventGeneration,
     disposeTimeoutMs = 250 }) {
     if (protocol !== 1 && protocol !== 2) throw Error('Unsupported development protocol');
     if (!Number.isInteger(disposeTimeoutMs) || disposeTimeoutMs < 1 || disposeTimeoutMs > 1000)
@@ -163,8 +259,16 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         sending = false,
         composing = false,
         previousFocus,
-        frozen = [];
-    let captured, reportDraft, polling = false;
+        frozen = [], frozenMore = false;
+    let captured, reportDraft, polling = false, observation = 0, historyGeneration = null;
+    function syncHistory(generation) {
+        if (!Number.isSafeInteger(generation) || generation < 1) return false;
+        if (historyGeneration !== generation) { vm.reset_history(); historyGeneration = generation; }
+        return true;
+    }
+    function recordEvent(id, action) {
+        if (!v2 || syncHistory(eventGeneration?.())) vm.event(id, action);
+    }
     let releasePause = () => {};
     function releasePointer() {
         if (activePointer !== null) {
@@ -195,7 +299,9 @@ export async function attachOverlay({ setPaused, apply, components, instructions
     const v2 = protocol === 2 ? await BrowserPreviewSession.connect({ vm, api, capabilities, instructions,
         snapshot, apply: (source, request) => apply(source, request, { signal: cancellation.signal }), present,
         isActive: () => !disposed,
-        observe: async () => { if (!disposed && vm.paused()) { const parts = await components(); if (!disposed) frozen = parts; } },
+        // Inspection remains independent of activation, but cannot relabel the
+        // selected snapshot with a newer presentation while its note stays open.
+        observe: async () => { if (!disposed && vm.paused()) await components(); },
         onWarning: message => { if (!disposed) status.textContent = 'Preview activated; observation warning: ' + message; },
     }) : null;
     current();
@@ -248,14 +354,37 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         if (!vm.paused()) vm.toggle();
         panelOpen = true;
         try {
+            observation++;
             if (v2) {
                 const viewport = { width: globalThis.innerWidth ?? 0, height: globalThis.innerHeight ?? 0,
                     device_scale: globalThis.devicePixelRatio ?? 1 };
+                const generation = eventGeneration?.();
+                const available = syncHistory(generation);
+                if (!available) vm.reset_history();
+                const history = JSON.parse(vm.capture_history());
                 try {
-                    captured = Promise.resolve(snapshot()).then(value => ({ value: { ...value, viewport } }), error => ({ error }));
+                    const host = snapshot();
+                    const fallback = components();
+                    // Copy bounded known fields now; no later host mutation can
+                    // change the fallback observation during asynchronous hashing.
+                    const pending = freezeComponents(fallback);
+                    const token = observation;
+                    captured = Promise.resolve(host).then(value => {
+                        const selected = componentSnapshot(value.components === undefined ? pending : value,
+                            value, token);
+                        const coherent = available && generation === value.code?.generation;
+                        return { value: { ...value, code: copy(value.code), components: selected.components,
+                            more_components: selected.more_components,
+                            viewport: copy(value.viewport ?? viewport), events: coherent ? history.events : [],
+                            event_range: coherent ? history.event_range : { first: null, last: history.event_range.last },
+                            history_available: coherent } };
+                    }).catch(error => ({ error }));
                 } catch (error) { captured = Promise.resolve({ error }); }
+            } else {
+                const inspected = componentSnapshot(components(), {}, observation);
+                frozen = inspected.components;
+                frozenMore = inspected.more_components;
             }
-            frozen = JSON.parse(JSON.stringify(components()));
             current();
             status.textContent = v2 ? 'Drag an area · revision-pinned previews' : 'Drag an area · legacy unpinned previews';
             note.hidden = send.hidden = region.hidden = true;
@@ -291,7 +420,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
             (e) => {
                 if (!vm.paused() && e.target instanceof Element) {
                     const el = e.target.closest('[data-fluxr-id],[id]');
-                    if (el) vm.event(el.dataset.fluxrId || el.id, action);
+                    if (el) recordEvent(el.dataset.fluxrId || el.id, action);
                 }
             },
             true,
@@ -308,7 +437,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         vm.begin(r.x, r.y);
         display(JSON.parse(vm.drag(r.right, r.bottom)));
         vm.end();
-        vm.event('overlay.panel', 'feedback selected');
+        recordEvent('overlay.panel', 'feedback selected');
         editNote();
     };
     modal.onpointerdown = (e) => {
@@ -412,8 +541,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                     receipt = { attempt: patch.attempt, accepted, error };
                     if (accepted && !disposed && vm.paused()) {
                         try {
-                            const parts = await components();
-                            if (!disposed) frozen = parts;
+                            await components();
                         } catch (e) {
                             if (!disposed) status.textContent = 'Preview applied; component inspection warning: ' +
                                 diagnostic(e, 'Component inspection failed without a diagnostic.');
@@ -441,7 +569,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
         try {
             sending = true;
             updateNoteBudget();
-            const parts =
+            let parts =
                 target === 'app'
                     ? frozen
                     : [
@@ -449,10 +577,11 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                               id: 'overlay.panel',
                               kind: 'annotation panel',
                               bounds: form.getBoundingClientRect().toJSON(),
+                              metadata: { stability: 'stable', parent: null, bounds_method: 'client_rect', source: null },
                           },
                       ];
             const selected = region.getBoundingClientRect();
-            for (const c of parts) {
+            for (const c of v2 ? [] : parts) {
                 const b = c.bounds;
                 if (
                     c.event &&
@@ -467,6 +596,7 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 const capture = v2.pendingReport ? { value: {} } : await captured;
                 current();
                 if (!capture || capture.error) throw capture?.error ?? Error('Pause to capture an admitted report base');
+                if (!v2.pendingReport && target === 'app') parts = capture.value.components;
                 if (!v2.pendingReport) reportDraft = draft;
                 await v2.report(validation.canonical, parts, target, capture.value);
                 current();
@@ -475,6 +605,11 @@ export async function attachOverlay({ setPaused, apply, components, instructions
                 reportDraft = undefined;
             } else {
                 const report = JSON.parse(vm.report(validation.canonical, JSON.stringify(parts), target));
+                report.more_components = Boolean(report.more_components || (target === 'app' && frozenMore));
+                const metadata = new Map(parts.map(part => [part.id, part.metadata]));
+                for (const selected of report.components ?? []) {
+                    if (metadata.has(selected.id)) selected.metadata = copy(metadata.get(selected.id));
+                }
                 const reply = await api('report', { session, report, app: location.pathname, instructions });
                 const first = !session;
                 session = reply.session;
