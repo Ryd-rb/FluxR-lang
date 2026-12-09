@@ -189,12 +189,37 @@ pub struct Capture {
     max_bytes: usize,
     preparations: Arc<crate::retention::Permits>,
 }
+fn check_preview_cancel(cancel: &Cancellation) -> Result<()> {
+    if cancel.is_cancelled() {
+        Err(fault("cancelled", "Preview cancelled"))
+    } else {
+        Ok(())
+    }
+}
 impl Capture {
     pub fn prepare_request(
         &self,
         request: PrepareRequest,
         compiler: [u8; 32],
     ) -> Result<PreparedPatch> {
+        self.prepare_request_cancellable(request, compiler, &Cancellation::default())
+    }
+    pub fn prepare_request_cancellable(
+        &self,
+        request: PrepareRequest,
+        compiler: [u8; 32],
+        cancel: &Cancellation,
+    ) -> Result<PreparedPatch> {
+        self.prepare_with_checkpoint(request, compiler, cancel, || {})
+    }
+    fn prepare_with_checkpoint(
+        &self,
+        request: PrepareRequest,
+        compiler: [u8; 32],
+        cancel: &Cancellation,
+        source_opened: impl FnOnce(),
+    ) -> Result<PreparedPatch> {
+        check_preview_cancel(cancel)?;
         let reservation = self.preparations.reserve()?;
         let started = Instant::now();
         use fluxr::{collaboration::DeclarationKey, structured::authoring::QueryLimits};
@@ -204,8 +229,9 @@ impl Capture {
         {
             return Err(fault("resource_limit", "edit request bound"));
         }
-        let source = self.open_source(compiler)?;
-        let cancel = Cancellation::default();
+        let source = self.open_source_cancellable(compiler, cancel)?;
+        source_opened();
+        check_preview_cancel(cancel)?;
         let mut proposals = vec![];
         for (i, edit) in request.edits.into_iter().enumerate() {
             let key = DeclarationKey {
@@ -213,21 +239,22 @@ impl Capture {
                 name: edit.name,
             };
             let draft = source
-                .begin(&[key.clone()], &cancel)
+                .begin(&[key.clone()], cancel)
                 .map_err(|e| fault("edit", e.to_string()))?;
             let ticket = draft
-                .context(draft.binding(), &key, &[], QueryLimits::default(), &cancel)
+                .context(draft.binding(), &key, &[], QueryLimits::default(), cancel)
                 .map_err(|e| fault("edit", e.to_string()))?;
             proposals.push(
                 draft
-                    .replace_body(&ticket, &edit.tail, &cancel)
-                    .and_then(|d| d.finish(&format!("edit_{i}"), &cancel))
+                    .replace_body(&ticket, &edit.tail, cancel)
+                    .and_then(|d| d.finish(&format!("edit_{i}"), cancel))
                     .map_err(|e| fault("edit", e.to_string()))?,
             );
         }
         let edit = source
-            .prepare(&proposals, &cancel)
+            .prepare(&proposals, cancel)
             .map_err(|e| fault("edit", e.to_string()))?;
+        check_preview_cancel(cancel)?;
         let mut patch = self.prepare_reserved(
             edit,
             request
@@ -235,6 +262,7 @@ impl Capture {
                 .map_or(StatePolicy::Independent, StatePolicy::ExactRevision),
             reservation,
         )?;
+        check_preview_cancel(cancel)?;
         patch.preparation_ns = started.elapsed().as_nanos().to_string();
         patch.preparation_scope = "structural_and_runtime_candidate";
         Ok(patch)
@@ -243,16 +271,19 @@ impl Capture {
         &self.base
     }
     pub fn open_source(&self, compiler: [u8; 32]) -> Result<CurrentSource> {
+        self.open_source_cancellable(compiler, &Cancellation::default())
+    }
+    fn open_source_cancellable(
+        &self,
+        compiler: [u8; 32],
+        cancel: &Cancellation,
+    ) -> Result<CurrentSource> {
+        check_preview_cancel(cancel)?;
         let doc = SourceDocument::parse(&self.code.source).map_err(Fault::checked)?;
         let pins = SourcePins::from_document(&doc, self.version.version().epoch, compiler)
             .map_err(|e| fault("edit", e.to_string()))?;
-        CurrentSource::open(
-            self.version.clone(),
-            &self.code.source,
-            &pins,
-            &Cancellation::default(),
-        )
-        .map_err(|e| fault("edit", e.to_string()))
+        CurrentSource::open(self.version.clone(), &self.code.source, &pins, cancel)
+            .map_err(|e| fault("edit", e.to_string()))
     }
     pub fn prepare(&self, edit: PreparedEdit, state: StatePolicy) -> Result<PreparedPatch> {
         self.prepare_reserved(edit, state, self.preparations.reserve()?)
@@ -454,15 +485,56 @@ impl Coordinator {
         compiler: [u8; 32],
         effects: &mut crate::simulation::Effects,
     ) -> Result<Arc<Vec<fluxr::structured::Value>>> {
+        let patch = self.capture().prepare_request(request, compiler)?;
+        self.admit_interactive_patch(patch, effects, &Cancellation::default())
+    }
+    #[cfg(fluxr_dev_overlay)]
+    pub fn admit_interactive_patch(
+        &mut self,
+        patch: PreparedPatch,
+        effects: &mut crate::simulation::Effects,
+        cancel: &Cancellation,
+    ) -> Result<Arc<Vec<fluxr::structured::Value>>> {
+        self.admit_at_boundary(patch, effects, cancel, || {})
+    }
+    #[cfg(fluxr_dev_overlay)]
+    fn admit_at_boundary(
+        &mut self,
+        patch: PreparedPatch,
+        effects: &mut crate::simulation::Effects,
+        cancel: &Cancellation,
+        queued: impl FnOnce(),
+    ) -> Result<Arc<Vec<fluxr::structured::Value>>> {
+        check_preview_cancel(cancel)?;
         if !self.queue.is_empty() {
             return Err(fault("busy", "another publication is pending"));
         }
-        let patch = self.capture().prepare_request(request, compiler)?;
+        let live = self.game.world.pin();
+        if live.session_id != patch.base.session_id
+            || live.world_id != patch.base.world_id
+            || live.code_revision != patch.base.code_revision
+            || live.publication_epoch != patch.base.publication_epoch
+        {
+            return Err(fault(
+                "code_conflict",
+                "Preview capture no longer identifies live code",
+            ));
+        }
+        if matches!(&patch.state,StatePolicy::ExactRevision(r) if r!=&live.state_revision) {
+            return Err(fault("state_conflict", "Preview captured an earlier state"));
+        }
+
         let mut world = self.game.world.clone();
         world.pin.code_revision = patch.revision.clone();
         let preview = patch.code.prepare(self.game.limits)?.evaluate(&world)?;
         effects.admit_preview(&preview.draws)?;
+        check_preview_cancel(cancel)?;
         self.queue(patch)?;
+        queued();
+        if cancel.is_cancelled() {
+            self.reject_next("Preview cancelled at activation");
+            return Err(fault("cancelled", "Preview cancelled at activation"));
+        }
         let decision = self
             .activate_next()
             .ok_or_else(|| fault("preview", "empty queue"))?;
@@ -1065,6 +1137,47 @@ mod tests {
             .unwrap();
         (host, Coordinator::new(game, Bounds::default()).unwrap())
     }
+    #[cfg(fluxr_dev_overlay)]
+    #[test]
+    fn cancellation_during_capture_and_at_final_activation_releases_reservations() {
+        let (_host, mut c) = setup();
+        let request = || PrepareRequest {
+            edits: vec![BodyEdit {
+                receiver: None,
+                name: "gain".into(),
+                tail: "ret 10".into(),
+            }],
+            state_revision: None,
+        };
+        let before = c.generation();
+        let snapshot = c.capture();
+        for early in [true, false] {
+            let cancel = Cancellation::default();
+            if early {
+                cancel.cancel();
+            }
+            assert!(
+                snapshot
+                    .prepare_with_checkpoint(request(), [0; 32], &cancel, || cancel.cancel())
+                    .is_err()
+            );
+            assert_eq!(c.inspect().prepared_code_reservations, 0);
+        }
+        let mut effects = crate::simulation::Effects::headless();
+        for before_trial in [true, false] {
+            let candidate = patch(&c);
+            let cancel = Cancellation::default();
+            if before_trial {
+                cancel.cancel();
+            }
+            let result = c.admit_at_boundary(candidate, &mut effects, &cancel, || cancel.cancel());
+            assert_eq!(result.unwrap_err().code, "cancelled");
+            assert_eq!(c.generation().world.pin(), before.world.pin());
+            assert_eq!(c.inspect().prepared_code_reservations, 0);
+            assert!(c.queue.is_empty());
+        }
+    }
+
     fn patch(c: &Coordinator) -> PreparedPatch {
         c.capture()
             .prepare_request(

@@ -527,6 +527,9 @@ impl Panel {
             );
         }
     }
+    pub fn progress(&mut self, title: &str, detail: &str) {
+        self.outcomes.record(title.into(), detail);
+    }
     pub fn feedback(&mut self, result: Result<(), String>) {
         let attempt = self
             .session

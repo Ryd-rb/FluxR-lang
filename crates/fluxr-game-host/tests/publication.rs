@@ -135,6 +135,43 @@ fn patch(
         )
         .unwrap()
 }
+#[cfg(fluxr_dev_overlay)]
+#[test]
+fn interactive_patch_rechecks_code_and_state_after_preparation() {
+    let (_host, mut c) = coordinator(Bounds::default());
+    let capture = c.capture();
+    let exact = patch(
+        &capture,
+        4,
+        StatePolicy::ExactRevision(capture.pin().state_revision.clone()),
+    );
+    let independent = patch(&capture, 5, StatePolicy::Independent);
+    let stale = patch(&capture, 6, StatePolicy::Independent);
+    tick(&mut c);
+    let ticked = c.generation();
+    let mut effects = Effects::headless();
+    let cancel = Cancellation::default();
+    assert_eq!(
+        c.admit_interactive_patch(exact, &mut effects, &cancel)
+            .unwrap_err()
+            .code,
+        "state_conflict"
+    );
+    assert_eq!(c.generation().world.pin(), ticked.world.pin());
+    c.admit_interactive_patch(independent, &mut effects, &cancel)
+        .unwrap();
+    let published = c.generation();
+    assert_eq!(published.world.tick(), ticked.world.tick());
+    assert_eq!(published.world.state(), ticked.world.state());
+    assert_eq!(
+        c.admit_interactive_patch(stale, &mut effects, &cancel)
+            .unwrap_err()
+            .code,
+        "code_conflict"
+    );
+    assert_eq!(c.generation().world.pin(), published.world.pin());
+}
+
 fn tick(c: &mut Coordinator) {
     let r = c
         .simulate(Configuration::default(), |sim| {

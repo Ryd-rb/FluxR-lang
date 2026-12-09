@@ -23,6 +23,8 @@ fn physical_input(previous_held: u64) -> fluxr_game_host::input::InputSnapshot {
 
 #[cfg(fluxr_dev_overlay)]
 mod interactive;
+#[cfg(fluxr_dev_overlay)]
+mod interactive_worker;
 enum Segment {
     Closed(bool),
     #[cfg(fluxr_dev_overlay)]
@@ -45,6 +47,7 @@ async fn run_frames(
     simulation: &mut fluxr_game_host::simulation::Simulation<'_>,
     effects: &mut fluxr_game_host::simulation::Effects,
     #[cfg(fluxr_dev_overlay)] panel: &mut fluxr::native_runtime::development::Panel,
+    #[cfg(fluxr_dev_overlay)] worker: &interactive_worker::Worker,
 ) -> Result<Segment, Fault> {
     #[cfg(fluxr_dev_overlay)]
     let mut presented = None;
@@ -60,7 +63,13 @@ async fn run_frames(
         }
         #[cfg(fluxr_dev_overlay)]
         {
-            if panel.session.patch_ready() {
+            if worker.pending()
+                && is_key_pressed(KeyCode::F9)
+                && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl))
+            {
+                worker.cancel();
+            }
+            if worker.finished() || (!worker.pending() && panel.session.patch_ready()) {
                 return Ok(Segment::Preview);
             }
             if panel.session.config.preview_protocol == 2 {

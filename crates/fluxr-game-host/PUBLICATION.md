@@ -1,4 +1,4 @@
-# Atomic gameplay publication v1 — FLX-018
+# Atomic gameplay publication v1 â€” FLX-018
 
 `publication::Coordinator` is the exclusive native owner of a `Game`. Its local
 API composes FLX-010 structural edits, FLX-014 fixed steps, FLX-015 exact retained
@@ -170,6 +170,12 @@ fallible CAS. FLX-020 should own a separate coordinator per world, use opaque
 captures and complete contexts, and never turn a serialized world ID/report into
 authority. FLX-011 can consume preparation timings and exact retained closures.
 FLX-032 owns shared README/requirements/current-status reconciliation.
+
+## Interactive development inbox
+
+The interactive game accepts one inbox preparation at a time. The owner captures its current publication snapshot and keeps rendering and processing controls while a worker parses and checks the body edits. Ctrl+F9 requests cancellation. Parsing or linking already in progress may finish its current phase. Closing the game cancels the attempt and joins the worker.
+
+At the next owner safe point, the host rechecks the envelope and captured world, trial-evaluates against the permitted state, validates render resources and commits through the ordinary publication coordinator. Version 2 file delivery records preparation, activation and the subsequent observed frame independently. See [native preview files](../../docs/development-overlay-native-v2.md) for the corresponding filenames and retry behavior.
 
 ## Build once and run the live-patch example
 
