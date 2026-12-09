@@ -1,7 +1,7 @@
 import init, {
     Scene, configureTelemetry, recordTelemetryReload, telemetryReloadEnabled, telemetrySnapshot,
 } from './pkg/fluxr.js';
-import { startPlayback } from './playback.js';
+import { initializePlayback, startPlayback } from './playback.js';
 
 const fields = { text: document.querySelector('#text'), typed: document.querySelector('#typed') };
 const status = document.querySelector('#status');
@@ -66,10 +66,9 @@ const render = (time) => {
 };
 
 try {
-    await init();
+    await initializePlayback(init);
     const response = await fetch('./well.fluxr');
     if (!response.ok || !edit('text', await response.text())) throw new Error('Example scene failed');
-    startPlayback(render);
     for (const [format, input] of Object.entries(fields)) {
         input.addEventListener('input', () => {
             clearTimeout(timer);
@@ -86,6 +85,10 @@ try {
             snapshot: () => JSON.parse(telemetrySnapshot()),
         },
     };
+    // The ordinary clock ignores this optional host context. Only the local
+    // development playback substitution uses it for admitted source/CAS pins.
+    startPlayback(render, { edit, inspect: window.sceneEditor.inspect,
+        source: () => active.text(), bindings: [edit, apply, render] });
 } catch (error) {
     status.dataset.error = 'true';
     status.textContent = error.message;

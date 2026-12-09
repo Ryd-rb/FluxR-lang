@@ -69,4 +69,76 @@ impl DevelopmentOverlay {
             .map_err(|e| JsError::new(&e))?;
         Ok(serde_json::to_string(&report)?)
     }
+
+    /// Strict v2 validation uses the same codec as the native transports.
+    pub fn protocol_validate(&self, wire: &str) -> Result<String, JsError> {
+        let message = protocol::Message::decode(wire.as_bytes()).map_err(|e| JsError::new(&e))?;
+        let bytes = message.encode().map_err(|e| JsError::new(&e))?;
+        Ok(String::from_utf8(bytes)?)
+    }
+
+    pub fn protocol_sha256(&self, text: &str) -> String {
+        protocol::sha256(text.as_bytes())
+    }
+
+    /// The annotation is always built by the authoritative note/region model.
+    /// Only bounded additive capture metadata comes from the host context.
+    pub fn report_v2(
+        &self,
+        note: &str,
+        components: &str,
+        target: &str,
+        context: &str,
+    ) -> Result<String, JsError> {
+        if context.len() > protocol::MAX_WIRE {
+            return Err(JsError::new(
+                "Development report context exceeds wire limit",
+            ));
+        }
+        let mut message: protocol::Message = serde_json::from_str(context)?;
+        let protocol::Message::Report(report) = &mut message else {
+            return Err(JsError::new("Expected v2 report context"));
+        };
+        let capture = report.annotation.get("capture").cloned();
+        report.annotation = serde_json::from_str(&self.report(note, components, target)?)?;
+        if let Some(capture) = capture {
+            report.annotation["capture"] = capture;
+        }
+        let bytes = message.encode().map_err(|e| JsError::new(&e))?;
+        Ok(String::from_utf8(bytes)?)
+    }
+
+    /// Advisory client-side fence. The app adapter must repeat its own check at
+    /// the actual publication boundary after any asynchronous preparation.
+    pub fn protocol_check_base(
+        &self,
+        request: &str,
+        report: &str,
+        live: &str,
+    ) -> Result<String, JsError> {
+        if live.len() > protocol::MAX_WIRE {
+            return Err(JsError::new("Development live capture exceeds wire limit"));
+        }
+        let request =
+            protocol::Message::decode(request.as_bytes()).map_err(|e| JsError::new(&e))?;
+        let report = protocol::Message::decode(report.as_bytes()).map_err(|e| JsError::new(&e))?;
+        let (protocol::Message::Request(request), protocol::Message::Report(report)) =
+            (request, report)
+        else {
+            return Err(JsError::new("Expected v2 request and retained report"));
+        };
+        let live: serde_json::Value = serde_json::from_str(live)?;
+        let code: protocol::CodePin = serde_json::from_value(live["code"].clone())?;
+        let mut observed = report.clone();
+        observed.code = code.clone();
+        observed.state_revision = serde_json::from_value(live["state_revision"].clone())?;
+        protocol::Message::Report(observed.clone())
+            .validate()
+            .map_err(|e| JsError::new(&e))?;
+        Ok(serde_json::to_string(
+            &request
+                .check_base(&report, &code, observed.state_revision.as_deref())
+                .err(),
+        )?)
+    }
 }
