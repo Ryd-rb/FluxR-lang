@@ -205,7 +205,7 @@ class Run:
             checkpoint = e.authoring("checkpoint", expected=w)["artifact"]
             outcomes = []
             try:
-                cases = [("player_speed", "ret div 1f 0f"), ("player_speed", "ret call player_speed 0"),
+                cases = [("player_speed", "ret div 1f 0f"), ("player_speed", "do 0 2 while true 0 ret 0f"),
                          ("scene_draws", (self.game / "game.fluxr").read_text().split("fn scene_draws 1 state record State list enum Draw ", 1)[1].split("\npub game_frame", 1)[0].replace("push draws wrap Draw Mesh new Placement 6 1 ", "push draws wrap Draw Mesh new Placement 6 999 "))]
                 for name, tail in cases:
                     patch0 = e.authoring("prepare_patch", expected=w, edits=[dict(receiver=None,name=name,tail=tail)])
@@ -217,6 +217,8 @@ class Run:
                     result = e.settle(job)
                     w = result["world"]
                     e.check("fault-is-terminal-zero-prefix", result["status"] == "failed" and result["fault"] is not None and result["completed_ticks"] == 0, result=result)
+                    if "while true" in tail:
+                        e.check("instruction-fuel-is-terminal", result["fault"]["message"] == "module instruction budget exhausted")
                     e.check("fault-preserves-last-good", w == faultbase and e.inspect(w) == faultstate and e.inspect(w,"entities") == faultentities)
                     outcomes.append(result)
                     w = e.authoring("rollback", expected=w, artifact=checkpoint)["world"]

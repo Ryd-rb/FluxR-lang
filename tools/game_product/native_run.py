@@ -151,7 +151,7 @@ def qualify(args, output, identity):
         # Exercise failures after a real window starts. All use the identical
         # prebuilt executable; every negative must exit 1 and retain first fault.
         negatives = []
-        for label, replacement in [("checked-trap", "ret div 1f 0f"), ("fuel", "ret call player_speed 0")]:
+        for label, replacement in [("checked-trap", "ret div 1f 0f"), ("fuel", "do 0 2 while true 0 ret 0f")]:
             (inputs / "game.fluxr").write_text(bounded.replace("fn player_speed 0  float ret 0.18f", "fn player_speed 0  float " + replacement), newline="\n")
             exit_code, log, finish = frozen([args.host.resolve(), inputs / "game.json"], output / label,
                                            identity["host_sha256"], desktop_name=name)
@@ -159,6 +159,8 @@ def qualify(args, output, identity):
             failures = [row for row in rows if row["event"] == "runtime_failure"]
             if exit_code != 1 or len(failures) != 1 or not rows[-1]["data"]["failed"]:
                 raise ValueError("runtime failure falsely succeeded")
+            if label == "fuel" and failures[0]["data"]["fault"]["message"] != "module instruction budget exhausted":
+                raise ValueError("fuel injection did not reach the instruction limit")
             negatives.append(dict(case=label, process=finish, failure=failures[0]))
         (inputs / "game.fluxr").write_text(bounded, newline="\n")
         code, target_log, target_process = frozen([target_contract, output / "target-inputs"],
