@@ -43,3 +43,5 @@ if($LASTEXITCODE -ne 87){throw 'Cargo sentinel self-test failed'}
 & "$Output/sentinels/rustc.exe"
 if($LASTEXITCODE -ne 87 -or @(Get-Content "$Output/sentinel-self-test.log").Count -ne 2){throw 'Rustc sentinel self-test failed'}
 Get-FileHash "$Output/sentinels/*","$Output/bundle/fluxr-game-pack.exe","$Output/bundle/runtime/fluxr-game-host.exe"|ConvertTo-Json|Set-Content "$Output/native-identities.json"
+# Both expected sentinel failures were checked; do not leak code 87 to CI.
+exit 0

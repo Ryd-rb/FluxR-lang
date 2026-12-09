@@ -151,3 +151,10 @@ execute it in a separately disposable target with offline networking, genuinely
 absent development tools/checkout, a read-only installation and external cache.
 Run a separate compiler-sentinel audit. PATH filtering on a developer host or a
 workflow definition alone cannot establish clean-target acceptance.
+
+CI uploads one shipping archive and a bounded explicit evidence set, excluding
+Cargo/deps and redundant working/negative bundles. It retains the exact original
+upstream ZIP, API run/artifact identities and digest. If the upstream Actions
+artifact expires, restore that retained ZIP and verify its pinned digest before
+assembly; never substitute another run or a native rebuild. Ordinary installed
+use remains entirely offline and does not consult the upstream service.
