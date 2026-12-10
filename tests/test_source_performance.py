@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import source_performance as sp
-from eval.runner import ProcessResult
+from bounded_process import ProcessResult
 
 
 def report(samples=1024):

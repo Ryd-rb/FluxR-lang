@@ -22,9 +22,9 @@ import tempfile
 import time
 
 try:
-    from eval.runner import run_bounded
+    from bounded_process import run_bounded
 except ModuleNotFoundError:  # Importing as tools.semantic_campaign in a test.
-    from tools.eval.runner import run_bounded
+    from tools.bounded_process import run_bounded
 
 
 ROOT = Path(__file__).resolve().parents[1]

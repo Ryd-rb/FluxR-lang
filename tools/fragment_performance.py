@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-from eval.runner import file_digest, run_bounded
+from bounded_process import file_digest, run_bounded
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_BYTES = 64 * 1024 * 1024

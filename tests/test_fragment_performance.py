@@ -15,7 +15,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import fragment_performance as fp
-from eval.runner import ProcessResult
+from bounded_process import ProcessResult
+import bounded_process as process_capture
 
 
 def stats(count, value=100):
@@ -618,6 +619,35 @@ class CaptureTests(unittest.TestCase):
             logs = args.output.with_name(args.output.name + '.logs')
             self.assertEqual(fp.read(logs / 'execution.json')['terminal'], 'timeout')
             self.assertFalse(args.output.exists())
+
+
+class BoundedProcessTests(unittest.TestCase):
+    def test_capture_uses_the_shared_process_contract(self):
+        self.assertIs(fp.run_bounded, process_capture.run_bounded)
+        self.assertIs(fp.file_digest, process_capture.file_digest)
+        self.assertIs(ProcessResult, process_capture.ProcessResult)
+
+    def test_file_digest_preserves_exact_bytes_and_length(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'bytes'
+            path.write_bytes(b'abc')
+            self.assertEqual(process_capture.file_digest(path), {
+                'sha256': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+                'bytes': 3,
+            })
+
+    def test_invalid_budgets_refuse_before_spawning_or_creating_logs(self):
+        cases = ([{'timeout_seconds': value} for value in (True, 0, -1, float('nan'), float('inf'))]
+                 + [{'timeout_seconds': 1, 'max_stdout_bytes': value} for value in (True, 0, -1, 1.5)]
+                 + [{'timeout_seconds': 1, 'max_stderr_bytes': value} for value in (True, 0, -1, 1.5)])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(process_capture.subprocess, 'Popen', side_effect=AssertionError('unexpected spawn')):
+                for options in cases:
+                    with self.subTest(options=options), self.assertRaises(ValueError):
+                        process_capture.run_bounded([sys.executable, '-c', 'pass'], b'', root,
+                                                    root / 'stdout', root / 'stderr', **options)
+            self.assertEqual(list(root.iterdir()), [])
 
 
 if __name__ == '__main__':

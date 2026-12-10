@@ -19,7 +19,7 @@ import sys
 import time
 
 import fragment_performance as fp
-from eval.runner import file_digest, run_bounded
+from bounded_process import file_digest, run_bounded
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_STDOUT = 64 * 1024 * 1024

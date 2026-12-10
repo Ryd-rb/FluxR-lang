@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import cookbook_performance as cp
 import fragment_performance as fp
-from eval.runner import ProcessResult
+from bounded_process import ProcessResult
 
 
 def stats(count, unit, value=100):

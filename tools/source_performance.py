@@ -18,7 +18,7 @@ import sys
 import time
 
 import fragment_performance as fp
-from eval.runner import file_digest, run_bounded
+from bounded_process import file_digest, run_bounded
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_CASES = ('checked_small', 'checked_updates_64', 'native_unquoted_64',

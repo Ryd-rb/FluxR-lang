@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+import tomllib
 import subprocess
 import sys
 import unittest
@@ -19,6 +20,15 @@ def statistics(count):
     a=list(range(1,count+1))
     return {'samples_ns':a,'p50_ns':a[count//2], 'p95_ns':a[(count*95+99)//100-1],
             'minimum_ns':a[0],'maximum_ns':a[-1]}
+
+
+class JitTokenCatalogTests(unittest.TestCase):
+    def test_static_counter_can_admit_its_shipped_replay_inputs(self):
+        import bench_jit_tokens as counter
+
+        cases = tomllib.loads(counter.source("benchmarks/cases.toml"))["heldout"]
+        record = counter.admit_frozen_fixtures(ROOT, cases)
+        self.assertEqual(record["replay_bytes"], (ROOT / "benchmarks/token-replay.rs").read_bytes())
 
 
 class PerformanceReceiptTests(unittest.TestCase):
