@@ -1,0 +1,13 @@
+fluxr 1
+
+pub render 1 context uint uint do 3 id uint title uint children uint 5
+  set id call ui_seed 2 call ui_get 2 context call ui_str 1 utf8 "id" call ui_str 1 utf8 "counter"
+  set title call ui_seed 2 call ui_get 2 context call ui_str 1 utf8 "title" call ui_str 1 utf8 "Local counter"
+  set children call ui_append 2 call ui_array 0 call ui_label 2 call ui_cat 2 id call ui_str 1 utf8 "-value" call ui_str 1 utf8 "Count 0"
+  set children call ui_append 2 children call ui_button 3 call ui_cat 2 id call ui_str 1 utf8 "-button" call ui_str 1 utf8 "Increment" call ui_cat 2 id call ui_str 1 utf8 "-value"
+  ret call ui_card 3 id title children
+
+pub event 1 context uint uint do 2 count int edits uint 3
+  set count add call ui_num 1 call ui_seed 2 call ui_get 2 context call ui_str 1 utf8 "state" call ui_int 1 0 1
+  set edits call ui_append 2 call ui_array 0 call ui_text_edit 2 call ui_get 2 context call ui_str 1 utf8 "hook" call ui_cat 2 call ui_str 1 utf8 "Count " call ui_show 1 call ui_int 1 count
+  ret call ui_result 2 call ui_int 1 count edits

@@ -1,0 +1,37 @@
+fluxr 1
+
+fn ui_str 1 bytes list uint uint ret host ui_text uint 1 list uint bytes
+fn ui_parse 1 text uint uint ret host ui_json uint 1 uint text
+fn ui_show 1 value uint uint ret host ui_show uint 1 uint value
+fn ui_num 1 value uint int ret host ui_num int 1 uint value
+fn ui_int 1 value int uint ret host ui_int uint 1 int value
+fn ui_bool 1 value uint bool ret host ui_truth bool 1 uint value
+fn ui_same 2 a uint b uint bool ret host ui_same bool 2 uint a uint b
+fn ui_get 2 value uint key uint uint ret host ui_get uint 2 uint value uint key
+fn ui_at 2 value uint i int uint ret host ui_at uint 2 uint value int i
+fn ui_put 3 value uint key uint item uint uint ret host ui_put uint 3 uint value uint key uint item
+fn ui_append 2 values uint value uint uint ret host ui_append uint 2 uint values uint value
+fn ui_prepend 2 values uint value uint uint ret host ui_prepend uint 2 uint values uint value
+fn ui_window 3 values uint value uint capacity int uint ret host ui_window uint 3 uint values uint value int capacity
+fn ui_cat 2 a uint b uint uint ret host ui_cat uint 2 uint a uint b
+fn ui_seed 2 value uint fallback uint uint ret host ui_seed uint 2 uint value uint fallback
+fn ui_obj 0 uint ret call ui_parse 1 call ui_str 1 utf8 "{}"
+fn ui_array 0 uint ret call ui_parse 1 call ui_str 1 utf8 "[]"
+fn ui_null 0 uint ret call ui_parse 1 call ui_str 1 utf8 "null"
+fn ui_json 1 bytes list uint uint ret call ui_parse 1 call ui_str 1 bytes
+
+fn ui_node 5 id uint kind uint text uint props uint children uint uint ret host ui_node uint 5 uint id uint kind uint text uint props uint children
+fn ui_style 2 node uint style uint uint ret host ui_style uint 2 uint node uint style
+fn ui_on 3 node uint event uint hook uint uint ret host ui_on uint 3 uint node uint event uint hook
+fn ui_update 2 id uint patch uint uint ret host ui_update uint 2 uint id uint patch
+fn ui_result 2 state uint edits uint uint ret host ui_result uint 2 uint state uint edits
+
+fn ui_label 2 id uint text uint uint ret call ui_node 5 id call ui_str 1 utf8 "text" text call ui_obj 0 call ui_array 0
+fn ui_button 3 id uint text uint hook uint uint ret call ui_style 2 call ui_on 3 call ui_node 5 id call ui_str 1 utf8 "button" text call ui_obj 0 call ui_array 0 call ui_str 1 utf8 "click" hook call ui_json 1 utf8 "{\"height\":40}"
+fn ui_column 2 id uint children uint uint ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_obj 0 children call ui_json 1 utf8 "{\"layout\":\"column\",\"gap\":12,\"padding\":16}"
+fn ui_row 2 id uint children uint uint ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_obj 0 children call ui_json 1 utf8 "{\"layout\":\"row\",\"gap\":12,\"padding\":8}"
+fn ui_text_edit 2 id uint text uint uint ret call ui_update 2 id call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "text" text
+fn ui_card 3 id uint title uint children uint uint ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "card" call ui_str 1 utf8 "" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "label" title call ui_prepend 2 children call ui_node 5 call ui_cat 2 id call ui_str 1 utf8 "-title" call ui_str 1 utf8 "heading" title call ui_json 1 utf8 "{\"level\":2}" call ui_array 0 call ui_json 1 utf8 "{\"padding\":12,\"gap\":8}"
+fn ui_heading 2 id uint text uint uint ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "heading" text call ui_json 1 utf8 "{\"level\":1}" call ui_array 0 call ui_json 1 utf8 "{\"height\":56}"
+fn ui_control 5 id uint kind uint text uint props uint hook uint uint ret call ui_style 2 call ui_on 3 call ui_node 5 id kind text props call ui_array 0 call ui_str 1 utf8 "change" hook call ui_json 1 utf8 "{\"height\":56}"
+fn ui_event_value 2 context uint key uint uint ret call ui_update 2 call ui_get 2 context call ui_str 1 utf8 "id" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "props" call ui_put 3 call ui_get 2 call ui_get 2 context call ui_str 1 utf8 "node" call ui_str 1 utf8 "props" key call ui_get 2 context call ui_str 1 utf8 "value"

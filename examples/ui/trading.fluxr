@@ -1,0 +1,80 @@
+fluxr 1
+
+fn quote_label 3 id uint label uint value int uint ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "stat" label call ui_put 3 call ui_json 1 utf8 "{\"description\":\"Synthetic session data\"}" call ui_str 1 utf8 "value" call ui_int 1 value call ui_array 0 call ui_json 1 utf8 "{\"height\":104}"
+
+fn quote_edit 2 id uint value int uint ret call ui_update 2 id call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "props" call ui_put 3 call ui_json 1 utf8 "{\"description\":\"Synthetic session data\"}" call ui_str 1 utf8 "value" call ui_int 1 value
+
+pub render 1 context uint uint do 3 page uint summary uint ticket uint 19
+  set page call ui_append 2 call ui_array 0 call ui_heading 2 call ui_str 1 utf8 "desk-title" call ui_str 1 utf8 "NORTHSTAR / Synthetic market desk"
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "desk-notice" call ui_str 1 utf8 "Paper simulation only. Deterministic generated quotes; no broker, network, or real orders."
+  set summary call ui_append 2 call ui_array 0 call quote_label 3 call ui_str 1 utf8 "quote" call ui_str 1 utf8 "SYNTH" 18420
+  set summary call ui_append 2 summary call quote_label 3 call ui_str 1 utf8 "position" call ui_str 1 utf8 "Position / units" 0
+  set summary call ui_append 2 summary call quote_label 3 call ui_str 1 utf8 "cash" call ui_str 1 utf8 "Cash / credits" 100000
+  set page call ui_append 2 page call ui_row 2 call ui_str 1 utf8 "desk-summary" summary
+  set page call ui_append 2 page call ui_node 5 call ui_str 1 utf8 "price-chart" call ui_str 1 utf8 "chart" call ui_str 1 utf8 "Synthetic price history" call ui_json 1 utf8 "{\"points\":[18400,18412,18404,18424,18418,18420],\"description\":\"Generated values, no market feed\"}" call ui_array 0
+  set page call ui_append 2 page call ui_node 5 call ui_str 1 utf8 "order-book" call ui_str 1 utf8 "order_book" call ui_str 1 utf8 "Illustrative depth" call ui_json 1 utf8 "{\"columns\":[{\"key\":\"side\",\"label\":\"Side\"},{\"key\":\"price\",\"label\":\"Price\"},{\"key\":\"size\",\"label\":\"Size\"}],\"rows\":[{\"side\":\"ask\",\"price\":18422,\"size\":120},{\"side\":\"ask\",\"price\":18421,\"size\":65},{\"side\":\"bid\",\"price\":18419,\"size\":90},{\"side\":\"bid\",\"price\":18418,\"size\":140}]}" call ui_array 0
+  set ticket call ui_append 2 call ui_array 0 call ui_control 5 call ui_str 1 utf8 "trade-size" call ui_str 1 utf8 "slider" call ui_str 1 utf8 "Paper order size" call ui_json 1 utf8 "{\"min\":1,\"max\":5,\"step\":1,\"value\":1}" call ui_str 1 utf8 "size"
+  set ticket call ui_append 2 ticket call ui_button 3 call ui_str 1 utf8 "paper-buy" call ui_str 1 utf8 "Paper buy" call ui_str 1 utf8 "buy"
+  set ticket call ui_append 2 ticket call ui_button 3 call ui_str 1 utf8 "paper-sell" call ui_str 1 utf8 "Paper sell" call ui_str 1 utf8 "sell"
+  set ticket call ui_append 2 ticket call ui_button 3 call ui_str 1 utf8 "next-quote" call ui_str 1 utf8 "Advance synthetic tick" call ui_str 1 utf8 "tick"
+  set page call ui_append 2 page call ui_card 3 call ui_str 1 utf8 "trade-ticket" call ui_str 1 utf8 "Local paper ticket" ticket
+  set page call ui_append 2 page call ui_node 5 call ui_str 1 utf8 "trade-history" call ui_str 1 utf8 "table" call ui_str 1 utf8 "Paper fills" call ui_json 1 utf8 "{\"columns\":[{\"key\":\"side\",\"label\":\"Side\"},{\"key\":\"units\",\"label\":\"Units\"},{\"key\":\"price\",\"label\":\"Price\"}],\"rows\":[]}" call ui_array 0
+  set page call ui_append 2 page call ui_control 5 call ui_str 1 utf8 "risk-limit" call ui_str 1 utf8 "checkbox" call ui_str 1 utf8 "Long only / available cash enforced" call ui_json 1 utf8 "{\"checked\":true,\"disabled\":true}" call ui_str 1 utf8 "risk"
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "desk-status" call ui_str 1 utf8 "Ready. One simulated unit selected."
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "tick-status" call ui_str 1 utf8 "Synthetic tick 0"
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "desk-footer" call ui_str 1 utf8 "All session state is synthetic and disappears when this host exits."
+  ret call ui_column 2 call ui_str 1 utf8 "trading-desk" page
+
+pub event 1 context uint uint do 12 hook uint state uint edits uint price int units int cash int quantity int tick int fills uint message uint fill uint points uint 24
+  set hook call ui_get 2 context call ui_str 1 utf8 "hook"
+  set state call ui_seed 2 call ui_get 2 context call ui_str 1 utf8 "state" call ui_json 1 utf8 "{\"price\":18420,\"units\":0,\"cash\":100000,\"quantity\":1,\"tick\":0,\"fills\":[],\"points\":[18400,18412,18404,18424,18418,18420]}"
+  set edits call ui_array 0
+  set price call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "price"
+  set units call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "units"
+  set cash call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "cash"
+  set quantity call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "quantity"
+  set tick call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "tick"
+  set fills call ui_get 2 state call ui_str 1 utf8 "fills"
+  set points call ui_get 2 state call ui_str 1 utf8 "points"
+  set message call ui_str 1 utf8 "Paper session unchanged."
+  if call ui_same 2 hook call ui_str 1 utf8 "size" 5
+    set quantity call ui_num 1 call ui_get 2 context call ui_str 1 utf8 "value"
+    if lt quantity 1 1 set quantity 1 0
+    if lt 5 quantity 1 set quantity 5 0
+    set message call ui_str 1 utf8 "Paper order size updated."
+    set edits call ui_append 2 edits call ui_event_value 2 context call ui_str 1 utf8 "value"
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "tick" 4
+    set tick add tick 1
+    set price add price sub rem mul tick 17 31 15
+    set points call ui_window 3 points call ui_int 1 price 64
+    set message call ui_str 1 utf8 "Synthetic quote advanced; no network request."
+  0
+  if or call ui_same 2 hook call ui_str 1 utf8 "buy" call ui_same 2 hook call ui_str 1 utf8 "sell" 4
+    set message call ui_str 1 utf8 "Paper order declined: insufficient cash or position."
+    set fill call ui_put 3 call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "units" call ui_int 1 quantity call ui_str 1 utf8 "price" call ui_int 1 price
+    if and call ui_same 2 hook call ui_str 1 utf8 "buy" le mul price quantity cash 5
+      set cash sub cash mul price quantity
+      set units add units quantity
+      set fill call ui_put 3 fill call ui_str 1 utf8 "side" call ui_str 1 utf8 "BUY"
+      set fills call ui_window 3 fills fill 32
+      set message call ui_str 1 utf8 "Paper buy filled at the synthetic quote."
+    0
+    if and call ui_same 2 hook call ui_str 1 utf8 "sell" le quantity units 5
+      set cash add cash mul price quantity
+      set units sub units quantity
+      set fill call ui_put 3 fill call ui_str 1 utf8 "side" call ui_str 1 utf8 "SELL"
+      set fills call ui_window 3 fills fill 32
+      set message call ui_str 1 utf8 "Paper sell filled at the synthetic quote."
+    0
+  0
+  set state call ui_put 3 call ui_put 3 call ui_put 3 state call ui_str 1 utf8 "price" call ui_int 1 price call ui_str 1 utf8 "units" call ui_int 1 units call ui_str 1 utf8 "cash" call ui_int 1 cash
+  set state call ui_put 3 call ui_put 3 call ui_put 3 call ui_put 3 state call ui_str 1 utf8 "quantity" call ui_int 1 quantity call ui_str 1 utf8 "tick" call ui_int 1 tick call ui_str 1 utf8 "fills" fills call ui_str 1 utf8 "points" points
+  set edits call ui_append 2 edits call quote_edit 2 call ui_str 1 utf8 "quote" price
+  set edits call ui_append 2 edits call quote_edit 2 call ui_str 1 utf8 "position" units
+  set edits call ui_append 2 edits call quote_edit 2 call ui_str 1 utf8 "cash" cash
+  set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "tick-status" call ui_cat 2 call ui_str 1 utf8 "Synthetic tick " call ui_show 1 call ui_int 1 tick
+  set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "desk-status" message
+  set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "price-chart" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "props" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "points" points
+  set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "trade-history" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "props" call ui_put 3 call ui_json 1 utf8 "{\"columns\":[{\"key\":\"side\",\"label\":\"Side\"},{\"key\":\"units\",\"label\":\"Units\"},{\"key\":\"price\",\"label\":\"Price\"}]}" call ui_str 1 utf8 "rows" fills
+  ret call ui_result 2 state edits

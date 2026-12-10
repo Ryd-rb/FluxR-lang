@@ -84,6 +84,19 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/fluxr-release-target
         run: python tools/verify_checkout.py --profile release --output "${{ runner.temp }}/fluxr-release-evidence"
+      - name: Verify live UI, MCP transport and component interactions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/fluxr-release-target
+        run: |
+          cargo test --locked --release --features ui-server --lib --test ui_live --test ui_retained
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release --features ui-native-demo --bin fluxr-cli --example native-hud --example depth-feed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/ui/live_transport.py "$env:CARGO_TARGET_DIR/release/fluxr-cli.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test tests/ui/client.test.cjs
       - name: Build semantic campaign driver with the same release target
         if: runner.os == 'Linux'
         env:

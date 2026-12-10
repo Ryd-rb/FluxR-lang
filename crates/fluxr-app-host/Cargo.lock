@@ -681,6 +681,7 @@ dependencies = [
 name = "fluxr"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "fluxr-entry",
  "serde",
  "serde_json",

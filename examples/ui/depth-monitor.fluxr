@@ -1,0 +1,13 @@
+fluxr 1
+fn market_rows 0 uint do 2 node uint spec uint 4
+  set spec call ui_node 5 call ui_str 1 utf8 "depth" call ui_str 1 utf8 "virtual_list" call ui_str 1 utf8 "Synthetic market depth" call ui_obj 0 call ui_array 0
+  set node call ui_put 3 call ui_get 2 spec call ui_str 1 utf8 "node" call ui_str 1 utf8 "virtual_rows" call ui_json 1 utf8 "{\"row_count\":50000000,\"row_height\":26,\"overscan\":2}"
+  set spec call ui_style 2 call ui_put 3 spec call ui_str 1 utf8 "node" node call ui_json 1 utf8 "{\"height\":420}"
+  ret call ui_on 3 spec call ui_str 1 utf8 "select" call ui_str 1 utf8 "inspect"
+pub render 1 ctx uint uint do 1 children uint 5
+  set children call ui_append 2 call ui_array 0 call ui_heading 2 call ui_str 1 utf8 "title" call ui_str 1 utf8 "Market depth monitor"
+  set children call ui_append 2 children call ui_label 2 call ui_str 1 utf8 "columns" call ui_str 1 utf8 "Level / instrument / side / price / quantity"
+  set children call ui_append 2 children call market_rows 0
+  set children call ui_append 2 children call ui_label 2 call ui_str 1 utf8 "selection" call ui_str 1 utf8 "Select a depth level to inspect it."
+  ret call ui_column 2 call ui_str 1 utf8 "monitor" children
+pub event 1 ctx uint uint ret call ui_result 2 call ui_null 0 call ui_append 2 call ui_array 0 call ui_text_edit 2 call ui_str 1 utf8 "selection" call ui_cat 2 call ui_str 1 utf8 "Selected level " call ui_show 1 call ui_get 2 call ui_get 2 ctx call ui_str 1 utf8 "value" call ui_str 1 utf8 "index"

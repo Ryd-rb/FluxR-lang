@@ -29,6 +29,7 @@ pub mod tasks;
 pub mod telemetry;
 pub mod testing;
 mod timeline_compact;
+pub mod ui;
 pub use rules::{PreparedRule, RuleProgram};
 use telemetry::{Feature, Work, measured};
 

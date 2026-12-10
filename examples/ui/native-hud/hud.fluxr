@@ -1,0 +1,11 @@
+fluxr 1
+pub render 1 ctx uint uint do 1 items uint 5
+  set items call ui_append 2 call ui_array 0 call ui_heading 2 call ui_str 1 utf8 "title" call ui_str 1 utf8 "Relay Station"
+  set items call ui_append 2 items call ui_label 2 call ui_str 1 utf8 "signal" call ui_str 1 utf8 "Beacon offline"
+  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "beacon" call ui_str 1 utf8 "Activate beacon" call ui_str 1 utf8 "activate"
+  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "reset" call ui_str 1 utf8 "Stand down" call ui_str 1 utf8 "reset"
+  ret call ui_column 2 call ui_str 1 utf8 "hud" items
+pub event 1 ctx uint uint do 1 message uint 3
+  set message call ui_str 1 utf8 "Beacon offline"
+  if call ui_same 2 call ui_get 2 ctx call ui_str 1 utf8 "hook" call ui_str 1 utf8 "activate" 1 set message call ui_str 1 utf8 "Beacon transmitting" 0
+  ret call ui_result 2 message call ui_append 2 call ui_array 0 call ui_text_edit 2 call ui_str 1 utf8 "signal" message

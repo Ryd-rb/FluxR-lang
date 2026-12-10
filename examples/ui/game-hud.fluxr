@@ -1,0 +1,51 @@
+fluxr 1
+
+fn meter 4 id uint label uint value int maximum int uint ret call ui_node 5 id call ui_str 1 utf8 "health_bar" label call ui_put 3 call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "max" call ui_int 1 maximum call ui_str 1 utf8 "value" call ui_int 1 value call ui_array 0
+
+pub render 1 context uint uint do 3 page uint stats uint actions uint 20
+  set page call ui_append 2 call ui_array 0 call ui_heading 2 call ui_str 1 utf8 "game-title" call ui_str 1 utf8 "ORBIT / Training sector"
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "mission" call ui_str 1 utf8 "Clear the signal relay. Controls below simulate bounded HUD events."
+  set stats call ui_append 2 call ui_array 0 call meter 4 call ui_str 1 utf8 "health" call ui_str 1 utf8 "Health" 100 100
+  set stats call ui_append 2 stats call meter 4 call ui_str 1 utf8 "shield" call ui_str 1 utf8 "Shield" 50 50
+  set stats call ui_append 2 stats call ui_label 2 call ui_str 1 utf8 "ammo" call ui_str 1 utf8 "Ammo 30 / 30"
+  set stats call ui_append 2 stats call ui_label 2 call ui_str 1 utf8 "score" call ui_str 1 utf8 "Score 0"
+  set page call ui_append 2 page call ui_row 2 call ui_str 1 utf8 "player-stats" stats
+  set page call ui_append 2 page call ui_style 2 call ui_node 5 call ui_str 1 utf8 "minimap" call ui_str 1 utf8 "minimap" call ui_str 1 utf8 "Sector map" call ui_json 1 utf8 "{\"description\":\"Relay north, extraction east\",\"points\":[{\"x\":50,\"y\":20},{\"x\":80,\"y\":55},{\"x\":40,\"y\":65}]}" call ui_array 0 call ui_json 1 utf8 "{\"height\":100}"
+  set page call ui_append 2 page call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "inventory" call ui_str 1 utf8 "inventory" call ui_str 1 utf8 "Loadout" call ui_json 1 utf8 "{\"options\":[{\"label\":\"Pulse rifle\",\"value\":\"rifle\"},{\"label\":\"Medkit x3\",\"value\":\"medkit\"},{\"label\":\"Relay key\",\"value\":\"key\"}],\"value\":\"rifle\"}" call ui_array 0 call ui_str 1 utf8 "select" call ui_str 1 utf8 "loadout" call ui_json 1 utf8 "{\"height\":64}"
+  set actions call ui_append 2 call ui_array 0 call ui_button 3 call ui_str 1 utf8 "fire" call ui_str 1 utf8 "Fire" call ui_str 1 utf8 "fire"
+  set actions call ui_append 2 actions call ui_button 3 call ui_str 1 utf8 "reload" call ui_str 1 utf8 "Reload" call ui_str 1 utf8 "reload"
+  set actions call ui_append 2 actions call ui_button 3 call ui_str 1 utf8 "damage" call ui_str 1 utf8 "Damage" call ui_str 1 utf8 "damage"
+  set actions call ui_append 2 actions call ui_button 3 call ui_str 1 utf8 "heal" call ui_str 1 utf8 "Heal" call ui_str 1 utf8 "heal"
+  set actions call ui_append 2 actions call ui_button 3 call ui_str 1 utf8 "pause" call ui_str 1 utf8 "Pause" call ui_str 1 utf8 "pause"
+  set page call ui_append 2 page call ui_row 2 call ui_str 1 utf8 "game-actions" actions
+  set page call ui_append 2 page call ui_control 5 call ui_str 1 utf8 "volume" call ui_str 1 utf8 "slider" call ui_str 1 utf8 "Effects volume" call ui_json 1 utf8 "{\"min\":0,\"max\":100,\"step\":1,\"value\":70}" call ui_str 1 utf8 "volume"
+  set page call ui_append 2 page call ui_control 5 call ui_str 1 utf8 "subtitles" call ui_str 1 utf8 "checkbox" call ui_str 1 utf8 "Subtitles" call ui_json 1 utf8 "{\"checked\":true}" call ui_str 1 utf8 "subtitles"
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "game-status" call ui_str 1 utf8 "Training running"
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "settings-status" call ui_str 1 utf8 "Effects volume 70"
+  ret call ui_column 2 call ui_str 1 utf8 "game-hud" page
+
+pub event 1 context uint uint do 7 hook uint state uint edits uint health int ammo int score int paused bool 20
+  set hook call ui_get 2 context call ui_str 1 utf8 "hook"
+  set state call ui_seed 2 call ui_get 2 context call ui_str 1 utf8 "state" call ui_json 1 utf8 "{\"health\":100,\"ammo\":30,\"score\":0,\"paused\":false}"
+  set edits call ui_array 0
+  set health call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "health"
+  set ammo call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "ammo"
+  set score call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "score"
+  set paused call ui_bool 1 call ui_get 2 state call ui_str 1 utf8 "paused"
+  if call ui_same 2 hook call ui_str 1 utf8 "pause" 3
+    if paused 1 set state call ui_put 3 state call ui_str 1 utf8 "paused" call ui_json 1 utf8 "false" 1 set state call ui_put 3 state call ui_str 1 utf8 "paused" call ui_json 1 utf8 "true"
+    if paused 1 set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "game-status" call ui_str 1 utf8 "Training running" 1 set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "game-status" call ui_str 1 utf8 "Paused"
+    ret call ui_result 2 state edits
+  0
+  if paused 1 ret call ui_result 2 state edits 0
+  if and call ui_same 2 hook call ui_str 1 utf8 "fire" lt 0 ammo 2 set ammo sub ammo 1 set score add score 10 0
+  if call ui_same 2 hook call ui_str 1 utf8 "reload" 1 set ammo 30 0
+  if call ui_same 2 hook call ui_str 1 utf8 "damage" 2 set health sub health 15 if lt health 0 1 set health 0 0 0
+  if call ui_same 2 hook call ui_str 1 utf8 "heal" 2 set health add health 25 if lt 100 health 1 set health 100 0 0
+  if call ui_same 2 hook call ui_str 1 utf8 "volume" 2 set edits call ui_append 2 edits call ui_event_value 2 context call ui_str 1 utf8 "value" set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "settings-status" call ui_cat 2 call ui_str 1 utf8 "Effects volume " call ui_show 1 call ui_get 2 context call ui_str 1 utf8 "value" 0
+  if call ui_same 2 hook call ui_str 1 utf8 "subtitles" 2 set edits call ui_append 2 edits call ui_event_value 2 context call ui_str 1 utf8 "checked" set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "settings-status" call ui_cat 2 call ui_str 1 utf8 "Subtitles " call ui_show 1 call ui_get 2 context call ui_str 1 utf8 "value" 0
+  if call ui_same 2 hook call ui_str 1 utf8 "loadout" 2 set edits call ui_append 2 edits call ui_event_value 2 context call ui_str 1 utf8 "value" set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "game-status" call ui_cat 2 call ui_str 1 utf8 "Selected " call ui_show 1 call ui_get 2 context call ui_str 1 utf8 "value" 0
+  set state call ui_put 3 call ui_put 3 call ui_put 3 state call ui_str 1 utf8 "health" call ui_int 1 health call ui_str 1 utf8 "ammo" call ui_int 1 ammo call ui_str 1 utf8 "score" call ui_int 1 score
+  set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "health" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "props" call ui_put 3 call ui_json 1 utf8 "{\"max\":100}" call ui_str 1 utf8 "value" call ui_int 1 health
+  set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "ammo" call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Ammo " call ui_show 1 call ui_int 1 ammo call ui_str 1 utf8 " / 30"
+  ret call ui_result 2 state call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "score" call ui_cat 2 call ui_str 1 utf8 "Score " call ui_show 1 call ui_int 1 score

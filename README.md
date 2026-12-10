@@ -1,5 +1,9 @@
 # FluxR
 
+Build live interfaces with [FluxR UI](docs/live-ui.md). The main Rust crate
+includes checked components, runtime editing through MCP, virtual data views
+and examples for websites, native game HUDs and synthetic trading desks.
+
 FluxR is a compact, checked language for programs embedded in Rust applications. A host can load a module, call its exports, and replace checked code while it runs. The portable VM and supported native execution paths use the same checked semantics.
 
 ## Run your first program

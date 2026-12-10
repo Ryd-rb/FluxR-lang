@@ -78,6 +78,19 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     if let [command, rest @ ..] = args
+        && command == "ui"
+    {
+        #[cfg(all(feature = "ui-server", not(target_arch = "wasm32")))]
+        return fluxr::ui::server::run(rest).map_err(Into::into);
+        #[cfg(not(all(feature = "ui-server", not(target_arch = "wasm32"))))]
+        {
+            let _ = rest;
+            return Err(
+                "build fluxr-cli with --features ui-server to serve a live interface".into(),
+            );
+        }
+    }
+    if let [command, rest @ ..] = args
         && command == "observe-json"
     {
         return observability_cli::run(rest);

@@ -1,5 +1,12 @@
 {
   "format": "fluxr-implementation-requirements-v1",
+  "live_ui": {
+    "module": "fluxr::ui",
+    "contract": "docs/live-ui.md",
+    "samples": "examples/ui",
+    "validation": "Checked authoring, live MCP injection, revision conflicts, retained layout, virtual row bounds, interactive state and scoped release measurements.",
+    "qualification_completion": false
+  },
   "scope": "Public source distribution and its executable checks. The identifiers below refer to this catalog.",
   "source_language": {
     "header": "fluxr 1",

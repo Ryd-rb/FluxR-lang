@@ -1,0 +1,54 @@
+fluxr 1
+
+fn feature 3 id uint title uint description uint uint do 1 children uint 3
+  set children call ui_append 2 call ui_array 0 call ui_label 2 call ui_cat 2 id call ui_str 1 utf8 "-body" description
+  set children call ui_append 2 children call ui_button 3 call ui_cat 2 id call ui_str 1 utf8 "-action" call ui_str 1 utf8 "Explore" call ui_str 1 utf8 "showcase"
+  ret call ui_card 3 id title children
+
+pub render 1 context uint uint do 3 page uint nav uint features uint 17
+  set nav call ui_append 2 call ui_array 0 call ui_label 2 call ui_str 1 utf8 "brand" call ui_str 1 utf8 "FluxR / Studio"
+  set nav call ui_append 2 nav call ui_button 3 call ui_str 1 utf8 "nav-home" call ui_str 1 utf8 "Home" call ui_str 1 utf8 "home"
+  set nav call ui_append 2 nav call ui_button 3 call ui_str 1 utf8 "nav-docs" call ui_str 1 utf8 "Documentation" call ui_str 1 utf8 "docs"
+  set nav call ui_append 2 nav call ui_control 5 call ui_str 1 utf8 "updates" call ui_str 1 utf8 "switch" call ui_str 1 utf8 "Product updates" call ui_json 1 utf8 "{\"checked\":false}" call ui_str 1 utf8 "updates"
+  set page call ui_append 2 call ui_array 0 call ui_row 2 call ui_str 1 utf8 "navigation" nav
+  set page call ui_append 2 page call ui_heading 2 call ui_str 1 utf8 "hero-title" call ui_str 1 utf8 "Interfaces that stay alive."
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "hero-body" call ui_str 1 utf8 "Build a website, a game HUD, or a synthetic market desk with checked FluxR."
+  set page call ui_append 2 page call ui_button 3 call ui_str 1 utf8 "get-started" call ui_str 1 utf8 "Start building" call ui_str 1 utf8 "docs"
+  set features call ui_append 2 call ui_array 0 call feature 3 call ui_str 1 utf8 "feature-live" call ui_str 1 utf8 "Live composition" call ui_str 1 utf8 "Agents can add subtrees while the app keeps running."
+  set features call ui_append 2 features call feature 3 call ui_str 1 utf8 "feature-check" call ui_str 1 utf8 "Checked behavior" call ui_str 1 utf8 "Typed functions, bounded calls, and explicit UI events."
+  set features call ui_append 2 features call feature 3 call ui_str 1 utf8 "feature-reuse" call ui_str 1 utf8 "Reusable components" call ui_str 1 utf8 "Compose the same library across different applications."
+  set page call ui_append 2 page call ui_row 2 call ui_str 1 utf8 "feature-grid" features
+  set page call ui_append 2 page call ui_control 5 call ui_str 1 utf8 "email" call ui_str 1 utf8 "input" call ui_str 1 utf8 "Email" call ui_json 1 utf8 "{\"placeholder\":\"you@example.com\",\"value\":\"\"}" call ui_str 1 utf8 "email"
+  set page call ui_append 2 page call ui_button 3 call ui_str 1 utf8 "subscribe" call ui_str 1 utf8 "Join the preview" call ui_str 1 utf8 "subscribe"
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "website-status" call ui_str 1 utf8 "Preview signups stay in this local session."
+  set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "footer" call ui_str 1 utf8 "FluxR UI / checked source / retained runtime"
+  ret call ui_column 2 call ui_str 1 utf8 "website" page
+
+pub event 1 context uint uint do 4 hook uint state uint edits uint message uint 10
+  set hook call ui_get 2 context call ui_str 1 utf8 "hook"
+  set state call ui_seed 2 call ui_get 2 context call ui_str 1 utf8 "state" call ui_json 1 utf8 "{\"email\":\"\",\"signups\":0}"
+  set edits call ui_array 0
+  if call ui_same 2 hook call ui_str 1 utf8 "home" 1
+    set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "hero-title" call ui_str 1 utf8 "Interfaces that stay alive."
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "docs" 2
+    set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "hero-title" call ui_str 1 utf8 "Start with a checked function."
+    set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "hero-body" call ui_str 1 utf8 "Export render(context) for your tree and event(context) for targeted edits. Reusable functions compose the interface."
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "showcase" 1
+    set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "hero-body" call ui_str 1 utf8 "This running website is authored by website.fluxr. Explore the game and synthetic trading samples next."
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "updates" 2
+    set edits call ui_append 2 edits call ui_event_value 2 context call ui_str 1 utf8 "checked"
+    set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "website-status" call ui_str 1 utf8 "Product update preference saved locally."
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "email" 2
+    set state call ui_put 3 state call ui_str 1 utf8 "email" call ui_get 2 context call ui_str 1 utf8 "value"
+    set edits call ui_append 2 edits call ui_event_value 2 context call ui_str 1 utf8 "value"
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "subscribe" 3
+    set state call ui_put 3 state call ui_str 1 utf8 "signups" call ui_int 1 add call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "signups" 1
+    set message call ui_cat 2 call ui_str 1 utf8 "Local preview saved for " call ui_show 1 call ui_get 2 state call ui_str 1 utf8 "email"
+    set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "website-status" message
+  0
+  ret call ui_result 2 state edits

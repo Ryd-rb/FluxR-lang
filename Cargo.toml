@@ -8,6 +8,8 @@ repository = "https://github.com/Ryd-rb/FluxR-lang"
 publish = false
 
 [features]
+ui-server = ["dep:axum", "dep:tokio"]
+ui-native-demo = ["ui-server", "dep:macroquad"]
 host-transport = ["dep:ring"]
 native-jit = []
 vulkan = ["dep:ash"]
@@ -21,13 +23,36 @@ crate-type = ["rlib", "cdylib"]
 name = "fluxr-cli"
 path = "src/main.rs"
 
+[[example]]
+name = "native-hud"
+path = "examples/ui/native-hud.rs"
+required-features = ["ui-native-demo"]
+
+[[bench]]
+name = "ui_retained"
+path = "benchmarks/ui/retained.rs"
+harness = false
+
+[[bench]]
+name = "ui_checked_event"
+path = "benchmarks/ui/checked_event.rs"
+harness = false
+
+[[example]]
+name = "depth-feed"
+path = "examples/ui/depth-feed.rs"
+required-features = ["ui-server"]
+
 [dependencies]
+anyhow = "1"
 fluxr-entry = { path = "crates/fluxr-entry", version = "=0.1.0" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "tokio", "query"] }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "sync", "time"] }
 ash = { version = "=0.38.0", optional = true, default-features = false, features = ["loaded", "std", "debug"] }
 ring = { version = "0.17.14", optional = true }
 audrey = { version = "0.3", default-features = false, features = ["ogg_vorbis", "wav"], optional = true }
