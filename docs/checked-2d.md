@@ -49,4 +49,20 @@ The host validates the ABI, draws at most 8,192 commands per frame, and meters e
 
 Set `FLUXR_2D_SAMPLE` to an application source path and run `cargo bench --locked --bench ui_simulation`. It starts two fresh sessions. One receives idle input and one receives alternating movement and continuous pointer fire. Each discards 60 warmups and measures 600 steps and draw-program calls. Set `FLUXR_2D_STEPS` to change the number of measured steps. Results include checked execution and HUD projection. They exclude window presentation and GPU rendering.
 
-On Windows x64, the release build ran Drifter for 3,600 measured steps per input sequence. With movement and fire, simulation took 0.31 ms median and 0.49 ms at p95. Producing the draw list took 0.38 ms median and 0.52 ms at p95. These values describe that input sequence. The sample's separate checked tests also exercise a full fragment pool and a dense collision cluster.
+On Windows x64, the same release host ran the previous and denser Drifter fields three times with 3,600 measured steps per input sequence. The table gives the median of each run's reported statistic for movement with continuous fire.
+
+| CPU work | Previous median | Denser field median | Previous p95 | Denser field p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Simulation and HUD projection | 0.38 ms | 0.55 ms | 0.81 ms | 1.18 ms |
+| Producing the draw list | 0.50 ms | 0.64 ms | 0.96 ms | 1.38 ms |
+
+Separate no-fire flights ran for 60 simulated seconds at 60 steps per second, with a 900 × 670 play area. A diagnostic counter recorded rock-to-rock impacts whose midpoint was in the camera view while the ship was outside its starting sector. Contacts came from the ordinary collision routine. Different impacts on the ship can also change the distance it travels under the same controls.
+
+| Flight input | Previous visible contacts | Denser field visible contacts |
+| --- | ---: | ---: |
+| East | 9 | 55 |
+| North | 18 | 49 |
+| Southeast | 5 | 43 |
+| Circling with a 16-second turn | 17 | 38 |
+
+On those flights the median visible rock count rose from 5–7 to 10–12. The checked sample tests also exercise a full fragment pool, dense simultaneous contacts, spawn clearance and rotation across a full turn.

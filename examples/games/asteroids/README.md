@@ -3,8 +3,7 @@
 An endless asteroid mining game written entirely in checked FluxR 1.
 `game.fluxr` owns movement, aiming, weapons, swept projectile collisions,
 fragmentation, drifting rock collisions, pickups, generation, streaming,
-upgrades, drawing commands and
-the retained HUD. The generic `play2d` runtime supplies a window, bounded VM
+upgrades, drawing commands and the retained HUD. The generic `play2d` runtime supplies a window, bounded VM
 execution, primitive drawing, keyboard/mouse/XInput snapshots and the existing
 UI/MCP transport. There is no game-specific Rust host or native gameplay.
 
@@ -42,11 +41,17 @@ four seconds of each other to grow the salvage chain and score multiplier.
 Only player-shot small-rock explosions advance score and chain; autonomous
 collisions still create loot.
 
-The origin sector starts with a visible approaching pair, so the first impact
-happens shortly after launch. Other sectors use varied deterministic positions,
-headings and speeds. Fragments separate across the impact direction, inherit
-motion, and have 0.35 seconds of collision grace. Overlapping colliders are
-separated before fragmentation, including coincident-center contacts.
+The starting sector contains one large asteroid, one medium asteroid, and two
+small ones. Fly into neighboring sectors without firing to watch other rocks
+collide. Each sector's seed sets its mix of sizes and its crossing paths.
+Some rocks drift past the group. Others approach from different directions
+and reach the same part of the field at different times. Their actual positions
+and radii decide whether they hit.
+
+Each irregular outline spins at its own seeded rate and can turn in either
+direction. Rotation leaves the circular collision radius unchanged. Fragments
+inherit motion, separate across the impact direction, and have 0.35 seconds of
+collision grace.
 
 The ship keeps momentum when thrust is released. Boost spends fuel; releasing
 boost recharges it. Shields recharge slowly. Collision damage knocks the ship
@@ -107,9 +112,10 @@ never deduct inventory.
 ## Bounds and checks
 
 The source retains a 3×3 window of 768-unit source sectors. Each sector reserves
-two complete binary fragmentation trees: 18 large roots, 126 total rock records
-and at most 72 live leaves. All child slots are reserved before play, so a full
-pool never erases a large rock or prevents its children from spawning. There
+two sets of seven slots. Each set can start with one large rock or with smaller
+rocks occupying some of its descendant slots. The nine loaded sectors share a
+fixed total of 126 slots and can have at most 72 live rocks. Every active large
+or medium rock already has room for its fragments. There
 are at most 72 shots, 96 material drops and 64 sparks. Destroyed parents and
 leaves remain tombstones while their source sector stays loaded, so mining
 does not immediately respawn them.
@@ -147,8 +153,9 @@ edits. Named checked test helpers cover:
   after its first fracture, bounding repeated contact work.
 - Deterministic generation, retained destroyed rocks, interior boundary
   crossing, coordinate rebasing and explicit provenance retirement.
-- The actual zero-input opening, from `game_init` through fixed `game_step`
-  calls, producing four medium fragments with no loot or player score.
+- The zero-input opening, autonomous contacts away from the origin, the mix
+  of sizes and drift speeds, and deterministic clockwise and counterclockwise
+  rotation.
 - Keyboard thrust, stick and mouse aim, boost fuel, pause, and checked UI hooks.
 - The HUD revision changing only when its displayed state changes.
 

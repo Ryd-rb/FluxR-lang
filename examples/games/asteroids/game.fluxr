@@ -202,7 +202,113 @@ fn purchase 2 state record State kind int record State do 4 s record State iron 
   put s message 2
   ret s
 
-fn stream 3 state record State dx float dy float record State do 16 s record State old list record Rock kept list record Rock scan list record Rock r record Rock gx int gy int ix int iy int slot int seed int base int tier int found bool v record Vec2 speed float 8
+fn wave 1 turns float float do 3 t float x float xx float 7
+  set t sub turns i64tof ftoi64 turns
+  if lt t 0f 1
+    set t add t 1f
+  0
+  set x mul sub t 0.5f 6.283185307f
+  if lt 1.570796327f x 1
+    set x sub 3.141592654f x
+  0
+  if lt x -1.570796327f 1
+    set x sub -3.141592654f x
+  0
+  set xx mul x x
+  ret mul x add 1f mul xx add -0.166666667f mul xx add 0.008333333f mul xx add -0.0001984127f mul xx 0.00000275573f
+
+fn spin_rate 1 seed int float do 1 rate float 3
+  set rate add 0.035f mul i64tof call modulo 2 call hash 1 seed 61 0.0014f
+  if eq call modulo 2 seed 2 0 1
+    set rate sub 0f rate
+  0
+  ret rate
+
+fn rock_rotation 2 seed int time float record Vec2 do 2 angle float v record Vec2 3
+  set angle add mul i64tof call modulo 2 seed 1009 0.0009910803f mul time call spin_rate 1 seed
+  set v new Vec2 2 call wave 1 add angle 0.25f call wave 1 angle
+  ret call normalize 2 field v x field v y
+
+fn turn_vector 2 v record Vec2 rotation record Vec2 record Vec2 do 0  1
+  ret new Vec2 2 sub mul field v x field rotation x mul field v y field rotation y add mul field v x field rotation y mul field v y field rotation x
+
+fn field_rock 6 gx int gy int ix int iy int slot int base int record Rock do 14 r record Rock seed int branch int mode int tier int stage int active bool angle float v record Vec2 travel float radius float target_x float target_y float length float 30
+  set seed call hash 1 add base mul add slot 1 3719
+  set branch rem slot 7
+  set mode call modulo 2 call hash 1 add base mul div slot 7 5419 4
+  if and eq gx 0 eq gy 0 4
+    set mode 0
+    if le 7 slot 1
+      set mode 1
+    0
+    set base 9347
+    set seed call hash 1 add base mul add slot 1 3719
+  0
+  set tier 0
+  if lt call modulo 2 seed 100 35 1
+    set tier 1
+  0
+  if lt call modulo 2 seed 100 12 1
+    set tier 2
+  0
+  set stage 0
+  set active false
+  if eq mode 0 2
+    set stage 2
+    set active eq branch 0
+  0
+  if eq mode 1 2
+    set active or eq branch 1 le 5 branch
+    if eq branch 1 1
+      set stage 1
+    0
+  0
+  if eq mode 2 2
+    set stage 1
+    set active or eq branch 1 eq branch 2
+  0
+  if eq mode 3 1
+    set active le 3 branch
+  0
+  set radius add 46f i64tof call modulo 2 seed 15
+  if eq stage 1 1
+    set radius mul radius 0.6f
+  0
+  if eq stage 0 1
+    set radius mul radius 0.36f
+  0
+  set angle add mul i64tof slot 0.071428571f mul i64tof call modulo 2 base 997 0.001003009f
+  set angle add angle mul sub i64tof call modulo 2 seed 11 5f 0.0008f
+  set v new Vec2 2 call wave 1 add angle 0.25f call wave 1 angle
+  set v call normalize 2 field v x field v y
+  set travel add 3.2f mul i64tof call modulo 2 call hash 1 base 67 0.11f
+  set travel add travel mul i64tof call modulo 2 seed 13 0.065f
+  set target_x sub i64tof call modulo 2 base 241 120f
+  set target_y sub i64tof call modulo 2 call hash 1 base 241 120f
+  if and eq gx 0 eq gy 0 1
+    set target_y sub -155f i64tof call modulo 2 call hash 1 base 71
+  0
+  set target_x add target_x sub i64tof call modulo 2 call hash 1 add base mul div slot 7 1723 71 35f
+  set target_y add target_y sub i64tof call modulo 2 call hash 1 add base mul div slot 7 3733 71 35f
+  set r new Rock 14 add mul i64tof ix 768f mul field v x add 240f i64tof call modulo 2 seed 61 add mul i64tof iy 768f mul field v y add 240f i64tof call modulo 2 seed 61 radius 0 tier gx gy seed 0f 0f 0f stage slot 0.15f
+  if active 7
+    put r hp 1
+    put r vx div sub add mul i64tof ix 768f target_x field r x travel
+    put r vy div sub add mul i64tof iy 768f target_y field r y travel
+    if eq call modulo 2 seed 7 0 2
+      put r vx mul field v y add 24f i64tof call modulo 2 seed 49
+      put r vy mul sub 0f field v x add 24f i64tof call modulo 2 seed 49
+    0
+    set length sqrt call distance2 2 field r vx field r vy
+    if lt 150f length 2
+      put r vx mul div field r vx length 150f
+      put r vy mul div field r vy length 150f
+    0
+    put r vx add field r vx mul sub i64tof call modulo 2 seed 11 5f 0.65f
+  0
+  ret r
+
+fn stream 3 state record State dx float dy float record State do 12 s record State old list record Rock kept list record Rock scan list record Rock r record Rock gx int gy int ix int iy int slot int base int found bool 8
   set s state
   set old field s rocks
   set kept list record Rock 0
@@ -232,38 +338,8 @@ fn stream 3 state record State dx float dy float record State do 16 s record Sta
       if not found 3
         set slot 0
         set base call hash 1 add mul call modulo 2 gx 100003 9176 mul call modulo 2 gy 100019 6271
-        while lt slot 14 8
-          set seed call hash 1 add base mul add slot 1 3719
-          set tier 0
-          if lt call modulo 2 seed 100 35 1
-            set tier 1
-          0
-          if lt call modulo 2 seed 100 12 1
-            set tier 2
-          0
-          set r new Rock 14 add mul i64tof ix 768f sub mul i64tof div slot 7 230f 115f add mul i64tof iy 768f sub i64tof rem base 40 170f 0f 0 tier gx gy seed 0f 0f 0f 0 slot 0f
-          if eq rem slot 7 0 11
-            put r hp 1
-            put r radius add 48f i64tof rem seed 10
-            put r stage 2
-            put r grace 0.1f
-            put r x add mul i64tof ix 768f sub i64tof rem seed 540 270f
-            put r y add mul i64tof iy 768f sub i64tof rem call hash 1 seed 540 270f
-            set v call direction 1 rem seed 8
-            set speed add 24f i64tof rem call hash 1 seed 45
-            put r vx mul field v x speed
-            put r vy mul field v y speed
-            if and eq gx 0 eq gy 0 5
-              put r x add mul i64tof ix 768f sub mul i64tof div slot 7 230f 115f
-              put r y add mul i64tof iy 768f -170f
-              put r vx 48f
-              if le 7 slot 1
-                put r vx -48f
-              0
-              put r vy 3f
-            0
-          0
-          push kept r
+        while lt slot 14 2
+          push kept call field_rock 6 gx gy ix iy slot base
           set slot add slot 1
       0
       set ix add ix 1
@@ -675,7 +751,7 @@ fn material_color 1 kind int int do 0  3
   0
   ret 10995693
 
-fn rock_draw 3 s record State controls record Input r record Rock list enum Draw do 11 draws list enum Draw i int j int v record Vec2 w record Vec2 x float y float scale float r1 float r2 float color int 11
+fn rock_draw 3 s record State controls record Input r record Rock list enum Draw do 12 draws list enum Draw i int j int v record Vec2 w record Vec2 x float y float scale float r1 float r2 float color int rotation record Vec2 14
   set draws list enum Draw 0
   set x call screen_x 3 s controls field r x
   set y call screen_y 3 s controls field r y
@@ -687,18 +763,21 @@ fn rock_draw 3 s record State controls record Input r record Rock list enum Draw
   if lt 0f field r flash 1
     set color 16777215
   0
+  set rotation call rock_rotation 2 field r seed field s time
   set i 0
+  set v call turn_vector 2 call direction 1 0 rotation
+  set r1 mul mul field r radius scale add 0.65f mul i64tof call modulo 2 call hash 1 field r seed 29 0.012f
   while lt i 8 8
     set j call modulo 2 add i 1 8
-    set v call direction 1 i
-    set w call direction 1 j
-    set r1 mul mul field r radius scale add 0.77f mul i64tof call modulo 2 call hash 1 add field r seed i 19 0.013f
-    set r2 mul mul field r radius scale add 0.77f mul i64tof call modulo 2 call hash 1 add field r seed j 19 0.013f
+    set w call turn_vector 2 call direction 1 j rotation
+    set r2 mul mul field r radius scale add 0.65f mul i64tof call modulo 2 call hash 1 add field r seed mul j 1777 29 0.012f
     push draws wrap Draw Triangle new Triangle 7 x y add x mul field v x r1 add y mul field v y r1 add x mul field w x r2 add y mul field w y r2 1385524
     push draws wrap Draw Line new Line 6 add x mul field v x r1 add y mul field v y r1 add x mul field w x r2 add y mul field w y r2 1.5f color
+    set v w
+    set r1 r2
     set i add i 1
   if lt 0 field r tier 1
-    push draws wrap Draw Circle new Circle 4 x y mul field r radius mul scale 0.3f color
+    push draws wrap Draw Circle new Circle 4 add x mul field rotation x mul field r radius mul scale 0.25f add y mul field rotation y mul field r radius mul scale 0.25f mul field r radius mul scale 0.18f color
   0
   ret draws
 
@@ -1777,38 +1856,282 @@ pub game_test_full_fragment_pool 0  bool do 0  1
 pub game_test_clustered_contacts 0  bool do 0  1
   ret call test_clustered_contacts 0
 
-pub game_test_opening_collision 0 bool do 8 s record State controls record Input rocks list record Rock near list record Rock r record Rock ticks int large int medium int 9
+fn sector_fixture 2 gx int gy int record State do 4 s record State old list record Rock near list record Rock r record Rock 10
   set s call game_init 0
-  set controls new Input 21 0.016666668f 1100f 800f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
-  set rocks field s rocks
+  put s rocks list record Rock 0
+  put s gx gx
+  put s gy gy
+  set s call stream 3 s 0f 0f
+  set old field s rocks
   set near list record Rock 0
-  while not empty rocks 3
-    set r last rocks
-    pop rocks
-    if and eq field r gx 0 eq field r gy 0 1
+  while not empty old 3
+    set r last old
+    pop old
+    if and eq field r gx gx eq field r gy gy 1
       push near r
     0
   put s rocks near
-  set ticks 0
-  while lt ticks 155 8
-    set s call game_step 2 s controls
-    set large 0
-    set medium 0
-    set rocks field s rocks
-    while not empty rocks 4
-      set r last rocks
-      pop rocks
-      if and lt 0 field r hp eq field r stage 2 1
-        set large add large 1
-      0
-      if and lt 0 field r hp eq field r stage 1 1
-        set medium add medium 1
-      0
-    if and eq large 0 eq medium 4 1
-      ret and eq field s drop_count 0 eq field s score 0
+  ret s
+
+fn stage_count 2 s record State stage int int do 3 old list record Rock r record Rock count int 4
+  set old field s rocks
+  set count 0
+  while not empty old 3
+    set r last old
+    pop old
+    if and lt 0 field r hp eq field r stage stage 1
+      set count add count 1
     0
+  ret count
+
+fn natural_contacts 2 gx int gy int bool do 5 s record State old list record Rock r record Rock ticks int changed bool 7
+  set s call sector_fixture 2 gx gy
+  set ticks 0
+  set changed false
+  while lt ticks 660 4
+    set s call move_rocks 2 s 0.016666668f
+    set s call collide_rocks 1 s
     set ticks add ticks 1
-    if le field s hull 0 1
+    if or lt 0 field s spark_count lt 0 field s drop_count 2
+      set changed true
+      break
+    0
+  set old field s rocks
+  while not empty old 3
+    set r last old
+    pop old
+    if and lt 0 field r hp or lt 180f abs field r vx lt 180f abs field r vy 1
       ret false
     0
+  ret and changed and eq field s score 0 and eq field s combo 0 and le field s drop_count 96 le field s spark_count 64
+
+pub game_test_opening_collision 0 bool do 5 s record State ticks int large int medium int small int 8
+  set s call sector_fixture 2 0 0
+  set large call stage_count 2 s 2
+  set medium call stage_count 2 s 1
+  set small call stage_count 2 s 0
+  if or not eq large 1 or not eq medium 1 not eq small 2 1
+    ret false
+  0
+  set ticks 0
+  while lt ticks 660 4
+    set s call move_rocks 2 s 0.016666668f
+    set s call collide_rocks 1 s
+    if eq call stage_count 2 s 2 0 1
+      ret and le 2 call stage_count 2 s 1 and eq field s score 0 eq field s combo 0
+    0
+    set ticks add ticks 1
   ret false
+
+pub game_test_field_contacts_positive 0 bool do 0  1
+  ret call natural_contacts 2 3 4
+
+pub game_test_field_contacts_negative 0 bool do 0  1
+  ret call natural_contacts 2 -8 5
+
+pub game_test_field_diversity 0 bool do 10 s record State old list record Rock r record Rock large int medium int small int clockwise int anticlockwise int minimum float maximum float 12
+  set s call game_init 0
+  set old field s rocks
+  set large 0
+  set medium 0
+  set small 0
+  set clockwise 0
+  set anticlockwise 0
+  set minimum 1000f
+  set maximum 0f
+  while not empty old 3
+    set r last old
+    pop old
+    if lt 0 field r hp 9
+      if eq field r stage 2 1
+        set large add large 1
+      0
+      if eq field r stage 1 1
+        set medium add medium 1
+      0
+      if eq field r stage 0 1
+        set small add small 1
+      0
+      if lt call spin_rate 1 field r seed 0f 1
+        set clockwise add clockwise 1
+      1
+        set anticlockwise add anticlockwise 1
+      if lt field r radius minimum 1
+        set minimum field r radius
+      0
+      if lt maximum field r radius 1
+        set maximum field r radius
+      0
+      if lt call distance2 2 field r x field r y mul add field r radius 100f add field r radius 100f 1
+        ret false
+      0
+      if or lt call distance2 2 field r vx field r vy 100f lt 25600f call distance2 2 field r vx field r vy 1
+        ret false
+      0
+      if or eq field r vx 0f eq field r vy 0f 1
+        ret false
+      0
+    0
+  if or lt add add large medium small 36 lt 60 add add large medium small 1
+    ret false
+  0
+  ret and lt 0 large and lt 0 medium and lt 0 small and lt 0 clockwise and lt 0 anticlockwise and lt minimum 22f lt 45f maximum
+
+pub game_test_smooth_rotation 0 bool do 6 seed int a record Vec2 b record Vec2 c record Vec2 delta float v record Vec2 3
+  set seed 1
+  while le seed 12 11
+    set a call rock_rotation 2 seed 3f
+    set b call rock_rotation 2 seed 3.016666668f
+    set c call rock_rotation 2 seed 3.5f
+    set delta call distance2 2 sub field a x field b x sub field a y field b y
+    if or lt delta 0.000001f lt 0.0002f delta 1
+      ret false
+    0
+    if lt call distance2 2 sub field a x field c x sub field a y field c y 0.01f 1
+      ret false
+    0
+    if lt abs sub call distance2 2 field b x field b y 1f 0.0001f 0
+    1
+      ret false
+    set v call turn_vector 2 new Vec2 2 0.707107f 0.707107f b
+    if lt abs sub call distance2 2 field v x field v y 1f 0.0001f 0
+    1
+      ret false
+    if lt mul sub mul field a x field b y mul field a y field b x call spin_rate 1 seed 0f 1
+      ret false
+    0
+    set seed add seed 1
+  ret true
+
+pub game_test_field_determinism 0 bool do 7 s record State t record State old list record Rock other list record Rock r record Rock q record Rock count int 9
+  set s call sector_fixture 2 12 -9
+  set t call sector_fixture 2 12 -9
+  set s call move_rocks 2 s 0.7f
+  set t call move_rocks 2 t 0.7f
+  set old field s rocks
+  set other field t rocks
+  set count 0
+  while not empty old 7
+    if empty other 1
+      ret false
+    0
+    set r last old
+    set q last other
+    pop old
+    pop other
+    if or not call same_rock 2 r q or not eq field r seed field q seed or not eq field r stage field q stage or not eq field r hp field q hp or not eq field r radius field q radius or not eq field r vx field q vx or not eq field r vy field q vy or not eq field r x field q x not eq field r y field q y 1
+      ret false
+    0
+    set count add count 1
+  ret and eq count 14 empty other
+
+pub game_test_rotation_wrap 0 bool do 4 seed int time float a record Vec2 b record Vec2 5
+  set seed 1
+  while le seed 12 6
+    set time div sub 1f mul i64tof call modulo 2 seed 1009 0.0009910803f call spin_rate 1 seed
+    set a call rock_rotation 2 seed sub time 0.00001f
+    set b call rock_rotation 2 seed add time 0.00001f
+    if lt 0.0000001f call distance2 2 sub field a x field b x sub field a y field b y 1
+      ret false
+    0
+    if lt abs sub call distance2 2 field a x field a y 1f 0.0001f 0
+    1
+      ret false
+    set seed add seed 1
+  if lt 0.00001f abs call wave 1 0f 1
+    ret false
+  0
+  if lt 0.00001f abs call wave 1 1f 1
+    ret false
+  0
+  ret true
+
+fn spawn_clearance 2 gx int gy int bool do 9 base int slot int r record Rock q record Rock count int mass int margin float old list record Rock scan list record Rock 8
+  set base call hash 1 add mul call modulo 2 gx 100003 9176 mul call modulo 2 gy 100019 6271
+  set slot 0
+  set count 0
+  set mass 0
+  set old list record Rock 0
+  while lt slot 14 3
+    set r call field_rock 6 gx gy 0 0 slot base
+    if lt 0 field r hp 6
+      set count add count 1
+      set mass add mass 1
+      if eq field r stage 1 1
+        set mass add mass 1
+      0
+      if eq field r stage 2 1
+        set mass add mass 3
+      0
+      if lt call distance2 2 field r x field r y mul add field r radius 140f add field r radius 140f 1
+        ret false
+      0
+      push old r
+    0
+    set slot add slot 1
+  while not empty old 4
+    set r last old
+    pop old
+    set scan old
+    while not empty scan 4
+      set q last scan
+      pop scan
+      set margin add add field r radius field q radius 12f
+      if lt call distance2 2 sub field r x field q x sub field r y field q y mul margin margin 1
+        ret false
+      0
+  ret and le 2 count and le count 8 eq mass 8
+
+pub game_test_field_spawn_clearance 0 bool do 2 gx int gy int 3
+  set gy -3
+  while le gy 3 3
+    set gx -3
+    while le gx 3 2
+      if not call spawn_clearance 2 gx gy 1
+        ret false
+      0
+      set gx add gx 1
+    set gy add gy 1
+  ret true
+
+pub game_test_peak_pools 0 bool do 8 s record State old list record Rock kept list record Rock r record Rock i int controls record Input draws list enum Draw count int 16
+  set s call game_init 0
+  set old field s rocks
+  set kept list record Rock 0
+  set i 0
+  while not empty old 5
+    set r last old
+    pop old
+    put r hp 0
+    if le 3 rem field r slot 7 10
+      put r hp 1
+      put r stage 0
+      put r radius 16f
+      put r grace 0f
+      put r x sub mul i64tof rem i 12 68f 374f
+      put r y sub mul i64tof div i 12 68f 170f
+      put r vx 0f
+      put r vy 0f
+      put r tier 2
+      set i add i 1
+    0
+    push kept r
+  put s rocks kept
+  set i 0
+  while lt i 96 4
+    set s call add_drop 5 s 500f 300f 0 1
+    set s call fire_one 2 s 0f
+    set s call add_sparks 4 s -500f 300f 0
+    set i add i 1
+  set controls new Input 21 0.016666668f 1400f 900f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  set draws call game_draw 2 s controls
+  set count 0
+  while not empty draws 2
+    pop draws
+    set count add count 1
+  if or lt count 1600 lt 1700 count 1
+    ret false
+  0
+  put s invulnerable 1f
+  set s call game_step 2 s controls
+  ret and eq call live_count 1 s 72 and eq field s shot_count 72 and eq field s drop_count 96 eq field s spark_count 64
