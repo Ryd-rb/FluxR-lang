@@ -7,6 +7,8 @@ of the existing CLI and main crate. They use a process-local component registry 
 composable items in the [shadcn registry](https://ui.shadcn.com/docs/registry)
 and its [MCP tools](https://ui.shadcn.com/docs/mcp).
 
+Northstar includes [nine live chart modes](live-charts.md). The [checked 2D host](checked-2d.md) combines a FluxR world with the retained HUD in one process.
+
 ## Run an application
 
 From the repository root, set `CARGO_TARGET_DIR` to an external build directory.

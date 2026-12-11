@@ -1,0 +1,1814 @@
+fluxr 1
+
+rec Vec2 2 x float y float
+
+rec Input 21 dt float width float height float mouse_x float mouse_y float left_x float left_y float right_x float right_y float up bool down bool left bool right bool mouse_down bool space bool shift bool pad_a bool pad_b bool right_trigger bool left_trigger bool mouse_active bool
+
+rec Rock 14 x float y float radius float hp int tier int gx int gy int seed int flash float vx float vy float stage int slot int grace float
+
+rec Shot 6 x float y float vx float vy float life float damage int
+
+rec Drop 10 x float y float vx float vy float life float kind int amount int iron int copper int crystal int
+
+rec Spark 6 x float y float vx float vy float life float color int
+
+rec State 36 x float y float vx float vy float aim_x float aim_y float cam_x float cam_y float gx int gy int hull int shield float energy float ferrite int copper int crystal int gun int thruster int armor int score int combo int combo_time float shots list record Shot rocks list record Rock drops list record Drop sparks list record Spark shot_count int drop_count int spark_count int cooldown float invulnerable float time float ticks int paused bool message int hud_revision int
+
+rec Line 6 x1 float y1 float x2 float y2 float width float color int
+
+rec Circle 4 x float y float radius float color int
+
+rec Triangle 7 x1 float y1 float x2 float y2 float x3 float y3 float color int
+
+rec Text 5 x float y float size float text list uint color int
+
+enum Draw 6 Clear int Line record Line Circle record Circle Disc record Circle Triangle record Triangle Text record Text
+
+rec Cargo 3 iron int copper int crystal int
+
+fn clamp 3 v float low float high float float do 0  3
+  if lt v low 1
+    ret low
+  0
+  if lt high v 1
+    ret high
+  0
+  ret v
+
+fn modulo 2 n int modulus int int do 0  1
+  ret rem add rem n modulus modulus modulus
+
+fn hash 1 n int int do 0  1
+  ret rem add mul call modulo 2 n 2147483647 48271 1 2147483647
+
+fn direction 1 i int record Vec2 do 0  8
+  if eq i 0 1
+    ret new Vec2 2 1f 0f
+  0
+  if eq i 1 1
+    ret new Vec2 2 0.707107f 0.707107f
+  0
+  if eq i 2 1
+    ret new Vec2 2 0f 1f
+  0
+  if eq i 3 1
+    ret new Vec2 2 -0.707107f 0.707107f
+  0
+  if eq i 4 1
+    ret new Vec2 2 -1f 0f
+  0
+  if eq i 5 1
+    ret new Vec2 2 -0.707107f -0.707107f
+  0
+  if eq i 6 1
+    ret new Vec2 2 0f -1f
+  0
+  ret new Vec2 2 0.707107f -0.707107f
+
+fn normalize 2 x float y float record Vec2 do 1 length float 3
+  set length sqrt add mul x x mul y y
+  if lt length 0.0001f 1
+    ret new Vec2 2 0f -1f
+  0
+  ret new Vec2 2 div x length div y length
+
+fn distance2 2 x float y float float do 0  1
+  ret add mul x x mul y y
+
+fn segment_distance2 6 px float py float ax float ay float bx float by float float do 4 dx float dy float t float len2 float 6
+  set dx sub bx ax
+  set dy sub by ay
+  set len2 call distance2 2 dx dy
+  if lt len2 0.0001f 1
+    ret call distance2 2 sub px ax sub py ay
+  0
+  set t call clamp 3 div add mul sub px ax dx mul sub py ay dy len2 0f 1f
+  ret call distance2 2 sub px add ax mul t dx sub py add ay mul t dy
+
+fn view_scale 1 controls record Input float do 1 scale float 3
+  set scale div field controls width 1400f
+  if lt scale div field controls height 900f 1
+    set scale div field controls height 900f
+  0
+  ret call clamp 3 scale 0.1f 20f
+
+fn gun_cost 2 tier int kind int int do 0  6
+  if eq tier 0 3
+    if eq kind 0 1
+      ret 10
+    0
+    if eq kind 1 1
+      ret 4
+    0
+    ret 0
+  0
+  if eq tier 1 3
+    if eq kind 0 1
+      ret 28
+    0
+    if eq kind 1 1
+      ret 12
+    0
+    ret 5
+  0
+  if eq tier 2 3
+    if eq kind 0 1
+      ret 60
+    0
+    if eq kind 1 1
+      ret 28
+    0
+    ret 16
+  0
+  if eq kind 0 1
+    ret 110
+  0
+  if eq kind 1 1
+    ret 48
+  0
+  ret 32
+
+fn engine_cost 2 tier int kind int int do 0  4
+  if eq kind 0 1
+    ret mul add tier 1 8
+  0
+  if eq kind 1 1
+    ret mul add tier 1 3
+  0
+  if lt tier 2 1
+    ret 0
+  0
+  ret mul sub tier 1 4
+
+fn purchase 2 state record State kind int record State do 4 s record State iron int copper int crystal int 19
+  set s state
+  set iron 0
+  set copper 0
+  set crystal 0
+  if eq kind 1 4
+    if le 4 field s gun 1
+      ret s
+    0
+    set iron call gun_cost 2 field s gun 0
+    set copper call gun_cost 2 field s gun 1
+    set crystal call gun_cost 2 field s gun 2
+  0
+  if eq kind 2 4
+    if le 4 field s thruster 1
+      ret s
+    0
+    set iron call engine_cost 2 field s thruster 0
+    set copper call engine_cost 2 field s thruster 1
+    set crystal call engine_cost 2 field s thruster 2
+  0
+  if eq kind 3 4
+    if le 3 field s armor 1
+      ret s
+    0
+    set iron mul add field s armor 1 18
+    set copper mul add field s armor 1 8
+    set crystal mul field s armor 4
+  0
+  if eq kind 4 3
+    if le 100 field s hull 1
+      ret s
+    0
+    set iron 6
+    set copper 2
+  0
+  if or lt kind 1 lt 4 kind 1
+    ret s
+  0
+  if or lt field s ferrite iron or lt field s copper copper lt field s crystal crystal 2
+    put s message 1
+    ret s
+  0
+  put s ferrite sub field s ferrite iron
+  put s copper sub field s copper copper
+  put s crystal sub field s crystal crystal
+  if eq kind 1 1
+    put s gun add field s gun 1
+  0
+  if eq kind 2 1
+    put s thruster add field s thruster 1
+  0
+  if eq kind 3 2
+    put s armor add field s armor 1
+    put s shield add field s shield 20f
+  0
+  if eq kind 4 1
+    put s hull 100
+  0
+  put s message 2
+  ret s
+
+fn stream 3 state record State dx float dy float record State do 16 s record State old list record Rock kept list record Rock scan list record Rock r record Rock gx int gy int ix int iy int slot int seed int base int tier int found bool v record Vec2 speed float 8
+  set s state
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 5
+    set r last old
+    pop old
+    put r x sub field r x dx
+    put r y sub field r y dy
+    if and le abs i64tof sub field r gx field s gx 1f le abs i64tof sub field r gy field s gy 1f 1
+      push kept r
+    0
+  set iy -1
+  while le iy 1 3
+    set ix -1
+    while le ix 1 7
+      set gx add field s gx ix
+      set gy add field s gy iy
+      set found false
+      set scan kept
+      while not empty scan 3
+        set r last scan
+        pop scan
+        if and eq field r gx gx eq field r gy gy 2
+          set found true
+          break
+        0
+      if not found 3
+        set slot 0
+        set base call hash 1 add mul call modulo 2 gx 100003 9176 mul call modulo 2 gy 100019 6271
+        while lt slot 14 8
+          set seed call hash 1 add base mul add slot 1 3719
+          set tier 0
+          if lt call modulo 2 seed 100 35 1
+            set tier 1
+          0
+          if lt call modulo 2 seed 100 12 1
+            set tier 2
+          0
+          set r new Rock 14 add mul i64tof ix 768f sub mul i64tof div slot 7 230f 115f add mul i64tof iy 768f sub i64tof rem base 40 170f 0f 0 tier gx gy seed 0f 0f 0f 0 slot 0f
+          if eq rem slot 7 0 11
+            put r hp 1
+            put r radius add 48f i64tof rem seed 10
+            put r stage 2
+            put r grace 0.1f
+            put r x add mul i64tof ix 768f sub i64tof rem seed 540 270f
+            put r y add mul i64tof iy 768f sub i64tof rem call hash 1 seed 540 270f
+            set v call direction 1 rem seed 8
+            set speed add 24f i64tof rem call hash 1 seed 45
+            put r vx mul field v x speed
+            put r vy mul field v y speed
+            if and eq gx 0 eq gy 0 5
+              put r x add mul i64tof ix 768f sub mul i64tof div slot 7 230f 115f
+              put r y add mul i64tof iy 768f -170f
+              put r vx 48f
+              if le 7 slot 1
+                put r vx -48f
+              0
+              put r vy 3f
+            0
+          0
+          push kept r
+          set slot add slot 1
+      0
+      set ix add ix 1
+    set iy add iy 1
+  put s rocks kept
+  ret s
+
+pub game_init 0  record State do 0  1
+  ret call stream 3 new State 36 0f 0f 0f 0f 0f -1f 0f 0f 0 0 100 50f 100f 0 0 0 0 0 0 0 0 0f list record Shot 0 list record Rock 0 list record Drop 0 list record Spark 0 0 0 0 0f 0f 0f 0 false 0 0 0f 0f
+
+fn add_sparks 4 state record State x float y float color int record State do 4 s record State items list record Spark i int v record Vec2 6
+  set s state
+  set items field s sparks
+  set i 0
+  while and lt i 8 lt field s spark_count 64 4
+    set v call direction 1 i
+    push items new Spark 6 x y mul field v x 95f mul field v y 95f 0.42f color
+    put s spark_count add field s spark_count 1
+    set i add i 1
+  put s sparks items
+  ret s
+
+fn add_drop 5 state record State x float y float kind int amount int record State do 4 s record State items list record Drop p record Drop v record Vec2 9
+  set s state
+  if le amount 0 1
+    ret s
+  0
+  set items field s drops
+  if le 96 field s drop_count 9
+    set p last items
+    pop items
+    if eq kind 0 1
+      put p iron add field p iron amount
+    0
+    if eq kind 1 1
+      put p copper add field p copper amount
+    0
+    if eq kind 2 1
+      put p crystal add field p crystal amount
+    0
+    put p life 35f
+    push items p
+    put s drops items
+    ret s
+  0
+  set v call direction 1 call modulo 2 add field s ticks mul kind 3 8
+  push items new Drop 10 x y mul field v x 65f mul field v y 65f 35f kind amount 0 0 0
+  put s drops items
+  put s drop_count add field s drop_count 1
+  ret s
+
+fn fire_one 2 state record State spread float record State do 4 s record State items list record Shot v record Vec2 damage int 10
+  set s state
+  if le 72 field s shot_count 1
+    ret s
+  0
+  set items field s shots
+  set v call normalize 2 sub field s aim_x mul field s aim_y spread add field s aim_y mul field s aim_x spread
+  set damage add 1 div field s gun 2
+  if le 3 field s gun 1
+    set damage add damage 2
+  0
+  push items new Shot 6 add field s x mul field v x 20f add field s y mul field v y 20f add field s vx mul field v x add 820f mul i64tof field s gun 85f add field s vy mul field v y add 820f mul i64tof field s gun 85f 1.1f damage
+  put s shots items
+  put s shot_count add field s shot_count 1
+  ret s
+
+fn fire 1 state record State record State do 1 s record State 8
+  set s state
+  if eq field s gun 0 1
+    set s call fire_one 2 s 0f
+  0
+  if eq field s gun 1 2
+    set s call fire_one 2 s -0.035f
+    set s call fire_one 2 s 0.035f
+  0
+  if eq field s gun 2 3
+    set s call fire_one 2 s -0.12f
+    set s call fire_one 2 s 0f
+    set s call fire_one 2 s 0.12f
+  0
+  if eq field s gun 3 2
+    set s call fire_one 2 s -0.025f
+    set s call fire_one 2 s 0.025f
+  0
+  if eq field s gun 4 5
+    set s call fire_one 2 s -0.16f
+    set s call fire_one 2 s -0.08f
+    set s call fire_one 2 s 0f
+    set s call fire_one 2 s 0.08f
+    set s call fire_one 2 s 0.16f
+  0
+  put s cooldown sub 0.20f mul i64tof field s gun 0.028f
+  ret s
+
+fn move_shots 4 state record State dt float dx float dy float record State do 4 s record State old list record Shot items list record Shot p record Shot 7
+  set s state
+  set old field s shots
+  set items list record Shot 0
+  put s shot_count 0
+  while not empty old 6
+    set p last old
+    pop old
+    put p life sub field p life dt
+    put p x add sub field p x dx mul field p vx dt
+    put p y add sub field p y dy mul field p vy dt
+    if lt 0f field p life 2
+      push items p
+      put s shot_count add field s shot_count 1
+    0
+  put s shots items
+  ret s
+
+fn move_drops 4 state record State dt float dx float dy float record State do 6 s record State old list record Drop items list record Drop p record Drop v record Vec2 d2 float 7
+  set s state
+  set old field s drops
+  set items list record Drop 0
+  put s drop_count 0
+  while not empty old 11
+    set p last old
+    pop old
+    put p x sub field p x dx
+    put p y sub field p y dy
+    put p life sub field p life dt
+    set d2 call distance2 2 sub field s x field p x sub field s y field p y
+    if lt d2 48400f 3
+      set v call normalize 2 sub field s x field p x sub field s y field p y
+      put p vx mul field v x 300f
+      put p vy mul field v y 300f
+    2
+      put p vx mul field p vx sub 1f mul dt 2f
+      put p vy mul field p vy sub 1f mul dt 2f
+    put p x add field p x mul field p vx dt
+    put p y add field p y mul field p vy dt
+    if lt d2 900f 8
+      if eq field p kind 0 1
+        put s ferrite add field s ferrite field p amount
+      0
+      if eq field p kind 1 1
+        put s copper add field s copper field p amount
+      0
+      if eq field p kind 2 1
+        put s crystal add field s crystal field p amount
+      0
+      put s ferrite add field s ferrite field p iron
+      put s copper add field s copper field p copper
+      put s crystal add field s crystal field p crystal
+      put p life 0f
+      put s message 0
+    0
+    if lt 0f field p life 2
+      push items p
+      put s drop_count add field s drop_count 1
+    0
+  put s drops items
+  ret s
+
+fn move_sparks 4 state record State dt float dx float dy float record State do 4 s record State old list record Spark items list record Spark p record Spark 7
+  set s state
+  set old field s sparks
+  set items list record Spark 0
+  put s spark_count 0
+  while not empty old 6
+    set p last old
+    pop old
+    put p life sub field p life dt
+    put p x add sub field p x dx mul field p vx dt
+    put p y add sub field p y dy mul field p vy dt
+    if lt 0f field p life 2
+      push items p
+      put s spark_count add field s spark_count 1
+    0
+  put s sparks items
+  ret s
+
+fn hit_time 3 r record Rock p record Shot dt float float do 9 dx float dy float ox float oy float aa float bb float cc float disc float t float 16
+  set dx mul sub field p vx field r vx dt
+  set dy mul sub field p vy field r vy dt
+  if eq field p life 1.1f 2
+    set dx 0f
+    set dy 0f
+  0
+  set ox sub sub field p x field r x dx
+  set oy sub sub field p y field r y dy
+  if or lt add field r radius abs dx abs sub field p x field r x lt add field r radius abs dy abs sub field p y field r y 1
+    ret 2f
+  0
+  set aa call distance2 2 dx dy
+  set cc sub call distance2 2 ox oy mul field r radius field r radius
+  if le cc 0f 1
+    ret 0f
+  0
+  if lt aa 0.0001f 1
+    ret 2f
+  0
+  set bb add mul ox dx mul oy dy
+  set disc sub mul bb bb mul aa cc
+  if lt disc 0f 1
+    ret 2f
+  0
+  set t div sub sub 0f bb sqrt disc aa
+  if or lt t 0f lt 1f t 1
+    ret 2f
+  0
+  ret t
+
+fn damage_rock 3 state record State target record Rock damage int record State do 1 v record Vec2 2
+  set v call normalize 2 field target vx field target vy
+  ret call fracture 5 state target field v x field v y damage
+
+fn hit_shots 2 state record State dt float record State do 11 s record State shots list record Shot remaining list record Shot p record Shot rocks list record Rock r record Rock selected record Rock t float best float found bool v record Vec2 6
+  set s state
+  set shots field s shots
+  set remaining list record Shot 0
+  while not empty shots 4
+    set p last shots
+    pop shots
+    if lt 0f field p life 6
+      set rocks field s rocks
+      set best 2f
+      set found false
+      set selected new Rock 14 0f 0f 0f 0 0 0 0 0 0f 0f 0f 0 0 0f
+      while not empty rocks 3
+        set r last rocks
+        pop rocks
+        if and lt 0 field r hp le field r grace 0f 2
+          set t call hit_time 3 r p dt
+          if lt t best 3
+            set best t
+            set selected r
+            set found true
+          0
+        0
+      if found 5
+        set v call normalize 2 sub field p vx field selected vx sub field p vy field selected vy
+        if eq field selected stage 0 3
+          put s combo add field s combo 1
+          put s combo_time 4f
+          put s score add field s score mul add field selected tier 1 mul 10 field s combo
+        0
+        set s call fracture 5 s selected field v x field v y field p damage
+        put p damage sub field p damage 1
+        if le field p damage 0 1
+          put p life 0f
+        1
+          if not eq field p life 1.1f 2
+            put p x sub field p x mul mul field p vx dt sub 1f best
+            put p y sub field p y mul mul field p vy dt sub 1f best
+          0
+      0
+    0
+    push remaining p
+  put s shots remaining
+  ret s
+
+fn collide 2 state record State dt float record State do 6 s record State rocks list record Rock kept list record Rock r record Rock v record Vec2 damage float 7
+  set s call hit_shots 2 state dt
+  set s call collide_rocks 1 s
+  set rocks field s rocks
+  set kept list record Rock 0
+  while not empty rocks 5
+    set r last rocks
+    pop rocks
+    put r flash call clamp 3 sub field r flash dt 0f 1f
+    if and lt 0 field r hp and le field s invulnerable 0f lt call distance2 2 sub field r x field s x sub field r y field s y mul add field r radius 12f add field r radius 12f 9
+      set v call normalize 2 sub field s x field r x sub field s y field r y
+      put s x add field r x mul field v x add field r radius 18f
+      put s y add field r y mul field v y add field r radius 18f
+      put s vx mul field v x 180f
+      put s vy mul field v y 180f
+      set damage 18f
+      if lt field s shield damage 3
+        set damage sub damage field s shield
+        put s shield 0f
+        put s hull sub field s hull ftoi64 damage
+      1
+        put s shield sub field s shield damage
+      put s invulnerable 0.8f
+      set s call add_sparks 4 s field s x field s y 16748146
+    0
+    push kept r
+  put s rocks kept
+  ret s
+
+pub game_step 2 state record State controls record Input record State do 12 s record State dt float x float y float length float v record Vec2 boost float accel float speed float dx float dy float scale float 55
+  set s state
+  if le field s hull 0 2
+    if field controls pad_b 1
+      ret call game_init 0
+    0
+    ret s
+  0
+  if field s paused 1
+    ret s
+  0
+  set dt call clamp 3 field controls dt 0f 0.033333334f
+  put s time add field s time dt
+  put s ticks call modulo 2 add field s ticks 1 1000000
+  set x field controls left_x
+  set y field controls left_y
+  if field controls left 1
+    set x sub x 1f
+  0
+  if field controls right 1
+    set x add x 1f
+  0
+  if field controls up 1
+    set y sub y 1f
+  0
+  if field controls down 1
+    set y add y 1f
+  0
+  set length sqrt call distance2 2 x y
+  if lt 1f length 2
+    set x div x length
+    set y div y length
+  0
+  set scale call view_scale 1 controls
+  if field controls mouse_active 3
+    set v call normalize 2 sub field controls mouse_x add div field controls width 2f mul sub field s x field s cam_x scale sub field controls mouse_y add div field controls height 2f mul sub field s y field s cam_y scale
+    put s aim_x field v x
+    put s aim_y field v y
+  1
+    if lt 0.09f call distance2 2 field controls right_x field controls right_y 3
+      set v call normalize 2 field controls right_x field controls right_y
+      put s aim_x field v x
+      put s aim_y field v y
+    0
+  set boost 1f
+  if and or field controls shift field controls pad_b and lt 5f field s energy lt 0.05f length 2
+    set boost 1.8f
+    put s energy sub field s energy mul dt 34f
+  1
+    put s energy call clamp 3 add field s energy mul dt 22f 0f 100f
+  set accel mul add 330f mul i64tof field s thruster 110f boost
+  put s vx add field s vx mul mul x accel dt
+  put s vy add field s vy mul mul y accel dt
+  set speed add 260f mul i64tof field s thruster 65f
+  set speed mul speed boost
+  set length sqrt call distance2 2 field s vx field s vy
+  if lt speed length 2
+    put s vx mul div field s vx length speed
+    put s vy mul div field s vy length speed
+  0
+  put s vx mul field s vx sub 1f mul dt 0.7f
+  put s vy mul field s vy sub 1f mul dt 0.7f
+  if field controls left_trigger 2
+    put s vx mul field s vx sub 1f mul dt 7f
+    put s vy mul field s vy sub 1f mul dt 7f
+  0
+  put s x add field s x mul field s vx dt
+  put s y add field s y mul field s vy dt
+  set dx 0f
+  set dy 0f
+  if lt 384f field s x 2
+    set dx 768f
+    put s gx add field s gx 1
+  0
+  if lt field s x -384f 2
+    set dx -768f
+    put s gx sub field s gx 1
+  0
+  if lt 384f field s y 2
+    set dy 768f
+    put s gy add field s gy 1
+  0
+  if lt field s y -384f 2
+    set dy -768f
+    put s gy sub field s gy 1
+  0
+  put s x sub field s x dx
+  put s y sub field s y dy
+  put s cam_x sub field s cam_x dx
+  put s cam_y sub field s cam_y dy
+  if or not eq dx 0f not eq dy 0f 1
+    set s call stream 3 s dx dy
+  0
+  put s cam_x add field s cam_x mul sub field s x field s cam_x mul dt 5f
+  put s cam_y add field s cam_y mul sub field s y field s cam_y mul dt 5f
+  set s call move_rocks 2 s dt
+  set s call move_shots 4 s dt dx dy
+  set s call move_drops 4 s dt dx dy
+  set s call move_sparks 4 s dt dx dy
+  put s cooldown call clamp 3 sub field s cooldown dt 0f 1f
+  if and le field s cooldown 0f or or field controls mouse_down field controls space or field controls right_trigger field controls pad_a 1
+    set s call fire 1 s
+  0
+  put s invulnerable call clamp 3 sub field s invulnerable dt 0f 1f
+  put s combo_time call clamp 3 sub field s combo_time dt 0f 4f
+  if le field s combo_time 0f 1
+    put s combo 0
+  0
+  put s shield call clamp 3 add field s shield mul dt 1.8f 0f add 50f mul i64tof field s armor 20f
+  set s call collide 2 s dt
+  ret call hud_touch 2 state s
+
+fn screen_x 3 s record State controls record Input x float float do 0  1
+  ret add div field controls width 2f mul sub x field s cam_x call view_scale 1 controls
+
+fn screen_y 3 s record State controls record Input y float float do 0  1
+  ret add div field controls height 2f mul sub y field s cam_y call view_scale 1 controls
+
+fn material_color 1 kind int int do 0  3
+  if eq kind 1 1
+    ret 16760169
+  0
+  if eq kind 2 1
+    ret 9369038
+  0
+  ret 10995693
+
+fn rock_draw 3 s record State controls record Input r record Rock list enum Draw do 11 draws list enum Draw i int j int v record Vec2 w record Vec2 x float y float scale float r1 float r2 float color int 11
+  set draws list enum Draw 0
+  set x call screen_x 3 s controls field r x
+  set y call screen_y 3 s controls field r y
+  set scale call view_scale 1 controls
+  if or lt x -100f or lt add field controls width 100f x or lt y -100f lt add field controls height 100f y 1
+    ret draws
+  0
+  set color call material_color 1 field r tier
+  if lt 0f field r flash 1
+    set color 16777215
+  0
+  set i 0
+  while lt i 8 8
+    set j call modulo 2 add i 1 8
+    set v call direction 1 i
+    set w call direction 1 j
+    set r1 mul mul field r radius scale add 0.77f mul i64tof call modulo 2 call hash 1 add field r seed i 19 0.013f
+    set r2 mul mul field r radius scale add 0.77f mul i64tof call modulo 2 call hash 1 add field r seed j 19 0.013f
+    push draws wrap Draw Triangle new Triangle 7 x y add x mul field v x r1 add y mul field v y r1 add x mul field w x r2 add y mul field w y r2 1385524
+    push draws wrap Draw Line new Line 6 add x mul field v x r1 add y mul field v y r1 add x mul field w x r2 add y mul field w y r2 1.5f color
+    set i add i 1
+  if lt 0 field r tier 1
+    push draws wrap Draw Circle new Circle 4 x y mul field r radius mul scale 0.3f color
+  0
+  ret draws
+
+pub game_draw 2 s record State controls record Input list enum Draw do 24 draws list enum Draw more list enum Draw buffer list enum Draw rocks list record Rock r record Rock shots list record Shot p record Shot drops list record Drop d record Drop sparks list record Spark spark record Spark i int seed int x float y float scale float ax float ay float px float py float flame float color int ox float oy float 25
+  set draws list enum Draw 1 wrap Draw Clear 527898
+  set scale call view_scale 1 controls
+  set i 0
+  while lt i 90 13
+    set seed call hash 1 add mul i 1777 919
+    set ox mul i64tof call modulo 2 field s gx 2000 768f
+    set oy mul i64tof call modulo 2 field s gy 2000 768f
+    set x sub mul i64tof rem seed 1600 div field controls width 1600f mul add field s cam_x ox 0.09f
+    set y sub mul i64tof rem call hash 1 seed 1000 div field controls height 1000f mul add field s cam_y oy 0.09f
+    set x sub x mul i64tof ftoi64 div x field controls width field controls width
+    if lt x 0f 1
+      set x add x field controls width
+    0
+    set y sub y mul i64tof ftoi64 div y field controls height field controls height
+    if lt y 0f 1
+      set y add y field controls height
+    0
+    set color 3162972
+    if eq rem i 7 0 1
+      set color 9022921
+    0
+    push draws wrap Draw Disc new Circle 4 x y add 0.7f mul i64tof rem i 3 0.35f color
+    set i add i 1
+  set rocks field s rocks
+  while not empty rocks 3
+    set r last rocks
+    pop rocks
+    if lt 0 field r hp 4
+      set more call rock_draw 3 s controls r
+      set buffer list enum Draw 0
+      while not empty more 2
+        push buffer last more
+        pop more
+      while not empty buffer 2
+        push draws last buffer
+        pop buffer
+    0
+  set drops field s drops
+  while not empty drops 7
+    set d last drops
+    pop drops
+    set x call screen_x 3 s controls field d x
+    set y call screen_y 3 s controls field d y
+    set color call material_color 1 field d kind
+    push draws wrap Draw Circle new Circle 4 x y mul 7f scale color
+    push draws wrap Draw Triangle new Triangle 7 x sub y mul 5f scale add x mul 4f scale add y mul 3f scale sub x mul 4f scale add y mul 3f scale color
+  set shots field s shots
+  while not empty shots 3
+    set p last shots
+    pop shots
+    if lt 0f field p life 1
+      push draws wrap Draw Line new Line 6 call screen_x 3 s controls field p x call screen_y 3 s controls field p y call screen_x 3 s controls sub field p x mul field p vx 0.026f call screen_y 3 s controls sub field p y mul field p vy 0.026f 2.5f 11728639
+    0
+  set sparks field s sparks
+  while not empty sparks 3
+    set spark last sparks
+    pop sparks
+    push draws wrap Draw Line new Line 6 call screen_x 3 s controls field spark x call screen_y 3 s controls field spark y call screen_x 3 s controls sub field spark x mul field spark vx 0.04f call screen_y 3 s controls sub field spark y mul field spark vy 0.04f 1.5f field spark color
+  set x call screen_x 3 s controls field s x
+  set y call screen_y 3 s controls field s y
+  set ax mul field s aim_x scale
+  set ay mul field s aim_y scale
+  set px sub 0f ay
+  set py ax
+  if lt 0 field s hull 10
+    set flame add 12f mul i64tof rem field s ticks 3 4f
+    if or field controls shift field controls pad_b 1
+      set flame add flame 16f
+    0
+    if lt 10f call distance2 2 field s vx field s vy 1
+      push draws wrap Draw Triangle new Triangle 7 sub add x mul px 5f mul ax 10f sub add y mul py 5f mul ay 10f sub x mul ax add 12f flame sub y mul ay add 12f flame sub sub x mul px 5f mul ax 10f sub sub y mul py 5f mul ay 10f 16756066
+    0
+    push draws wrap Draw Triangle new Triangle 7 add x mul ax 20f add y mul ay 20f sub add x mul px 12f mul ax 11f sub add y mul py 12f mul ay 11f sub sub x mul px 12f mul ax 11f sub sub y mul py 12f mul ay 11f 3701143
+    push draws wrap Draw Line new Line 6 add x mul ax 20f add y mul ay 20f sub add x mul px 12f mul ax 11f sub add y mul py 12f mul ay 11f 2f 14809343
+    push draws wrap Draw Line new Line 6 add x mul ax 20f add y mul ay 20f sub sub x mul px 12f mul ax 11f sub sub y mul py 12f mul ay 11f 2f 14809343
+    push draws wrap Draw Line new Line 6 sub add x mul px 12f mul ax 11f sub add y mul py 12f mul ay 11f sub x mul ax 6f sub y mul ay 6f 2f 8176863
+    push draws wrap Draw Line new Line 6 sub sub x mul px 12f mul ax 11f sub sub y mul py 12f mul ay 11f sub x mul ax 6f sub y mul ay 6f 2f 8176863
+    if lt 0f field s invulnerable 1
+      push draws wrap Draw Circle new Circle 4 x y mul 28f scale 16756066
+    0
+    if and lt 0f field s shield eq rem div field s ticks 10 2 0 1
+      push draws wrap Draw Circle new Circle 4 x y mul 24f scale 3366524
+    0
+  0
+  push draws wrap Draw Text new Text 5 24f 32f 24f utf8 "DRIFTER / DEEP FIELD" 12442095
+  push draws wrap Draw Text new Text 5 24f sub field controls height 24f 16f utf8 "WASD thrust  |  mouse aim + fire / Space  |  Shift boost  |  mine, collect, upgrade" 9283517
+  if lt field s time 12f 1
+    push draws wrap Draw Text new Text 5 24f 60f 18f utf8 "Break rocks. Fly close to pull in ferrite, copper and crystal." 9369038
+  0
+  if field s paused 1
+    push draws wrap Draw Text new Text 5 sub div field controls width 2f 80f div field controls height 2f 38f utf8 "PAUSED" 14809343
+  0
+  if le field s hull 0 1
+    push draws wrap Draw Text new Text 5 sub div field controls width 2f 180f div field controls height 2f 38f utf8 "SHIP LOST / B TO RESTART" 16756066
+  0
+  ret draws
+
+fn hud_label 2 id uint text uint uint do 0  1
+  ret call ui_style 2 call ui_label 2 id text call ui_json 1 utf8 "{\"height\":24}"
+
+fn branch_heading 2 id uint text uint uint do 0  1
+  ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "heading" text call ui_json 1 utf8 "{\"appearance\":{\"font_size\":14}}" call ui_array 0 call ui_json 1 utf8 "{\"height\":26}"
+
+fn branch_card 2 id uint children uint uint do 0  1
+  ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "card" call ui_str 1 utf8 "" call ui_obj 0 children call ui_json 1 utf8 "{\"padding\":10,\"gap\":4}"
+
+fn hud_touch 2 before record State after record State record State do 2 s record State changed bool 19
+  set s after
+  set changed false
+  if not eq field before hull field after hull 1
+    set changed true
+  0
+  if not eq field before ferrite field after ferrite 1
+    set changed true
+  0
+  if not eq field before copper field after copper 1
+    set changed true
+  0
+  if not eq field before crystal field after crystal 1
+    set changed true
+  0
+  if not eq field before gun field after gun 1
+    set changed true
+  0
+  if not eq field before thruster field after thruster 1
+    set changed true
+  0
+  if not eq field before armor field after armor 1
+    set changed true
+  0
+  if not eq field before score field after score 1
+    set changed true
+  0
+  if not eq field before combo field after combo 1
+    set changed true
+  0
+  if not eq field before gx field after gx 1
+    set changed true
+  0
+  if not eq field before gy field after gy 1
+    set changed true
+  0
+  if not eq field before paused field after paused 1
+    set changed true
+  0
+  if not eq field before message field after message 1
+    set changed true
+  0
+  if not eq ftoi64 field before shield ftoi64 field after shield 1
+    set changed true
+  0
+  if not eq ftoi64 field before energy ftoi64 field after energy 1
+    set changed true
+  0
+  if changed 1
+    put s hud_revision add field before hud_revision 1
+  0
+  ret s
+
+pub game_ui_key 1 s record State int do 0  1
+  ret field s hud_revision
+
+fn text_edit 2 id uint text uint uint do 0  1
+  ret call ui_text_edit 2 id text
+
+fn status_text 1 s record State uint do 0  5
+  if le field s hull 0 1
+    ret call ui_str 1 utf8 "Ship lost. Repair or restart to continue."
+  0
+  if field s paused 3
+    if eq field s message 1 1
+      ret call ui_str 1 utf8 "Paused / more materials needed."
+    0
+    if eq field s message 2 1
+      ret call ui_str 1 utf8 "Paused / upgrade installed."
+    0
+    ret call ui_str 1 utf8 "Paused / purchases remain available."
+  0
+  if eq field s message 1 1
+    ret call ui_str 1 utf8 "More material needed. Mine nearby rocks."
+  0
+  if eq field s message 2 1
+    ret call ui_str 1 utf8 "Upgrade installed. Keep exploring."
+  0
+  ret call ui_str 1 utf8 "Mining active / salvage magnet within 220m"
+
+fn gun_name 1 tier int uint do 0  5
+  if eq tier 0 1
+    ret call ui_str 1 utf8 "I  Mining pulse"
+  0
+  if eq tier 1 1
+    ret call ui_str 1 utf8 "II  Twin pulse"
+  0
+  if eq tier 2 1
+    ret call ui_str 1 utf8 "III  Scatter core"
+  0
+  if eq tier 3 1
+    ret call ui_str 1 utf8 "IV  Rail prism"
+  0
+  ret call ui_str 1 utf8 "V  Nova fan"
+
+fn engine_name 1 tier int uint do 0  5
+  if eq tier 0 1
+    ret call ui_str 1 utf8 "I  Drift"
+  0
+  if eq tier 1 1
+    ret call ui_str 1 utf8 "II  Impulse"
+  0
+  if eq tier 2 1
+    ret call ui_str 1 utf8 "III  Ion"
+  0
+  if eq tier 3 1
+    ret call ui_str 1 utf8 "IV  Arc"
+  0
+  ret call ui_str 1 utf8 "V  Warp"
+
+fn cost_text 3 iron int copper int crystal int uint do 0  1
+  ret call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Fe " call ui_show 1 call ui_int 1 iron call ui_str 1 utf8 "  Cu " call ui_show 1 call ui_int 1 copper call ui_str 1 utf8 "  X " call ui_show 1 call ui_int 1 crystal
+
+pub game_ui 1 s record State uint do 3 edits uint text uint props uint 20
+  set edits call ui_array 0
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "resources" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "FERRITE " call ui_show 1 call ui_int 1 field s ferrite call ui_str 1 utf8 "  /  COPPER " call ui_show 1 call ui_int 1 field s copper
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "crystal" call ui_cat 2 call ui_str 1 utf8 "CRYSTAL " call ui_show 1 call ui_int 1 field s crystal
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "vitals" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Hull " call ui_show 1 call ui_int 1 field s hull call ui_str 1 utf8 "   Shield " call ui_show 1 call ui_int 1 ftoi64 field s shield call ui_str 1 utf8 "   Fuel " call ui_show 1 call ui_int 1 ftoi64 field s energy
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "score" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "SALVAGE " call ui_show 1 call ui_int 1 field s score call ui_str 1 utf8 "   CHAIN x" call ui_show 1 call ui_int 1 field s combo
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "sector" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Sector " call ui_show 1 call ui_int 1 field s gx call ui_str 1 utf8 " : " call ui_show 1 call ui_int 1 field s gy call ui_str 1 utf8 "  /  uncharted space"
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "gun-level" call ui_cat 2 call ui_str 1 utf8 "CURRENT GUN / " call gun_name 1 field s gun
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "engine-level" call ui_cat 2 call ui_str 1 utf8 "CURRENT THRUST / " call engine_name 1 field s thruster
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "armor-level" call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "SHIELDS / tier " call ui_show 1 call ui_int 1 add field s armor 1 call ui_str 1 utf8 " of IV"
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "status" call status_text 1 s
+  set text call ui_cat 2 call ui_str 1 utf8 "Upgrade gun / " call cost_text 3 call gun_cost 2 field s gun 0 call gun_cost 2 field s gun 1 call gun_cost 2 field s gun 2
+  if le 4 field s gun 1
+    set text call ui_str 1 utf8 "Gun / fully upgraded"
+  0
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "buy-gun" text
+  set text call ui_cat 2 call ui_str 1 utf8 "Upgrade thrust / " call cost_text 3 call engine_cost 2 field s thruster 0 call engine_cost 2 field s thruster 1 call engine_cost 2 field s thruster 2
+  if le 4 field s thruster 1
+    set text call ui_str 1 utf8 "Thrusters / fully upgraded"
+  0
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "buy-engine" text
+  set text call ui_cat 2 call ui_str 1 utf8 "Upgrade shield / " call cost_text 3 mul add field s armor 1 18 mul add field s armor 1 8 mul field s armor 4
+  if le 3 field s armor 1
+    set text call ui_str 1 utf8 "Shields / fully upgraded"
+  0
+  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "buy-armor" text
+  ret edits
+
+pub render 1 ctx uint uint do 3 items uint branch uint n uint 29
+  set items call ui_array 0
+  set items call ui_append 2 items call ui_style 2 call ui_node 5 call ui_str 1 utf8 "title" call ui_str 1 utf8 "heading" call ui_str 1 utf8 "DRIFTER / RIG" call ui_json 1 utf8 "{\"appearance\":{\"font_size\":20}}" call ui_array 0 call ui_json 1 utf8 "{\"height\":40}"
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "vitals" call ui_str 1 utf8 "Hull 100   Shield 50   Fuel 100"
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "resources" call ui_str 1 utf8 "FERRITE 0 / COPPER 0"
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "score" call ui_str 1 utf8 "SALVAGE 0 / CHAIN x0"
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "sector" call ui_str 1 utf8 "Sector 0 : 0 / uncharted space"
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "status" call ui_str 1 utf8 "Mining active / salvage magnet within 220m"
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "crystal" call ui_str 1 utf8 "CRYSTAL 0"
+  set branch call ui_array 0
+  set branch call ui_append 2 branch call branch_heading 2 call ui_str 1 utf8 "gun-level" call ui_str 1 utf8 "CURRENT GUN / I Mining pulse"
+  set branch call ui_append 2 branch call hud_label 2 call ui_str 1 utf8 "gun-tree" call ui_str 1 utf8 "I Pulse > II Twin > III Scatter"
+  set branch call ui_append 2 branch call hud_label 2 call ui_str 1 utf8 "gun-tree2" call ui_str 1 utf8 "III > IV Rail prism > V Nova fan"
+  set branch call ui_append 2 branch call ui_button 3 call ui_str 1 utf8 "buy-gun" call ui_str 1 utf8 "NEXT GUN / Fe 10 Cu 4 X 0" call ui_str 1 utf8 "buy_gun"
+  set items call ui_append 2 items call branch_card 2 call ui_str 1 utf8 "gun-branch" branch
+  set branch call ui_array 0
+  set branch call ui_append 2 branch call branch_heading 2 call ui_str 1 utf8 "engine-level" call ui_str 1 utf8 "CURRENT THRUST / I Drift"
+  set branch call ui_append 2 branch call hud_label 2 call ui_str 1 utf8 "engine-tree" call ui_str 1 utf8 "I Drift > II Impulse > III Ion"
+  set branch call ui_append 2 branch call hud_label 2 call ui_str 1 utf8 "engine-tree2" call ui_str 1 utf8 "III > IV Arc > V Warp"
+  set branch call ui_append 2 branch call ui_button 3 call ui_str 1 utf8 "buy-engine" call ui_str 1 utf8 "NEXT THRUST / Fe 8 Cu 3 X 0" call ui_str 1 utf8 "buy_engine"
+  set items call ui_append 2 items call branch_card 2 call ui_str 1 utf8 "engine-branch" branch
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "armor-level" call ui_str 1 utf8 "SHIELDS / tier I of IV"
+  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "buy-armor" call ui_str 1 utf8 "Upgrade shield / Fe 18 Cu 8 X 0" call ui_str 1 utf8 "buy_armor"
+  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "repair" call ui_str 1 utf8 "Repair hull / Fe 6 Cu 2" call ui_str 1 utf8 "repair"
+  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "pause" call ui_str 1 utf8 "Pause / resume flight" call ui_str 1 utf8 "pause"
+  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "restart" call ui_str 1 utf8 "Restart / new flight" call ui_str 1 utf8 "restart"
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "controller" call ui_str 1 utf8 "PAD: left thrust / right aim / RT fire"
+  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "controller2" call ui_str 1 utf8 "B boost / LT brake / dpad+A upgrades"
+  set n call ui_style 2 call ui_column 2 call ui_str 1 utf8 "rig" items call ui_json 1 utf8 "{\"gap\":5,\"padding\":12}"
+  ret call ui_style 2 call ui_node 5 call ui_str 1 utf8 "game-hud" call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_json 1 utf8 "{\"windowTitle\":\"DRIFTER / Fracture Field\",\"theme\":\"nebula\",\"overlay_width\":300,\"appearance\":{\"font_size\":12}}" call ui_append 2 call ui_array 0 n call ui_json 1 utf8 "{\"layout\":\"column\",\"gap\":4,\"padding\":4}"
+
+pub game_action 2 state record State context uint record State do 2 s record State hook uint 9
+  set s state
+  set hook call ui_get 2 context call ui_str 1 utf8 "hook"
+  if call ui_same 2 hook call ui_str 1 utf8 "buy_gun" 1
+    ret call hud_touch 2 state call purchase 2 s 1
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "buy_engine" 1
+    ret call hud_touch 2 state call purchase 2 s 2
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "buy_armor" 1
+    ret call hud_touch 2 state call purchase 2 s 3
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "repair" 1
+    ret call hud_touch 2 state call purchase 2 s 4
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "pause" 1
+    put s paused not field s paused
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "restart" 1
+    ret call game_init 0
+  0
+  ret call hud_touch 2 state s
+
+fn test_economy_hits_and_bounds 0  bool do 8 s record State t record State controls record Input rocks list record Rock shots list record Shot drops list record Drop i int r record Rock 42
+  set s call game_init 0
+  set rocks field s rocks
+  set i 0
+  while not empty rocks 2
+    pop rocks
+    set i add i 1
+  if not eq i 126 1
+    ret false
+  0
+  set t call purchase 2 s 1
+  if not eq field t gun 0 1
+    ret false
+  0
+  put s ferrite 10
+  put s copper 4
+  set t call purchase 2 s 1
+  if or not eq field t gun 1 or not eq field t ferrite 0 not eq field t copper 0 1
+    ret false
+  0
+  put s ferrite 1000
+  put s copper 1000
+  put s crystal 1000
+  put s gun 4
+  set t call purchase 2 s 1
+  if not eq field t ferrite 1000 1
+    ret false
+  0
+  if not eq call segment_distance2 6 0f 0f -100f 0f 100f 0f 0f 1
+    ret false
+  0
+  put s x 400f
+  set t call stream 3 s 768f 0f
+  if not eq field t ferrite 1000 1
+    ret false
+  0
+  set s call game_init 0
+  put s hull 50
+  put s ferrite 6
+  put s copper 2
+  set s call purchase 2 s 4
+  if or not eq field s hull 100 not eq field s ferrite 0 1
+    ret false
+  0
+  put s rocks list record Rock 1 new Rock 14 0f 0f 10f 1 0 0 0 1 0f 0f 0f 0 0 0f
+  put s shots list record Shot 1 new Shot 6 100f 0f 12000f 0f 1f 1
+  put s x 200f
+  set s call collide 2 s 0.016666668f
+  set r last field s rocks
+  if lt 0 field r hp 1
+    ret false
+  0
+  if not eq field s drop_count 2 1
+    ret false
+  0
+  put s drops list record Drop 1 new Drop 10 200f 0f 0f 0f 1f 0 5 0 0 0
+  put s drop_count 1
+  set s call move_drops 4 s 0.016666668f 0f 0f
+  if not eq field s ferrite 5 1
+    ret false
+  0
+  set i 0
+  while lt i 100 4
+    set s call fire_one 2 s 0f
+    set s call add_drop 5 s 0f 0f 0 1
+    set s call add_sparks 4 s 0f 0f 0
+    set i add i 1
+  if or lt 72 field s shot_count or lt 96 field s drop_count lt 64 field s spark_count 1
+    ret false
+  0
+  ret true
+
+fn test_controls_and_rebase 0  bool do 5 s record State t record State controls record Input rocks list record Rock i int 34
+  set s call game_init 0
+  put s rocks list record Rock 0
+  set controls new Input 21 0.016666668f 1100f 800f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  put controls right true
+  set s call game_step 2 s controls
+  if not lt 0f field s x 1
+    ret false
+  0
+  put controls right false
+  put controls up true
+  put controls right_x 1f
+  set s call game_step 2 s controls
+  if or not lt field s y 0f not lt 0.99f field s aim_x 1
+    ret false
+  0
+  put controls mouse_active true
+  put controls mouse_x 0f
+  put controls mouse_y 400f
+  set s call game_step 2 s controls
+  if not lt field s aim_x -0.99f 1
+    ret false
+  0
+  put controls right true
+  put controls shift true
+  set s call game_step 2 s controls
+  if not lt field s energy 100f 1
+    ret false
+  0
+  put s paused true
+  set t call game_step 2 s controls
+  if not eq field s x field t x 1
+    ret false
+  0
+  set s call game_init 0
+  put s x 400f
+  set controls new Input 21 0.016666668f 1100f 800f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  put controls dt 0f
+  set t call game_step 2 s controls
+  if or not eq field t gx 1 not eq field t x -368f 1
+    ret false
+  0
+  set rocks field t rocks
+  set i 0
+  while not empty rocks 2
+    pop rocks
+    set i add i 1
+  if not eq i 126 1
+    ret false
+  0
+  ret true
+
+fn test_stream_determinism 0  bool do 7 s record State t record State r record Rock q record Rock old list record Rock kept list record Rock found bool 16
+  set s call game_init 0
+  set t call game_init 0
+  set r last field s rocks
+  set q last field t rocks
+  if or not eq field r seed field q seed or not eq field r x field q x not eq field r y field q y 1
+    ret false
+  0
+  put r hp 0
+  set old field s rocks
+  pop old
+  push old r
+  put s rocks old
+  put s gx 1
+  set t call stream 3 s 768f 0f
+  set old field t rocks
+  set found false
+  while not empty old 3
+    set q last old
+    pop old
+    if and eq field q seed field r seed and eq field q gx field r gx eq field q gy field r gy 2
+      if or not eq field q hp 0 not eq field q x sub field r x 768f 1
+        ret false
+      0
+      set found true
+    0
+  ret found
+
+fn test_checked_ui_actions 0  bool do 3 s record State t record State context uint 17
+  set s call game_init 0
+  put s ferrite 10
+  put s copper 4
+  set context call ui_json 1 utf8 "{\"id\":\"buy-gun\",\"event\":\"click\",\"hook\":\"buy_gun\",\"value\":null}"
+  set t call game_action 2 s context
+  if or not eq field t gun 1 or not eq field t ferrite 0 not eq field t hud_revision 1 1
+    ret false
+  0
+  set s call game_action 2 t context
+  if or not eq field s gun 1 not eq field s message 1 1
+    ret false
+  0
+  set context call ui_json 1 utf8 "{\"hook\":\"pause\"}"
+  set t call game_action 2 s context
+  if not field t paused 1
+    ret false
+  0
+  set context call ui_json 1 utf8 "{\"hook\":\"unknown\"}"
+  set s call game_action 2 t context
+  if not eq field s hud_revision field t hud_revision 1
+    ret false
+  0
+  set context call ui_json 1 utf8 "{\"hook\":\"restart\"}"
+  set t call game_action 2 s context
+  ret and eq field t gun 0 and eq field t hull 100 not field t paused
+
+fn test_nearest_swept_hit 0  bool do 4 s record State r record Rock rocks list record Rock p record Shot 11
+  set s call game_init 0
+  put s x 300f
+  put s rocks list record Rock 2 new Rock 14 0f 0f 10f 1 0 0 0 1 0f 0f 0f 0 0 0f new Rock 14 50f 0f 10f 1 0 0 0 2 0f 0f 0f 0 7 0f
+  set p new Shot 6 100f 0f 12000f 0f 1f 1
+  put s shots list record Shot 1 p
+  set s call collide 2 s 0.016666668f
+  set rocks field s rocks
+  while not empty rocks 4
+    set r last rocks
+    pop rocks
+    if and eq field r seed 1 lt 0 field r hp 1
+      ret false
+    0
+    if and eq field r seed 2 le field r hp 0 1
+      ret false
+    0
+  put p life 1.1f
+  set r new Rock 14 0f 0f 10f 1 0 0 0 1 0f 0f 0f 0 0 0f
+  ret eq call hit_time 3 r p 0.016666668f 2f
+
+fn test_loaded_step 0  bool do 3 s record State controls record Input i int 10
+  set s call game_init 0
+  put s gun 4
+  put s thruster 4
+  set i 0
+  while lt i 72 2
+    set s call fire_one 2 s 0f
+    set i add i 1
+  set controls new Input 21 0.016666668f 1100f 800f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  put controls right true
+  put controls shift true
+  set s call game_step 2 s controls
+  ret and le field s shot_count 72 and le field s drop_count 96 and le field s spark_count 64 lt abs field s x 384f
+
+fn test_upgrade_branches 0  bool do 4 s record State i int p record Shot expected int 17
+  set s call game_init 0
+  set i 0
+  while lt i 4 6
+    put s ferrite call gun_cost 2 i 0
+    put s copper call gun_cost 2 i 1
+    put s crystal call gun_cost 2 i 2
+    set s call purchase 2 s 1
+    if or not eq field s gun add i 1 or not eq field s ferrite 0 or not eq field s copper 0 not eq field s crystal 0 1
+      ret false
+    0
+    set i add i 1
+  set i 0
+  while lt i 4 6
+    put s ferrite call engine_cost 2 i 0
+    put s copper call engine_cost 2 i 1
+    put s crystal call engine_cost 2 i 2
+    set s call purchase 2 s 2
+    if or not eq field s thruster add i 1 or not eq field s ferrite 0 or not eq field s copper 0 not eq field s crystal 0 1
+      ret false
+    0
+    set i add i 1
+  set i 0
+  while lt i 3 6
+    put s ferrite mul add i 1 18
+    put s copper mul add i 1 8
+    put s crystal mul i 4
+    set s call purchase 2 s 3
+    if or not eq field s armor add i 1 or not eq field s ferrite 0 or not eq field s copper 0 not eq field s crystal 0 1
+      ret false
+    0
+    set i add i 1
+  put s ferrite 100
+  put s copper 100
+  put s crystal 100
+  set s call purchase 2 s 2
+  set s call purchase 2 s 3
+  set s call purchase 2 s 4
+  if or not eq field s ferrite 100 not eq field s shield 110f 1
+    ret false
+  0
+  set i 0
+  while lt i 5 14
+    put s gun i
+    put s shots list record Shot 0
+    put s shot_count 0
+    set s call fire 1 s
+    set expected 1
+    if or eq i 1 eq i 3 1
+      set expected 2
+    0
+    if eq i 2 1
+      set expected 3
+    0
+    if eq i 4 1
+      set expected 5
+    0
+    if not eq field s shot_count expected 1
+      ret false
+    0
+    set p last field s shots
+    set expected add 1 div i 2
+    if le 3 i 1
+      set expected add expected 2
+    0
+    if not eq field p damage expected 1
+      ret false
+    0
+    set i add i 1
+  ret true
+
+pub game_test 0  bool do 0  1
+  ret call test_both_colliders_fracture 0
+
+fn move_rocks 2 state record State dt float record State do 4 s record State old list record Rock kept list record Rock r record Rock 6
+  set s state
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 5
+    set r last old
+    pop old
+    put r grace call clamp 3 sub field r grace dt 0f 1f
+    if lt 0 field r hp 3
+      put r x add field r x mul field r vx dt
+      put r y add field r y mul field r vy dt
+      if or lt 1536f abs field r x lt 1536f abs field r y 1
+        put r hp 0
+      0
+    0
+    push kept r
+  put s rocks kept
+  ret s
+
+fn same_rock 2 r record Rock q record Rock bool do 0  1
+  ret and eq field r gx field q gx and eq field r gy field q gy eq field r slot field q slot
+
+fn live_rock 2 state record State target record Rock record Rock do 2 old list record Rock r record Rock 3
+  set old field state rocks
+  while not empty old 3
+    set r last old
+    pop old
+    if call same_rock 2 r target 1
+      ret r
+    0
+  ret new Rock 14 0f 0f 0f 0 0 0 0 0 0f 0f 0f 0 0 0f
+
+fn fracture 5 state record State target record Rock nx float ny float power int record State do 11 s record State old list record Rock kept list record Rock r record Rock child record Rock first int second int sign float radius float kick float length float 14
+  set s state
+  if le field target hp 0 1
+    ret s
+  0
+  set first mul div field target slot 7 7
+  if eq field target stage 2 1
+    set first add first 1
+  1
+    if eq rem field target slot 7 1 1
+      set first add first 3
+    1
+      set first add first 5
+  set second add first 1
+  set radius mul field target radius 0.6f
+  set kick add 34f mul i64tof power 3f
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 5
+    set r last old
+    pop old
+    if call same_rock 2 r target 1
+      put r hp 0
+    0
+    if and lt 0 field target stage and eq field r gx field target gx and eq field r gy field target gy or eq field r slot first eq field r slot second 15
+      set sign -1f
+      if eq field r slot second 1
+        set sign 1f
+      0
+      put r x sub field target x mul mul ny sign add radius 3f
+      put r y add field target y mul mul nx sign add radius 3f
+      put r radius radius
+      put r hp 1
+      put r tier field target tier
+      put r stage sub field target stage 1
+      put r flash 0.12f
+      put r grace 0.35f
+      put r vx add add field target vx mul nx 18f mul mul sub 0f ny sign kick
+      put r vy add add field target vy mul ny 18f mul mul nx sign kick
+      set length sqrt call distance2 2 field r vx field r vy
+      if lt 180f length 2
+        put r vx mul div field r vx length 180f
+        put r vy mul div field r vy length 180f
+      0
+      if lt length 4f 2
+        put r vx mul nx 30f
+        put r vy mul ny 30f
+      0
+    0
+    push kept r
+  put s rocks kept
+  set s call add_sparks 4 s field target x field target y 11135743
+  if eq field target stage 0 3
+    set s call add_drop 5 s field target x field target y 0 add 3 field target tier
+    set s call add_drop 5 s add field target x 8f field target y 1 add 1 field target tier
+    if lt 0 field target tier 1
+      set s call add_drop 5 s sub field target x 8f field target y 2 field target tier
+    0
+  0
+  ret s
+
+fn collide_pair 3 state record State one record Rock two record Rock record State do 7 s record State r record Rock q record Rock v record Vec2 distance float overlap float speed float 19
+  set s state
+  set r call live_rock 2 s one
+  set q call live_rock 2 s two
+  if or le field r hp 0 or le field q hp 0 or lt 0f field r grace lt 0f field q grace 1
+    ret s
+  0
+  set distance sqrt call distance2 2 sub field q x field r x sub field q y field r y
+  if lt add field r radius field q radius distance 1
+    ret s
+  0
+  set v call normalize 2 sub field q x field r x sub field q y field r y
+  if lt distance 0.0001f 1
+    set v call direction 1 call modulo 2 add field r seed field q seed 8
+  0
+  set overlap add 1f div sub add field r radius field q radius distance 2f
+  put r x sub field r x mul field v x overlap
+  put r y sub field r y mul field v y overlap
+  put q x add field q x mul field v x overlap
+  put q y add field q y mul field v y overlap
+  set speed add mul field r vx field v x mul field r vy field v y
+  if lt 0f speed 2
+    put r vx sub field r vx mul mul speed field v x 2f
+    put r vy sub field r vy mul mul speed field v y 2f
+  0
+  set speed add mul field q vx field v x mul field q vy field v y
+  if lt speed 0f 2
+    put q vx sub field q vx mul mul speed field v x 2f
+    put q vy sub field q vy mul mul speed field v y 2f
+  0
+  set s call fracture 5 s r sub 0f field v x sub 0f field v y 1
+  ret call fracture 5 s q field v x field v y 1
+
+fn collide_rocks 1 state record State record State do 9 s record State old list record Rock active list record Rock scan list record Rock remaining list record Rock r record Rock q record Rock radius float matched bool 6
+  set s state
+  set old field s rocks
+  set active list record Rock 0
+  while not empty old 3
+    set r last old
+    pop old
+    if and lt 0 field r hp le field r grace 0f 1
+      push active r
+    0
+  while not empty active 7
+    set r last active
+    pop active
+    set scan active
+    set remaining list record Rock 0
+    set matched false
+    while not empty scan 4
+      set q last scan
+      pop scan
+      set radius add field r radius field q radius
+      if and not matched and le abs sub field r x field q x radius le abs sub field r y field q y radius 1
+        if le call distance2 2 sub field r x field q x sub field r y field q y mul radius radius 2
+          set s call collide_pair 3 s r q
+          set matched true
+        1
+          push remaining q
+      1
+        push remaining q
+    set active remaining
+  ret s
+
+fn live_count 1 s record State int do 3 old list record Rock r record Rock count int 4
+  set count 0
+  set old field s rocks
+  while not empty old 3
+    set r last old
+    pop old
+    if lt 0 field r hp 1
+      set count add count 1
+    0
+  ret count
+
+fn pair_fixture 2 stage int grace float record State do 5 s record State old list record Rock kept list record Rock r record Rock slot int 10
+  set s call game_init 0
+  set old field s rocks
+  set kept list record Rock 0
+  set slot 0
+  if eq stage 1 1
+    set slot 1
+  0
+  if eq stage 0 1
+    set slot 3
+  0
+  while not empty old 5
+    set r last old
+    pop old
+    put r hp 0
+    if and eq field r gx 0 and eq field r gy 0 or eq field r slot slot eq field r slot add slot 7 10
+      put r hp 1
+      put r stage stage
+      put r radius 30f
+      put r tier 2
+      put r x -20f
+      put r y 0f
+      put r vx 20f
+      put r vy 1f
+      put r grace grace
+      if eq field r slot add slot 7 3
+        put r x 20f
+        put r vx -20f
+        put r vy -1f
+      0
+    0
+    push kept r
+  put s rocks kept
+  put s x 300f
+  ret s
+
+fn loot_totals 1 s record State record Cargo do 3 old list record Drop p record Drop c record Cargo 4
+  set old field s drops
+  set c new Cargo 3 0 0 0
+  while not empty old 8
+    set p last old
+    pop old
+    put c iron add field c iron field p iron
+    put c copper add field c copper field p copper
+    put c crystal add field c crystal field p crystal
+    if eq field p kind 0 1
+      put c iron add field c iron field p amount
+    0
+    if eq field p kind 1 1
+      put c copper add field c copper field p amount
+    0
+    if eq field p kind 2 1
+      put c crystal add field c crystal field p amount
+    0
+  ret c
+
+fn test_both_colliders_fracture 0  bool do 5 s record State stage int c record Cargo r record Rock old list record Rock 3
+  set stage 0
+  while lt stage 3 4
+    set s call pair_fixture 2 stage 0f
+    set s call collide_rocks 1 s
+    if eq stage 0 3
+      if not eq call live_count 1 s 0 1
+        ret false
+      0
+      set c call loot_totals 1 s
+      if or not eq field c iron 10 or not eq field c copper 6 not eq field c crystal 4 1
+        ret false
+      0
+    3
+      if or not eq call live_count 1 s 4 not eq field s drop_count 0 1
+        ret false
+      0
+      set old field s rocks
+      while not empty old 3
+        set r last old
+        pop old
+        if lt 0 field r hp 1
+          if or not eq field r stage sub stage 1 not lt 0f field r grace 1
+            ret false
+          0
+        0
+    set stage add stage 1
+  ret true
+
+fn test_projectile_stages 0  bool do 6 s record State stage int p record Shot old list record Rock r record Rock count int 10
+  set stage 0
+  while lt stage 3 11
+    set s call pair_fixture 2 stage 0f
+    put s shots list record Shot 1 new Shot 6 200f 0f 24000f 0f 1f 1
+    put s shot_count 1
+    set s call hit_shots 2 s 0.016666668f
+    set count 3
+    if eq stage 0 1
+      set count 1
+    0
+    if not eq call live_count 1 s count 1
+      ret false
+    0
+    if eq stage 0 1
+      if not eq field s drop_count 3 1
+        ret false
+      0
+    1
+      if not eq field s drop_count 0 1
+        ret false
+      0
+    set old field s rocks
+    while not empty old 3
+      set r last old
+      pop old
+      if and eq field r gx 0 and eq field r gy 0 and lt 0 field r hp lt 6 field r slot 1
+        if not eq field r stage stage 1
+          ret false
+        0
+      0
+    set stage add stage 1
+  set r new Rock 14 0f 60f 10f 1 0 0 0 1 0f 0f 120f 0 0 0f
+  set p new Shot 6 100f 0f 200f 0f 1f 1
+  if not lt call hit_time 3 r p 1f 1f 1
+    ret false
+  0
+  set s call pair_fixture 2 0 0f
+  put s shots list record Shot 1 new Shot 6 200f 0f 24000f 0f 1f 3
+  set s call hit_shots 2 s 0.016666668f
+  set p last field s shots
+  ret and eq field p damage 2 lt 0f field p life
+
+fn test_grace_and_separation 0  bool do 5 s record State r record Rock q record Rock old list record Rock scan list record Rock 14
+  set s call pair_fixture 2 1 0.2f
+  set s call collide_rocks 1 s
+  if not eq call live_count 1 s 2 1
+    ret false
+  0
+  set s call move_rocks 2 s 0.21f
+  set s call collide_rocks 1 s
+  if not eq call live_count 1 s 4 1
+    ret false
+  0
+  set s call collide_rocks 1 s
+  if not eq call live_count 1 s 4 1
+    ret false
+  0
+  set old field s rocks
+  while not empty old 3
+    set r last old
+    pop old
+    if lt 0 field r hp 3
+      if not lt 0f field r grace 1
+        ret false
+      0
+      set scan old
+      while not empty scan 3
+        set q last scan
+        pop scan
+        if and lt 0 field q hp and eq field r gx field q gx and eq field r gy field q gy eq div field r slot 7 div field q slot 7 1
+          if lt call distance2 2 sub field r x field q x sub field r y field q y mul add field r radius field q radius add field r radius field q radius 1
+            ret false
+          0
+        0
+    0
+  set s call move_rocks 2 s 0.36f
+  set old field s rocks
+  while not empty old 3
+    set r last old
+    pop old
+    if and lt 0 field r hp not eq field r grace 0f 1
+      ret false
+    0
+  ret true
+
+fn test_moving_sector_crossing 0  bool do 5 s record State old list record Rock kept list record Rock r record Rock target record Rock 17
+  set s call pair_fixture 2 2 0f
+  set old field s rocks
+  set kept list record Rock 0
+  set target new Rock 14 0f 0f 0f 0 0 0 0 0 0f 0f 0f 0 0 0f
+  while not empty old 4
+    set r last old
+    pop old
+    if and eq field r gx 0 and eq field r gy 0 eq field r slot 0 4
+      put r x 383f
+      put r vx 60f
+      put r vy 0f
+      set target r
+    0
+    push kept r
+  put s rocks kept
+  set s call move_rocks 2 s 1f
+  set r call live_rock 2 s target
+  if or not eq field r x 443f not eq field r vx 60f 1
+    ret false
+  0
+  put s gx 1
+  set s call stream 3 s 768f 0f
+  set r call live_rock 2 s target
+  if or not eq field r x -325f not eq field r vx 60f 1
+    ret false
+  0
+  put s gx 2
+  set s call stream 3 s 768f 0f
+  set r call live_rock 2 s target
+  ret eq field r hp 0
+
+fn test_cargo_capacity_and_cleanup 0  bool do 3 s record State i int c record Cargo 14
+  set s call pair_fixture 2 0 0f
+  set i 0
+  while lt i 96 2
+    set s call add_drop 5 s 0f 0f 0 1
+    set i add i 1
+  set s call collide_rocks 1 s
+  set c call loot_totals 1 s
+  if or not eq field s drop_count 96 or not eq field c iron 106 or not eq field c copper 6 not eq field c crystal 4 1
+    ret false
+  0
+  put s x 0f
+  put s y 0f
+  set s call move_drops 4 s 0f 0f 0f
+  if or not eq field s drop_count 0 or not eq field s ferrite 106 or not eq field s copper 6 not eq field s crystal 4 1
+    ret false
+  0
+  set s call add_drop 5 s 1000f 1000f 0 7
+  set s call move_drops 4 s 40f 0f 0f
+  set s call move_sparks 4 s 1f 0f 0f
+  ret and eq field s drop_count 0 and eq field s spark_count 0 eq field s ferrite 106
+
+fn test_full_fragment_pool 0  bool do 6 s record State old list record Rock kept list record Rock r record Rock i int controls record Input 12
+  set s call game_init 0
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 5
+    set r last old
+    pop old
+    put r hp 0
+    if le 3 rem field r slot 7 6
+      put r hp 1
+      put r stage 0
+      put r radius 16f
+      put r grace 0f
+      put r x add mul i64tof field r gx 768f mul i64tof rem field r slot 7 70f
+      put r y add mul i64tof field r gy 768f mul i64tof div field r slot 7 100f
+    0
+    push kept r
+  put s rocks kept
+  if not eq call live_count 1 s 72 1
+    ret false
+  0
+  set i 0
+  while lt i 72 2
+    set s call fire_one 2 s 0f
+    set i add i 1
+  set s call move_rocks 2 s 0.016666668f
+  set s call hit_shots 2 s 0.016666668f
+  set s call collide_rocks 1 s
+  ret and le call live_count 1 s 72 and le field s shot_count 72 and le field s drop_count 96 le field s spark_count 64
+
+fn test_clustered_contacts 0  bool do 5 s record State old list record Rock kept list record Rock r record Rock c record Cargo 8
+  set s call game_init 0
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 5
+    set r last old
+    pop old
+    put r hp 0
+    if le 3 rem field r slot 7 7
+      put r hp 1
+      put r stage 0
+      put r radius 16f
+      put r grace 0f
+      put r x 0f
+      put r y 0f
+      put r tier 2
+    0
+    push kept r
+  put s rocks kept
+  set s call collide_rocks 1 s
+  set c call loot_totals 1 s
+  ret and eq call live_count 1 s 0 and eq field c iron 360 and eq field c copper 216 and eq field c crystal 144 and eq field s score 0 eq field s combo 0
+
+pub game_test_economy_hits_and_bounds 0  bool do 0  1
+  ret call test_economy_hits_and_bounds 0
+
+pub game_test_stream_determinism 0  bool do 0  1
+  ret call test_stream_determinism 0
+
+pub game_test_controls_and_rebase 0  bool do 0  1
+  ret call test_controls_and_rebase 0
+
+pub game_test_nearest_swept_hit 0  bool do 0  1
+  ret call test_nearest_swept_hit 0
+
+pub game_test_loaded_step 0  bool do 0  1
+  ret call test_loaded_step 0
+
+pub game_test_upgrade_branches 0  bool do 0  1
+  ret call test_upgrade_branches 0
+
+pub game_test_checked_ui_actions 0  bool do 0  1
+  ret call test_checked_ui_actions 0
+
+pub game_test_projectile_stages 0  bool do 0  1
+  ret call test_projectile_stages 0
+
+pub game_test_grace_and_separation 0  bool do 0  1
+  ret call test_grace_and_separation 0
+
+pub game_test_moving_sector_crossing 0  bool do 0  1
+  ret call test_moving_sector_crossing 0
+
+pub game_test_cargo_capacity_and_cleanup 0  bool do 0  1
+  ret call test_cargo_capacity_and_cleanup 0
+
+pub game_test_full_fragment_pool 0  bool do 0  1
+  ret call test_full_fragment_pool 0
+
+pub game_test_clustered_contacts 0  bool do 0  1
+  ret call test_clustered_contacts 0
+
+pub game_test_opening_collision 0 bool do 8 s record State controls record Input rocks list record Rock near list record Rock r record Rock ticks int large int medium int 9
+  set s call game_init 0
+  set controls new Input 21 0.016666668f 1100f 800f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  set rocks field s rocks
+  set near list record Rock 0
+  while not empty rocks 3
+    set r last rocks
+    pop rocks
+    if and eq field r gx 0 eq field r gy 0 1
+      push near r
+    0
+  put s rocks near
+  set ticks 0
+  while lt ticks 155 8
+    set s call game_step 2 s controls
+    set large 0
+    set medium 0
+    set rocks field s rocks
+    while not empty rocks 4
+      set r last rocks
+      pop rocks
+      if and lt 0 field r hp eq field r stage 2 1
+        set large add large 1
+      0
+      if and lt 0 field r hp eq field r stage 1 1
+        set medium add medium 1
+      0
+    if and eq large 0 eq medium 4 1
+      ret and eq field s drop_count 0 eq field s score 0
+    0
+    set ticks add ticks 1
+    if le field s hull 0 1
+      ret false
+    0
+  ret false

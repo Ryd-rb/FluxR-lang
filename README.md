@@ -3,7 +3,8 @@
 Build live interfaces with [FluxR UI](docs/live-ui.md). The main Rust crate
 includes checked components, runtime editing through MCP and virtual data views.
 Run the website, game HUD and synthetic trading desk in a browser or a dedicated
-native window. Each sample declares its own theme in FluxR.
+native window. Each sample declares its own theme in FluxR. Northstar includes nine live chart modes.
+Play [Asteroids](examples/games/asteroids/README.md), a game authored entirely in checked FluxR.
 
 FluxR is a compact, checked language for programs embedded in Rust applications. A host can load a module, call its exports, and replace checked code while it runs. The portable VM and supported native execution paths use the same checked semantics.
 
