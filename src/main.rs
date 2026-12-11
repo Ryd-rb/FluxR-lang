@@ -78,6 +78,17 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     if let [command, rest @ ..] = args
+        && command == "ui-native"
+    {
+        #[cfg(all(feature = "ui-native", not(target_arch = "wasm32")))]
+        return fluxr::ui::native::run(rest).map_err(Into::into);
+        #[cfg(not(all(feature = "ui-native", not(target_arch = "wasm32"))))]
+        {
+            let _ = rest;
+            return Err("build fluxr-cli with --features ui-native to open a native window".into());
+        }
+    }
+    if let [command, rest @ ..] = args
         && command == "ui"
     {
         #[cfg(all(feature = "ui-server", not(target_arch = "wasm32")))]

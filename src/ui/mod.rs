@@ -5,8 +5,11 @@ pub mod layout;
 pub mod live;
 pub mod mcp;
 pub mod model;
+#[cfg(all(feature = "ui-native", not(target_arch = "wasm32")))]
+pub mod native;
 #[cfg(all(feature = "ui-server", not(target_arch = "wasm32")))]
 pub mod server;
+pub mod theme;
 pub mod web;
 
 pub use layout::{

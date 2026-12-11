@@ -10,7 +10,10 @@ pub const STYLE_CSS: &str = include_str!("assets/style.css");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
-    /// `dark` or `light`. The client safely falls back to dark.
+    /// Named palette. None preserves explicit legacy mode/accent configuration.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// `dark` or `light` when no preset is selected.
     pub mode: String,
     /// Six-digit CSS hex color. Other CSS expressions are never evaluated.
     pub accent: String,
@@ -20,11 +23,38 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
+            preset: Some("graphite".into()),
             mode: "dark".into(),
-            accent: "#5eead4".into(),
+            accent: "#c1c9d6".into(),
             radius: 10.0,
             density: 1.0,
         }
+    }
+}
+
+impl Theme {
+    pub fn from_preset(name: &str) -> Option<Self> {
+        let palette = crate::ui::theme::palette(name)?;
+        Some(Self {
+            preset: Some(name.into()),
+            mode: if name == "paper" { "light" } else { "dark" }.into(),
+            accent: palette.accent.into(),
+            ..Default::default()
+        })
+    }
+
+    /// Base semantic tokens. Custom mode/accent users additionally override accent.
+    pub fn palette(&self) -> crate::ui::theme::Palette {
+        self.preset
+            .as_deref()
+            .and_then(crate::ui::theme::palette)
+            .unwrap_or_else(|| {
+                if self.mode == "light" {
+                    crate::ui::theme::LIGHT
+                } else {
+                    crate::ui::theme::palette("graphite").unwrap()
+                }
+            })
     }
 }
 
@@ -130,7 +160,7 @@ pub fn snapshot_with_rows(
             ),
         );
     }
-    json!({"revision":document.revision(),"root":document.root_id(),"nodes":nodes,"layout":frame,"rows":rows,"config":config})
+    json!({"revision":document.revision(),"root":document.root_id(),"nodes":nodes,"layout":frame,"rows":rows,"config":{"title":config.title,"theme":config.theme,"palette":config.theme.palette()}})
 }
 
 fn escape(value: &str) -> String {
@@ -227,6 +257,28 @@ mod tests {
             node: Node::new(id, kind),
             children: vec![],
         }
+    }
+    #[test]
+    fn named_themes_and_explicit_custom_config_round_trip() {
+        for name in crate::ui::theme::PRESETS {
+            let theme: Theme = serde_json::from_value(json!({"preset":name})).unwrap();
+            assert_eq!(theme.palette(), crate::ui::theme::palette(name).unwrap());
+            assert_eq!(
+                Theme::from_preset(name).unwrap().preset.as_deref(),
+                Some(*name)
+            );
+        }
+        let custom: Theme =
+            serde_json::from_value(json!({"mode":"light","accent":"#123456"})).unwrap();
+        assert_eq!(custom.preset, None);
+        assert_eq!(custom.mode, "light");
+        assert_eq!(custom.accent, "#123456");
+        assert_eq!(
+            serde_json::from_value::<Theme>(serde_json::to_value(&custom).unwrap()).unwrap(),
+            custom
+        );
+        assert_eq!(Theme::default().preset.as_deref(), Some("graphite"));
+        assert!(Theme::from_preset("unknown").is_none());
     }
     #[test]
     fn static_export_escapes_text_and_uses_labelled_native_controls() {

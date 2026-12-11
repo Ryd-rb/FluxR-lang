@@ -10,7 +10,7 @@ use crate::ui::{
     catalog::Registry,
     language::CheckedUiProgram,
     layout,
-    web::{self, WebConfig},
+    web::{self, Theme, WebConfig},
 };
 
 const MAX_PROGRAMS: usize = 128;
@@ -33,6 +33,42 @@ impl Binding {
     fn render(&mut self, context: Value) -> Result<NodeSpec> {
         serde_json::from_value(self.program.render(context)?)
             .context("render must return a FluxR UI node tree")
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn source_declares_initial_theme_and_switching_preserves_the_document() {
+        for (source, preset) in [
+            (include_str!("../../examples/ui/website.fluxr"), "paper"),
+            (include_str!("../../examples/ui/game-hud.fluxr"), "nebula"),
+            (include_str!("../../examples/ui/trading.fluxr"), "ember"),
+        ] {
+            let mut ui = LiveUi::from_source(source).unwrap();
+            assert_eq!(ui.config().theme.preset.as_deref(), Some(preset));
+            let title = ui.document().node(ui.document().root_id()).unwrap().props["windowTitle"]
+                .as_str()
+                .unwrap();
+            assert_eq!(ui.config().title, title);
+            let original = ui.inspect(None).unwrap()["node"].clone();
+            let revision = ui.document().revision();
+            assert!(ui.set_theme_preset(revision, "unknown").is_err());
+            assert_eq!(ui.document().revision(), revision);
+            let next = ui.set_theme_preset(revision, "graphite").unwrap();
+            assert_eq!(next, revision + 1);
+            assert_eq!(ui.inspect(None).unwrap()["node"], original);
+            assert!(ui.set_theme_preset(revision, "paper").is_err());
+            assert_eq!(ui.config().theme.preset.as_deref(), Some("graphite"));
+        }
+    }
+
+    #[test]
+    fn undeclared_program_uses_neutral_preset() {
+        let ui = LiveUi::from_source("fluxr 1\npub render 1 context uint uint ret call ui_column 2 call ui_str 1 utf8 \"app\" call ui_array 0\n").unwrap();
+        assert_eq!(ui.config().theme.preset.as_deref(), Some("graphite"));
     }
 }
 
@@ -63,12 +99,25 @@ impl LiveUi {
         let mut binding = Binding::new(source)?;
         let tree = binding.render(Value::Null)?;
         let root = tree.node.id.clone();
+        let mut config = WebConfig::default();
+        if let Some(title) = tree.node.props.get("windowTitle") {
+            config.title = title
+                .as_str()
+                .context("root windowTitle must be a string")?
+                .into();
+        }
+        if let Some(declared) = tree.node.props.get("theme") {
+            let name = declared
+                .as_str()
+                .context("root theme must be a named preset")?;
+            config.theme = Theme::from_preset(name).context("unknown root theme preset")?;
+        }
         Ok(Self {
             doc: Document::from_tree(tree)?,
             bindings: BTreeMap::from([(root, binding)]),
             templates: BTreeMap::new(),
             catalog: Registry::default(),
-            config: WebConfig::default(),
+            config,
             provider: None,
             last_layout: None,
             #[cfg(all(feature = "ui-server", not(target_arch = "wasm32")))]
@@ -78,6 +127,13 @@ impl LiveUi {
 
     pub fn document(&self) -> &Document {
         &self.doc
+    }
+    #[cfg(all(feature = "ui-native", not(target_arch = "wasm32")))]
+    pub(super) fn native_row(&self, id: &str, index: u64) -> Option<Value> {
+        self.doc
+            .row(id, index)
+            .cloned()
+            .or_else(|| self.provider.as_ref().and_then(|read| read(id, index)))
     }
     pub fn config(&self) -> &WebConfig {
         &self.config
@@ -110,7 +166,29 @@ impl LiveUi {
         self.notify();
         Ok(change.revision)
     }
-    pub fn set_config(&mut self, revision: u64, config: WebConfig) -> Result<u64> {
+    /// Switch all host presentation tokens without rebuilding the retained tree.
+    pub fn set_theme_preset(&mut self, revision: u64, name: &str) -> Result<u64> {
+        let mut theme = Theme::from_preset(name).context("unknown theme preset")?;
+        theme.radius = self.config.theme.radius;
+        theme.density = self.config.theme.density;
+        self.set_config(
+            revision,
+            WebConfig {
+                theme,
+                ..self.config.clone()
+            },
+        )
+    }
+
+    pub fn set_config(&mut self, revision: u64, mut config: WebConfig) -> Result<u64> {
+        ensure!(
+            config
+                .theme
+                .preset
+                .as_deref()
+                .is_none_or(|name| crate::ui::theme::palette(name).is_some()),
+            "unknown theme preset; choose paper, nebula, ember or graphite"
+        );
         ensure!(
             matches!(config.theme.mode.as_str(), "light" | "dark"),
             "theme mode must be light or dark"
@@ -128,6 +206,10 @@ impl LiveUi {
                 && (0.6..=1.8).contains(&config.theme.density),
             "theme radius must be 0..32 and density 0.6..1.8"
         );
+        if let Some(preset) = config.theme.preset.as_deref().and_then(Theme::from_preset) {
+            config.theme.mode = preset.mode;
+            config.theme.accent = preset.accent;
+        }
         let change = self.doc.touch(revision)?;
         self.config = config;
         self.notify();

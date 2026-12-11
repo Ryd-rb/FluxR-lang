@@ -22,11 +22,25 @@ use crate::ui::{
 
 /// Entry point for `fluxr-cli ui APPLICATION.fluxr [PORT]`.
 pub fn run(args: &[String]) -> Result<()> {
+    let (ui, port) = load_application(args, "ui")?;
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let listener = bind(port).await?;
+            let addr = listener.local_addr()?;
+            eprintln!("FluxR UI  http://{addr}/\nMCP       http://{addr}/mcp");
+            serve(listener, ui).await
+        })
+}
+
+pub(super) fn load_application(args: &[String], command: &str) -> Result<(LiveUi, u16)> {
     use anyhow::Context;
     use std::io::Read;
     ensure!(
         (1..=2).contains(&args.len()),
-        "usage: fluxr-cli ui APPLICATION.fluxr [PORT]"
+        "usage: fluxr-cli {command} APPLICATION.fluxr [PORT]"
     );
     let path = &args[0];
     let port: u16 = args
@@ -42,16 +56,7 @@ pub fn run(args: &[String]) -> Result<()> {
         .read_to_string(&mut source)?;
     ensure!(source.len() <= limit, "UI source exceeds 64 KiB");
     let ui = LiveUi::from_source(&source)?;
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let listener = bind(port).await?;
-            let addr = listener.local_addr()?;
-            eprintln!("FluxR UI  http://{addr}/\nMCP       http://{addr}/mcp");
-            serve(listener, ui).await
-        })
+    Ok((ui, port))
 }
 
 pub type SharedUi = Arc<Mutex<LiveUi>>;

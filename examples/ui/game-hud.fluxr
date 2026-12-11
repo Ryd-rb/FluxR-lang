@@ -22,7 +22,7 @@ pub render 1 context uint uint do 3 page uint stats uint actions uint 20
   set page call ui_append 2 page call ui_control 5 call ui_str 1 utf8 "subtitles" call ui_str 1 utf8 "checkbox" call ui_str 1 utf8 "Subtitles" call ui_json 1 utf8 "{\"checked\":true}" call ui_str 1 utf8 "subtitles"
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "game-status" call ui_str 1 utf8 "Training running"
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "settings-status" call ui_str 1 utf8 "Effects volume 70"
-  ret call ui_column 2 call ui_str 1 utf8 "game-hud" page
+  ret call ui_style 2 call ui_node 5 call ui_str 1 utf8 "game-hud" call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_json 1 utf8 "{\"theme\":\"nebula\",\"windowTitle\":\"Orbit | Game HUD\"}" page call ui_json 1 utf8 "{\"layout\":\"column\",\"gap\":12,\"padding\":16}"
 
 pub event 1 context uint uint do 7 hook uint state uint edits uint health int ammo int score int paused bool 20
   set hook call ui_get 2 context call ui_str 1 utf8 "hook"

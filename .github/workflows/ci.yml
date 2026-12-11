@@ -84,13 +84,13 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/fluxr-release-target
         run: python tools/verify_checkout.py --profile release --output "${{ runner.temp }}/fluxr-release-evidence"
-      - name: Verify live UI, MCP transport and component interactions
+      - name: Verify native UI contracts, MCP transport and browser interactions
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/fluxr-release-target
         run: |
-          cargo test --locked --release --features ui-server --lib --test ui_live --test ui_retained
+          cargo test --locked --release --features ui-native --lib --test ui_live --test ui_retained
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked --release --features ui-native-demo --bin fluxr-cli --example native-hud --example depth-feed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

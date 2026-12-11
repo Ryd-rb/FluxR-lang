@@ -157,8 +157,14 @@ fn tool_list() -> Vec<Value> {
     );
     add(
         "ui_theme",
-        "Replace the browser presentation configuration. Read ui_view for the current config.",
-        json!({"expected_revision":revision,"config":{"type":"object"}}),
+        "Replace browser and native presentation. Set config.theme.preset to paper, nebula, ember or graphite for a complete palette. For custom mode/accent omit preset or set it null. Read ui_view for title/theme; palette is derived and must not be sent back.",
+        json!({"expected_revision":revision,"config":{"type":"object","additionalProperties":false,"properties":{
+            "title":string,"theme":{"type":"object","additionalProperties":false,"properties":{
+                "preset":{"enum":["paper","nebula","ember","graphite",null]},
+                "mode":{"enum":["light","dark"]},"accent":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"},
+                "radius":{"type":"number","minimum":0,"maximum":32},"density":{"type":"number","minimum":0.6,"maximum":1.8}
+            }}
+        }}}),
         &["expected_revision", "config"],
     );
     list

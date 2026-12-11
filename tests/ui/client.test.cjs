@@ -453,6 +453,37 @@ test("appearance accepts bounded inherited tokens and rejects executable CSS exp
   assert.equal(wrap.style.fontSize, "");
 });
 
+test("semantic palette updates refresh every root token while retaining local appearance and controls", async () => {
+  const initial = frame({save: node("save", "button", "Save", {appearance: {accent: "#123456"}})});
+  initial.config.theme = {preset: "paper"};
+  // Input configuration tokens, not rendered images, exercise the host contract.
+  initial.config.palette = Object.fromEntries(["background", "surface", "raised", "text", "muted", "border", "accent", "on_accent", "positive", "negative"].map((name, i) => [name, `#${(i + 1).toString(16).repeat(6)}`]));
+  const h = await harness(initial), control = h.control("save"), local = control.closest(".node");
+  const mapping = {background: "--background", surface: "--card", raised: "--muted", text: "--foreground", muted: "--muted-foreground", border: "--border", accent: "--primary", on_accent: "--primary-foreground", positive: "--positive", negative: "--destructive"};
+  const verify = palette => {
+    for (const [key, token] of Object.entries(mapping)) assert.equal(h.doc.documentElement.style[token], palette[key]);
+    for (const [key, token] of [["accent", "--chart-1"], ["positive", "--chart-2"], ["negative", "--chart-3"]]) assert.equal(h.doc.documentElement.style[token], palette[key]);
+  };
+  verify(initial.config.palette);
+  assert.equal(h.doc.documentElement.dataset.theme, "light");
+  const next = structuredClone(initial);
+  next.revision++;
+  next.config.theme = {preset: "nebula", accent: "#abcdef"};
+  next.config.palette = Object.fromEntries(Object.keys(mapping).map((name, i) => [name, `#${(9 - i).toString(16).repeat(6)}`]));
+  await h.update(next);
+  verify(next.config.palette);
+  assert.equal(h.doc.documentElement.dataset.theme, "dark");
+  assert.equal(h.control("save"), control);
+  assert.equal(local.style["--primary"], initial.nodes.save.props.appearance.accent);
+  const custom = structuredClone(next);
+  custom.revision++;
+  custom.config.theme = {mode: "light", accent: "#abcdef"};
+  await h.update(custom);
+  assert.equal(h.doc.documentElement.style["--primary"], custom.config.theme.accent);
+  assert.equal(h.doc.documentElement.style["--chart-1"], custom.config.theme.accent);
+  assert.equal(h.doc.documentElement.dataset.theme, "light");
+});
+
 test("low-level hooks are opted in, scoped to their node, and preserve native defaults", async () => {
   const initial = frame({
     save: node("save", "button", "Save", {}, {

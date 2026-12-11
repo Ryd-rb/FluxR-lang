@@ -30,6 +30,15 @@
   const label = n => String(prop(n, "label", n.text || n.kind));
   const num = (v, fallback = 0) => Number.isFinite(Number(v)) ? Number(v) : fallback;
   const bounded = (v, min, max) => Math.min(max, Math.max(min, num(v)));
+  // Choose the higher contrast text for arbitrary, validated legacy accents.
+  const onAccent = hex => {
+    let channels = hex.slice(1);
+    if (channels.length === 3 || channels.length === 4) channels = [...channels].map(c => c + c).join("");
+    const rgb = [0, 2, 4].map(i => parseInt(channels.slice(i, i + 2), 16) / 255)
+      .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+    const luminance = .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
+    return (luminance + .05) / .05 > 1.05 / (luminance + .05) ? "#000000" : "#ffffff";
+  };
   const display = v => typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "");
   const options = n => (Array.isArray(prop(n, "options", [])) ? prop(n, "options", []) : []).map((v, i) => typeof v === "object" && v !== null ? {
     label: String(v.label ?? v.value ?? i),
@@ -46,7 +55,7 @@
 
   function appearance(wrap, value) {
     const a = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-    for (const token of ["--background", "--card", "--foreground", "--border", "--primary", "--ring", "--chart-1", "--radius", "--font-size", "--font-weight", "--text-align"]) wrap.style.removeProperty(token);
+    for (const token of ["--background", "--card", "--foreground", "--border", "--primary", "--primary-foreground", "--ring", "--chart-1", "--radius", "--font-size", "--font-weight", "--text-align"]) wrap.style.removeProperty(token);
     for (const key of ["backgroundColor", "fontFamily", "fontSize", "fontWeight", "textAlign", "opacity"]) wrap.style[key] = "";
     const color = key => typeof a[key] === "string" && /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(a[key]) ? a[key] : null;
     if (color("surface")) {
@@ -61,6 +70,7 @@
       ])
       if (color(key)) wrap.style.setProperty(token, a[key]);
     if (color("accent")) {
+      wrap.style.setProperty("--primary-foreground", onAccent(a.accent));
       wrap.style.setProperty("--ring", a.accent);
       wrap.style.setProperty("--chart-1", a.accent);
     }
@@ -895,10 +905,27 @@
     const config = state.config || {},
       theme = config.theme || {};
     document.title = config.title || "FluxR UI";
-    document.documentElement.dataset.theme = theme.mode === "light" ? "light" : "dark";
-    if (/^#[0-9a-f]{6}$/i.test(theme.accent || "")) {
+    const palette = config.palette || {}, rootStyle = document.documentElement.style;
+    document.documentElement.dataset.theme = theme.preset === "paper" || !theme.preset && theme.mode === "light" ? "light" : "dark";
+    document.documentElement.dataset.preset = theme.preset || "custom";
+    for (const [key, tokens] of Object.entries({
+      background: ["--background"], surface: ["--card"], raised: ["--muted"],
+      text: ["--foreground"], muted: ["--muted-foreground"], border: ["--border"],
+      accent: ["--primary", "--ring", "--chart-1"], on_accent: ["--primary-foreground"],
+      positive: ["--positive", "--chart-2"], negative: ["--destructive", "--chart-3"]
+    })) {
+      for (const token of tokens) {
+        rootStyle.removeProperty(token);
+        if (/^#[0-9a-f]{6}$/i.test(palette[key] || "")) rootStyle.setProperty(token, palette[key]);
+      }
+    }
+    rootStyle.removeProperty("--destructive-foreground");
+    if (/^#[0-9a-f]{6}$/i.test(palette.negative || "")) rootStyle.setProperty("--destructive-foreground", onAccent(palette.negative));
+    if (!theme.preset && /^#[0-9a-f]{6}$/i.test(theme.accent || "")) {
       document.documentElement.style.setProperty("--primary", theme.accent);
       document.documentElement.style.setProperty("--ring", theme.accent);
+      document.documentElement.style.setProperty("--chart-1", theme.accent);
+      document.documentElement.style.setProperty("--primary-foreground", onAccent(theme.accent));
     }
     document.documentElement.style.setProperty("--radius", `${bounded(theme.radius ?? 10, 0, 32)}px`);
     document.documentElement.style.setProperty("--density", String(bounded(theme.density ?? 1, .6, 1.8)));

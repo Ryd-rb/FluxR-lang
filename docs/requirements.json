@@ -4,7 +4,9 @@
     "module": "fluxr::ui",
     "contract": "docs/live-ui.md",
     "samples": "examples/ui",
-    "validation": "Checked authoring, live MCP injection, revision conflicts, retained layout, virtual row bounds, interactive state and scoped release measurements.",
+    "hosts": "Single main crate and CLI: ui-server browser host and ui-native Macroquad window host; native sample widgets are a bounded subset of the browser catalog.",
+    "themes": "Root-declared paper/nebula/ember presets for website/HUD/trading; neutral graphite default; full semantic palettes shared across browser/native and mutable through native toolbar, F6 or revision-checked ui_theme; per-node appearance and explicit custom mode/accent remain supported.",
+    "validation": "Checked authoring, live MCP injection, revision conflicts, retained layout, virtual row bounds, interactive state, theme declaration/configuration contracts, inert DOM palette updates and native non-image state/layout contracts; scoped release measurements remain separate from visual qualification.",
     "qualification_completion": false
   },
   "scope": "Public source distribution and its executable checks. The identifiers below refer to this catalog.",

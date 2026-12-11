@@ -331,7 +331,7 @@ fn responsive_mode(mode: LayoutMode, width: f32) -> LayoutMode {
     }
 }
 
-fn header_height(node: &crate::ui::model::Node) -> f32 {
+pub(super) fn header_height(node: &crate::ui::model::Node) -> f32 {
     let titled =
         !node.text.is_empty() && matches!(node.kind.as_str(), "card" | "hud" | "page" | "sidebar");
     let column_headers = node.virtual_rows.is_some()

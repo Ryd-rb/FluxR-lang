@@ -1,20 +1,22 @@
 :root {
   color-scheme: dark;
-  --background: #090d14;
-  --foreground: #e8edf5;
-  --card: #111823;
-  --muted: #1b2635;
-  --muted-foreground: #9baac0;
-  --border: #2b384a;
-  --primary: #5eead4;
-  --primary-foreground: #072922;
-  --destructive: #fb7185;
-  --ring: #5eead4;
+  --background: #17191d;
+  --foreground: #edf0f5;
+  --card: #22252b;
+  --muted: #30343c;
+  --muted-foreground: #afb7c4;
+  --border: #535a68;
+  --primary: #c1c9d6;
+  --primary-foreground: #20252e;
+  --positive: #8dd0b0;
+  --destructive: #f59fa9;
+  --destructive-foreground: #000000;
+  --ring: #c1c9d6;
   --radius: 10px;
   --density: 1;
-  --chart-1: #5eead4;
-  --chart-2: #a5b4fc;
-  --chart-3: #fbbf24;
+  --chart-1: #c1c9d6;
+  --chart-2: #8dd0b0;
+  --chart-3: #f59fa9;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 14px;
   line-height: 1.45;
@@ -33,7 +35,12 @@
   --primary: #0f766e;
   --primary-foreground: #fff;
   --ring: #0f766e;
-  --destructive: #be123c
+  --positive: #176846;
+  --destructive: #be123c;
+  --destructive-foreground: #ffffff;
+  --chart-1: #0f766e;
+  --chart-2: #176846;
+  --chart-3: #be123c
 }
 
 * {
@@ -112,7 +119,7 @@ button[data-variant=ghost] {
 
 button[data-variant=destructive] {
   background: var(--destructive);
-  color: #fff
+  color: var(--destructive-foreground)
 }
 
 button[aria-pressed=true],
@@ -345,7 +352,7 @@ input[type=range] {
 
 .badge[data-variant=destructive] {
   background: var(--destructive);
-  color: #fff
+  color: var(--destructive-foreground)
 }
 
 .avatar {
@@ -651,7 +658,7 @@ tbody tr[tabindex] {
 }
 
 .positive {
-  color: var(--primary)
+  color: var(--positive)
 }
 
 .negative {

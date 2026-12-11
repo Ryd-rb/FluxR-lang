@@ -22,7 +22,7 @@ pub render 1 context uint uint do 3 page uint nav uint features uint 17
   set page call ui_append 2 page call ui_button 3 call ui_str 1 utf8 "subscribe" call ui_str 1 utf8 "Join the preview" call ui_str 1 utf8 "subscribe"
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "website-status" call ui_str 1 utf8 "Preview signups stay in this local session."
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "footer" call ui_str 1 utf8 "FluxR UI / checked source / retained runtime"
-  ret call ui_column 2 call ui_str 1 utf8 "website" page
+  ret call ui_style 2 call ui_node 5 call ui_str 1 utf8 "website" call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_json 1 utf8 "{\"theme\":\"paper\",\"windowTitle\":\"FluxR Studio | Website\"}" page call ui_json 1 utf8 "{\"layout\":\"column\",\"gap\":12,\"padding\":16}"
 
 pub event 1 context uint uint do 4 hook uint state uint edits uint message uint 10
   set hook call ui_get 2 context call ui_str 1 utf8 "hook"

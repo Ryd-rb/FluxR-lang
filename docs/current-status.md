@@ -4,7 +4,11 @@ The [live UI library](live-ui.md) ships inside the main Rust crate. Checked
 templates, transactional edits, layout, a component catalog and a loopback web
 and MCP server are implemented. The [release workloads](live-ui-measurements.md)
 measure checked events, layout, sparse rows and local HTTP snapshots. Native
-painting is demonstrated for HUD text and buttons.
+window hosting is available through `ui-native` in the same CLI and crate.
+The website, HUD and synthetic trading samples declare distinct shared semantic
+palettes; the native toolbar, F6 and MCP can switch them while retaining state.
+The native widget scope covers these samples; the browser supports the broader
+component catalog. Manual visual and assistive-technology qualification remain open.
 
 FluxR 1 is the current application source language. Released timeline, rule and structured formats have their own readers and artifact versions. The [runtime guide](unified-runtime-v1.md) covers current source, and the [migration guide](usage.md) covers older formats.
 

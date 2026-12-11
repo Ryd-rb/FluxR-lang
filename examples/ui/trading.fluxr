@@ -23,7 +23,7 @@ pub render 1 context uint uint do 3 page uint summary uint ticket uint 19
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "desk-status" call ui_str 1 utf8 "Ready. One simulated unit selected."
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "tick-status" call ui_str 1 utf8 "Synthetic tick 0"
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "desk-footer" call ui_str 1 utf8 "All session state is synthetic and disappears when this host exits."
-  ret call ui_column 2 call ui_str 1 utf8 "trading-desk" page
+  ret call ui_style 2 call ui_node 5 call ui_str 1 utf8 "trading-desk" call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_json 1 utf8 "{\"theme\":\"ember\",\"windowTitle\":\"Northstar | Trading Desk\"}" page call ui_json 1 utf8 "{\"layout\":\"column\",\"gap\":12,\"padding\":16}"
 
 pub event 1 context uint uint do 12 hook uint state uint edits uint price int units int cash int quantity int tick int fills uint message uint fill uint points uint 24
   set hook call ui_get 2 context call ui_str 1 utf8 "hook"

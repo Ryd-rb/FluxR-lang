@@ -49,7 +49,23 @@ changing just one of its fields. A stale revision returns an error. Inspect
 again before rebasing your intended changes.
 
 Move an existing node with `{"op":"move","id":"feed","parent":"root","index":0}`.
-The index is in the destination after detaching the moved node. For browser
-presentation set `props.appearance` on a subtree, or use `ui_theme` with the
-configuration returned by `ui_view`. The catalog lists supported props and
-events for each kind.
+The index is in the destination after detaching the moved node. For subtree
+presentation set `props.appearance`. Root `props.theme` declares an initial named
+preset: `paper`, `nebula`, `ember` or `graphite`. Root `props.windowTitle` declares
+the title. Undeclared applications use the neutral `graphite` palette. The native
+host toolbar and F6 switch the running preset without rebuilding the tree.
+
+Use `ui_theme` to replace shared browser/native presentation with the observed
+revision, for example:
+
+```json
+{"expected_revision":3,"config":{"title":"My application","theme":{"preset":"nebula"}}}
+```
+
+Preserve the current `title`, `radius` and `density` when desired. For a custom
+`mode` and `accent`, omit `preset` or set it null. Named presets supply the full
+semantic palette and chart tokens; local appearance overrides remain in effect.
+The derived `config.palette` returned by `ui_view` is for inspection and must
+not be sent back to `ui_theme`. The catalog lists supported props and events;
+the native host implements the sample widget scope, while the browser supports
+the broader catalog.
