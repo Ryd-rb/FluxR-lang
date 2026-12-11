@@ -1,5 +1,6 @@
 //! Optional retained UI model, bounded layout, and live host adapters.
 pub mod catalog;
+pub mod chart;
 pub mod language;
 pub mod layout;
 pub mod live;

@@ -4,14 +4,31 @@ fn quote_label 3 id uint label uint value int uint ret call ui_style 2 call ui_n
 
 fn quote_edit 2 id uint value int uint ret call ui_update 2 id call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "props" call ui_put 3 call ui_json 1 utf8 "{\"description\":\"Synthetic session data\"}" call ui_str 1 utf8 "value" call ui_int 1 value
 
-pub render 1 context uint uint do 3 page uint summary uint ticket uint 19
+fn session_seed 0 uint ret call ui_json 1 utf8 "{\"price\":18420,\"units\":0,\"cash\":100000,\"quantity\":1,\"tick\":0,\"fills\":[],\"points\":[18400,18412,18404,18424,18418,18420],\"bars\":[{\"x\":0,\"y\":18400,\"open\":18400,\"high\":18404,\"low\":18397,\"close\":18400,\"volume\":30},{\"x\":1,\"y\":18412,\"open\":18400,\"high\":18417,\"low\":18396,\"close\":18412,\"volume\":57},{\"x\":2,\"y\":18404,\"open\":18412,\"high\":18418,\"low\":18401,\"close\":18404,\"volume\":84},{\"x\":3,\"y\":18424,\"open\":18404,\"high\":18428,\"low\":18400,\"close\":18424,\"volume\":111},{\"x\":4,\"y\":18418,\"open\":18424,\"high\":18429,\"low\":18415,\"close\":18418,\"volume\":138},{\"x\":5,\"y\":18420,\"open\":18418,\"high\":18426,\"low\":18414,\"close\":18420,\"volume\":50}],\"cells\":[{\"x\":0,\"y\":0,\"value\":10},{\"x\":0,\"y\":1,\"value\":41},{\"x\":0,\"y\":2,\"value\":72},{\"x\":1,\"y\":0,\"value\":27},{\"x\":1,\"y\":1,\"value\":58},{\"x\":1,\"y\":2,\"value\":89},{\"x\":2,\"y\":0,\"value\":44},{\"x\":2,\"y\":1,\"value\":75},{\"x\":2,\"y\":2,\"value\":106},{\"x\":3,\"y\":0,\"value\":61},{\"x\":3,\"y\":1,\"value\":92},{\"x\":3,\"y\":2,\"value\":23},{\"x\":4,\"y\":0,\"value\":78},{\"x\":4,\"y\":1,\"value\":109},{\"x\":4,\"y\":2,\"value\":40},{\"x\":5,\"y\":0,\"value\":95},{\"x\":5,\"y\":1,\"value\":26},{\"x\":5,\"y\":2,\"value\":57}],\"means\":[18400,18406,18408,18414,18421,18419]}"
+fn chart_data 1 s uint uint do 1 series uint 3
+  set series call ui_append 2 call ui_array 0 call ui_put 3 call ui_json 1 utf8 "{\"name\":\"Close\"}" call ui_str 1 utf8 "points" call ui_get 2 s call ui_str 1 utf8 "points"
+  set series call ui_append 2 series call ui_put 3 call ui_json 1 utf8 "{\"name\":\"Midpoint\"}" call ui_str 1 utf8 "points" call ui_get 2 s call ui_str 1 utf8 "means"
+  ret call ui_put 3 call ui_put 3 call ui_put 3 call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "points" call ui_get 2 s call ui_str 1 utf8 "points" call ui_str 1 utf8 "candles" call ui_get 2 s call ui_str 1 utf8 "bars" call ui_str 1 utf8 "cells" call ui_get 2 s call ui_str 1 utf8 "cells" call ui_str 1 utf8 "series" series
+fn depth_cell 2 x int level int uint ret call ui_put 3 call ui_put 3 call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "x" call ui_int 1 x call ui_str 1 utf8 "y" call ui_int 1 level call ui_str 1 utf8 "value" call ui_int 1 add 10 rem add mul x 17 mul level 31 100
+fn candle 3 x int o int c int uint do 3 hi int lo int v uint 8
+  set hi o
+  set lo c
+  if lt o c 2 set hi c set lo o 0
+  set v call ui_put 3 call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "x" call ui_int 1 x call ui_str 1 utf8 "y" call ui_int 1 c
+  set v call ui_put 3 call ui_put 3 v call ui_str 1 utf8 "open" call ui_int 1 o call ui_str 1 utf8 "close" call ui_int 1 c
+  set v call ui_put 3 v call ui_str 1 utf8 "high" call ui_int 1 add hi add 4 rem x 3
+  set v call ui_put 3 v call ui_str 1 utf8 "low" call ui_int 1 sub lo add 3 rem x 2
+  ret call ui_put 3 v call ui_str 1 utf8 "volume" call ui_int 1 add 30 rem mul x 27 115
+
+pub render 1 context uint uint do 3 page uint summary uint ticket uint 20
   set page call ui_append 2 call ui_array 0 call ui_heading 2 call ui_str 1 utf8 "desk-title" call ui_str 1 utf8 "NORTHSTAR / Synthetic market desk"
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "desk-notice" call ui_str 1 utf8 "Paper simulation only. Deterministic generated quotes; no broker, network, or real orders."
   set summary call ui_append 2 call ui_array 0 call quote_label 3 call ui_str 1 utf8 "quote" call ui_str 1 utf8 "SYNTH" 18420
   set summary call ui_append 2 summary call quote_label 3 call ui_str 1 utf8 "position" call ui_str 1 utf8 "Position / units" 0
   set summary call ui_append 2 summary call quote_label 3 call ui_str 1 utf8 "cash" call ui_str 1 utf8 "Cash / credits" 100000
   set page call ui_append 2 page call ui_row 2 call ui_str 1 utf8 "desk-summary" summary
-  set page call ui_append 2 page call ui_node 5 call ui_str 1 utf8 "price-chart" call ui_str 1 utf8 "chart" call ui_str 1 utf8 "Synthetic price history" call ui_json 1 utf8 "{\"points\":[18400,18412,18404,18424,18418,18420],\"description\":\"Generated values, no market feed\"}" call ui_array 0
+  set page call ui_append 2 page call ui_style 2 call ui_control 5 call ui_str 1 utf8 "chart-mode" call ui_str 1 utf8 "toggle_group" call ui_str 1 utf8 "Chart type" call ui_json 1 utf8 "{\"value\":\"line\",\"options\":[{\"label\":\"Line\",\"value\":\"line\"},{\"label\":\"Candles\",\"value\":\"candlestick\"},{\"label\":\"OHLC\",\"value\":\"ohlc\"},{\"label\":\"Bars\",\"value\":\"bar\"},{\"label\":\"Volume\",\"value\":\"volume\"},{\"label\":\"Area\",\"value\":\"area\"},{\"label\":\"Scatter\",\"value\":\"scatter\"},{\"label\":\"Heatmap\",\"value\":\"heatmap\"},{\"label\":\"Multi-line\",\"value\":\"multi_line\"}]}" call ui_str 1 utf8 "chart-mode" call ui_json 1 utf8 "{\"height\":84}"
+  set page call ui_append 2 page call ui_node 5 call ui_str 1 utf8 "price-chart" call ui_str 1 utf8 "chart" call ui_str 1 utf8 "Synthetic market history" call ui_put 3 call chart_data 1 call session_seed 0 call ui_str 1 utf8 "chart_type" call ui_str 1 utf8 "line" call ui_array 0
   set page call ui_append 2 page call ui_node 5 call ui_str 1 utf8 "order-book" call ui_str 1 utf8 "order_book" call ui_str 1 utf8 "Illustrative depth" call ui_json 1 utf8 "{\"columns\":[{\"key\":\"side\",\"label\":\"Side\"},{\"key\":\"price\",\"label\":\"Price\"},{\"key\":\"size\",\"label\":\"Size\"}],\"rows\":[{\"side\":\"ask\",\"price\":18422,\"size\":120},{\"side\":\"ask\",\"price\":18421,\"size\":65},{\"side\":\"bid\",\"price\":18419,\"size\":90},{\"side\":\"bid\",\"price\":18418,\"size\":140}]}" call ui_array 0
   set ticket call ui_append 2 call ui_array 0 call ui_control 5 call ui_str 1 utf8 "trade-size" call ui_str 1 utf8 "slider" call ui_str 1 utf8 "Paper order size" call ui_json 1 utf8 "{\"min\":1,\"max\":5,\"step\":1,\"value\":1}" call ui_str 1 utf8 "size"
   set ticket call ui_append 2 ticket call ui_button 3 call ui_str 1 utf8 "paper-buy" call ui_str 1 utf8 "Paper buy" call ui_str 1 utf8 "buy"
@@ -25,10 +42,17 @@ pub render 1 context uint uint do 3 page uint summary uint ticket uint 19
   set page call ui_append 2 page call ui_label 2 call ui_str 1 utf8 "desk-footer" call ui_str 1 utf8 "All session state is synthetic and disappears when this host exits."
   ret call ui_style 2 call ui_node 5 call ui_str 1 utf8 "trading-desk" call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_json 1 utf8 "{\"theme\":\"ember\",\"windowTitle\":\"Northstar | Trading Desk\"}" page call ui_json 1 utf8 "{\"layout\":\"column\",\"gap\":12,\"padding\":16}"
 
-pub event 1 context uint uint do 12 hook uint state uint edits uint price int units int cash int quantity int tick int fills uint message uint fill uint points uint 24
+pub event 1 context uint uint do 16 hook uint state uint edits uint price int units int cash int quantity int tick int fills uint message uint fill uint points uint previous int mode uint cells uint x int 25
   set hook call ui_get 2 context call ui_str 1 utf8 "hook"
-  set state call ui_seed 2 call ui_get 2 context call ui_str 1 utf8 "state" call ui_json 1 utf8 "{\"price\":18420,\"units\":0,\"cash\":100000,\"quantity\":1,\"tick\":0,\"fills\":[],\"points\":[18400,18412,18404,18424,18418,18420]}"
+  set state call ui_seed 2 call ui_get 2 context call ui_str 1 utf8 "state" call session_seed 0
   set edits call ui_array 0
+  if call ui_same 2 hook call ui_str 1 utf8 "chart-mode" 5
+    set mode call ui_get 2 context call ui_str 1 utf8 "value"
+    if eq false or or or or or or or or call ui_same 2 mode call ui_str 1 utf8 "line" call ui_same 2 mode call ui_str 1 utf8 "candlestick" call ui_same 2 mode call ui_str 1 utf8 "ohlc" call ui_same 2 mode call ui_str 1 utf8 "bar" call ui_same 2 mode call ui_str 1 utf8 "volume" call ui_same 2 mode call ui_str 1 utf8 "area" call ui_same 2 mode call ui_str 1 utf8 "scatter" call ui_same 2 mode call ui_str 1 utf8 "heatmap" call ui_same 2 mode call ui_str 1 utf8 "multi_line" 1 ret call ui_result 2 state edits 0
+    set edits call ui_append 2 edits call ui_event_value 2 context call ui_str 1 utf8 "value"
+    set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "price-chart" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "merge_props" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "chart_type" mode
+    ret call ui_result 2 state edits
+  0
   set price call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "price"
   set units call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "units"
   set cash call ui_num 1 call ui_get 2 state call ui_str 1 utf8 "cash"
@@ -44,10 +68,20 @@ pub event 1 context uint uint do 12 hook uint state uint edits uint price int un
     set message call ui_str 1 utf8 "Paper order size updated."
     set edits call ui_append 2 edits call ui_event_value 2 context call ui_str 1 utf8 "value"
   0
-  if call ui_same 2 hook call ui_str 1 utf8 "tick" 4
+  if call ui_same 2 hook call ui_str 1 utf8 "tick" 14
+    set previous price
     set tick add tick 1
+    set x add tick 5
     set price add price sub rem mul tick 17 31 15
     set points call ui_window 3 points call ui_int 1 price 64
+    set state call ui_put 3 state call ui_str 1 utf8 "bars" call ui_window 3 call ui_get 2 state call ui_str 1 utf8 "bars" call candle 3 x previous price 12
+    set state call ui_put 3 state call ui_str 1 utf8 "means" call ui_window 3 call ui_get 2 state call ui_str 1 utf8 "means" call ui_int 1 div add previous price 2 64
+    set cells call ui_get 2 state call ui_str 1 utf8 "cells"
+    set cells call ui_window 3 cells call depth_cell 2 x 0 24
+    set cells call ui_window 3 cells call depth_cell 2 x 1 24
+    set cells call ui_window 3 cells call depth_cell 2 x 2 24
+    set state call ui_put 3 state call ui_str 1 utf8 "cells" cells
+    set state call ui_put 3 state call ui_str 1 utf8 "points" points
     set message call ui_str 1 utf8 "Synthetic quote advanced; no network request."
   0
   if or call ui_same 2 hook call ui_str 1 utf8 "buy" call ui_same 2 hook call ui_str 1 utf8 "sell" 4
@@ -75,6 +109,6 @@ pub event 1 context uint uint do 12 hook uint state uint edits uint price int un
   set edits call ui_append 2 edits call quote_edit 2 call ui_str 1 utf8 "cash" cash
   set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "tick-status" call ui_cat 2 call ui_str 1 utf8 "Synthetic tick " call ui_show 1 call ui_int 1 tick
   set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "desk-status" message
-  set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "price-chart" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "props" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "points" points
+  if call ui_same 2 hook call ui_str 1 utf8 "tick" 1 set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "price-chart" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "merge_props" call chart_data 1 state 0
   set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "trade-history" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "props" call ui_put 3 call ui_json 1 utf8 "{\"columns\":[{\"key\":\"side\",\"label\":\"Side\"},{\"key\":\"units\",\"label\":\"Units\"},{\"key\":\"price\",\"label\":\"Price\"}]}" call ui_str 1 utf8 "rows" fills
   ret call ui_result 2 state edits

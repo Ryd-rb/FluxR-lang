@@ -108,6 +108,14 @@ pub fn snapshot_with_rows(
                 "props":node.props,"style":node.style,"events":node.events,
                 "children":children.get(node.id.as_str()).map(Vec::as_slice).unwrap_or(&[]),
                 "virtual_rows":node.virtual_rows});
+            if node.kind == "chart" {
+                value["chart"] = serde_json::to_value(crate::ui::chart::build(
+                    &node.props,
+                    item.rect.width,
+                    item.rect.height,
+                ))
+                .expect("bounded finite chart geometry serializes");
+            }
             value["style"]["scroll_row"] = json!(node.style.scroll_row.to_string());
             if let Some(data) = &node.virtual_rows {
                 value["virtual_rows"]["row_count"] = json!(data.row_count.to_string());
@@ -198,6 +206,13 @@ pub fn render_html(document: &Document, layout: &Layout, config: &WebConfig) -> 
             ""
         };
         match node.kind.as_str() {
+            "chart" => {
+                let chart = crate::ui::chart::build(&node.props, item.rect.width, item.rect.height);
+                html.push_str(&format!(
+                    "<figure data-node=\"{id}\"><figcaption>{label}</figcaption><p>{}</p></figure>",
+                    escape(&chart.summary)
+                ));
+            }
             "button" | "toggle" => html.push_str(&format!(
                 "<button data-node=\"{id}\" type=\"button\"{disabled}>{label}</button>"
             )),
@@ -279,6 +294,24 @@ mod tests {
         );
         assert_eq!(Theme::default().preset.as_deref(), Some("graphite"));
         assert!(Theme::from_preset("unknown").is_none());
+    }
+    #[test]
+    fn snapshot_projects_shared_chart_without_changing_retained_props() {
+        let mut root = spec("root", "page");
+        let mut child = spec("prices", "chart");
+        child.node.props = json!({"chart_type":"multi_line","series":[{"name":"a","points":[1,2]},{"name":"b","points":[3,4]}]}).as_object().unwrap().clone();
+        let expected = child.node.props.clone();
+        root.children.push(child);
+        let doc = Document::from_tree(root).unwrap();
+        let frame = layout(&doc, Rect::new(0.0, 0.0, 400.0, 300.0)).unwrap();
+        let view = snapshot(&doc, &frame, &WebConfig::default());
+        assert_eq!(view["nodes"]["prices"]["props"], json!(expected));
+        let chart: crate::ui::chart::Chart =
+            serde_json::from_value(view["nodes"]["prices"]["chart"].clone()).unwrap();
+        assert_eq!(chart.sampled_points, 4);
+        assert_eq!(chart.series, vec!["a", "b"]);
+        assert!(chart.summary.contains("2 series"));
+        assert!(render_html(&doc, &frame, &WebConfig::default()).contains("2 series"));
     }
     #[test]
     fn static_export_escapes_text_and_uses_labelled_native_controls() {

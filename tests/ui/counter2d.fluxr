@@ -1,0 +1,15 @@
+fluxr 1
+rec State 1 value int
+rec Input 21 dt float width float height float mouse_x float mouse_y float left_x float left_y float right_x float right_y float up bool down bool left bool right bool mouse_down bool space bool shift bool pad_a bool pad_b bool right_trigger bool left_trigger bool mouse_active bool
+rec Stroke 6 x float y float x2 float y2 float width float color int
+rec Radius 4 x float y float radius float color int
+rec Tri 7 x float y float x2 float y2 float x3 float y3 float color int
+rec Label 5 x float y float size float text list uint color int
+enum Draw 6 Clear int Line record Stroke Circle record Radius Disc record Radius Triangle record Tri Text record Label
+pub render 1 ctx uint uint ret call ui_json 1 utf8 "{\"node\":{\"id\":\"counter\",\"kind\":\"button\",\"events\":{\"click\":\"increment\"}}}"
+pub game_init 0 record State ret new State 1 0
+pub game_step 2 s record State input record Input record State ret s
+pub game_draw 2 s record State input record Input list enum Draw ret list enum Draw 1 wrap Draw Clear 0
+pub game_ui_key 1 s record State int ret field s value
+pub game_action 2 s record State ctx uint record State ret new State 1 add field s value 1
+pub game_ui 1 s record State uint ret call ui_append 2 call ui_array 0 call ui_update 2 call ui_str 1 utf8 "counter" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "text" call ui_show 1 call ui_int 1 field s value

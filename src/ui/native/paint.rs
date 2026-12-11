@@ -15,6 +15,7 @@ struct Ink {
     on: Color,
     up: Color,
     down: Color,
+    font_size: Option<f32>,
 }
 
 fn hex(s: &str) -> Option<Color> {
@@ -57,6 +58,7 @@ impl Ink {
             on: c(p.on_accent),
             up: c(p.positive),
             down: c(p.negative),
+            font_size: None,
         };
         if t.preset.is_none() {
             ink.accent = c(&t.accent);
@@ -66,6 +68,9 @@ impl Ink {
     }
     fn override_node(mut self, n: &Node) -> Self {
         if let Some(a) = n.props.get("appearance") {
+            if let Some(size) = a.get("font_size").and_then(Value::as_f64) {
+                self.font_size = Some(size.clamp(8.0, 72.0) as f32);
+            }
             let read = |k: &str| a.get(k).and_then(Value::as_str).and_then(hex);
             if let Some(c) = read("surface") {
                 self.surface = c;
@@ -92,6 +97,7 @@ enum Mark {
     Box(Bounds, Color, f32),
     Line(f32, f32, f32, f32, f32, Color),
     Dot(f32, f32, f32, Color),
+    Triangle([Vec2; 3], Color),
     Text {
         bounds: Bounds,
         text: String,
@@ -236,6 +242,13 @@ impl Scene {
                     }
                 }
             }
+            if let Some(font_size) = p.font_size {
+                for mark in marks.iter_mut().chain(&mut data) {
+                    if let Mark::Text { size, .. } = mark {
+                        *size = font_size;
+                    }
+                }
+            }
             layers.push(Layer {
                 id: item.id.clone(),
                 clip: item.clip,
@@ -257,30 +270,7 @@ impl Scene {
 
     pub fn draw(&self, title: &str, font: Option<&Font>, pointer: (f32, f32), focus: Option<&str>) {
         clear_background(self.ink.bg);
-        let hover = self.layout.hit_test(pointer.0, pointer.1);
-        for layer in &self.layers {
-            if layer.marks.is_empty() && layer.data.is_empty() && !layer.interactive {
-                continue;
-            }
-            clip(Some(layer.clip));
-            for mark in &layer.marks {
-                draw_mark(mark, font, layer.clip);
-            }
-            if !layer.data_clip.is_empty() {
-                clip(Some(layer.data_clip));
-                for mark in &layer.data {
-                    draw_mark(mark, font, layer.data_clip);
-                }
-                clip(Some(layer.clip));
-            }
-            if layer.interactive
-                && (hover == Some(layer.id.as_str()) || focus == Some(layer.id.as_str()))
-            {
-                let r = inset(layer.rect, 1.0);
-                draw_rectangle_lines(r.x, r.y, r.width, r.height, 2.0, self.ink.accent);
-            }
-        }
-        clip(None);
+        self.draw_layers(font, Some(pointer), focus);
         let w = self.layout.viewport.width;
         draw_rectangle(0.0, 0.0, w, TOOLBAR, self.ink.surface);
         draw_line(0.0, TOOLBAR - 1.0, w, TOOLBAR - 1.0, 1.0, self.ink.border);
@@ -309,6 +299,40 @@ impl Scene {
                 font,
             );
         }
+    }
+    pub(super) fn background(&self) -> Color {
+        self.ink.bg
+    }
+    pub(super) fn draw_layers(
+        &self,
+        font: Option<&Font>,
+        pointer: Option<(f32, f32)>,
+        focus: Option<&str>,
+    ) {
+        let hover = pointer.and_then(|(x, y)| self.layout.hit_test(x, y));
+        for layer in &self.layers {
+            if layer.marks.is_empty() && layer.data.is_empty() && !layer.interactive {
+                continue;
+            }
+            clip(Some(layer.clip));
+            for mark in &layer.marks {
+                draw_mark(mark, font, layer.clip);
+            }
+            if !layer.data.is_empty() && !layer.data_clip.is_empty() {
+                clip(Some(layer.data_clip));
+                for mark in &layer.data {
+                    draw_mark(mark, font, layer.data_clip);
+                }
+                clip(Some(layer.clip));
+            }
+            if layer.interactive
+                && (hover == Some(layer.id.as_str()) || focus == Some(layer.id.as_str()))
+            {
+                let r = inset(layer.rect, 1.0);
+                draw_rectangle_lines(r.x, r.y, r.width, r.height, 2.0, self.ink.accent);
+            }
+        }
+        clip(None);
     }
 }
 
@@ -433,17 +457,11 @@ fn widget(m: &mut Vec<Mark>, n: &Node, r: Bounds, p: Ink, rad: f32, density: f32
                 m.push(Mark::Dot(bar.x + bar.width * t, bar.y + 2.5, 6.0, p.accent));
             }
         }
-        "inventory" => {
+        "inventory" | "toggle_group" => {
             label(m, band(r, 6.0, 0.0, 21.0), text, 15.0, p.muted);
             if let Some(opts) = n.props.get("options").and_then(Value::as_array) {
-                let w = (r.width - 12.0).max(0.0) / opts.len().max(1) as f32;
                 for (i, opt) in opts.iter().enumerate() {
-                    let cell = Bounds::new(
-                        r.x + 6.0 + i as f32 * w,
-                        r.y + 23.0,
-                        (w - 4.0).max(0.0),
-                        (r.height - 26.0).max(0.0),
-                    );
+                    let cell = super::option_bounds(r, opts.len(), i);
                     let active = Some(opt.get("value").unwrap_or(opt)) == n.props.get("value");
                     m.push(Mark::Box(
                         cell,
@@ -472,7 +490,8 @@ fn widget(m: &mut Vec<Mark>, n: &Node, r: Bounds, p: Ink, rad: f32, density: f32
                 p.muted,
             );
         }
-        "chart" | "minimap" => {
+        "chart" => paint_chart(m, n, r, p, rad),
+        "minimap" => {
             panel(m, r, p, rad);
             label(m, band(r, 12.0, 4.0, 27.0), text, 17.0, p.text);
             let plot = band(r, 16.0, 34.0, r.height - 44.0);
@@ -485,50 +504,26 @@ fn widget(m: &mut Vec<Mark>, n: &Node, r: Bounds, p: Ink, rad: f32, density: f32
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            if n.kind == "minimap" {
-                for i in 0..=8 {
-                    let x = plot.x + plot.width * i as f32 / 8.0;
-                    m.push(Mark::Line(
-                        x,
-                        plot.y,
-                        x,
-                        plot.y + plot.height,
-                        1.0,
-                        p.border,
-                    ));
-                }
-                for pt in points {
-                    if let (Some(x), Some(y)) = (
-                        pt.get("x").and_then(Value::as_f64),
-                        pt.get("y").and_then(Value::as_f64),
-                    ) {
-                        let x = plot.x + plot.width * (x as f32 / 100.0).clamp(0.0, 1.0);
-                        let y = plot.y + plot.height * (y as f32 / 100.0).clamp(0.0, 1.0);
-                        m.push(Mark::Dot(x, y, 5.0, p.accent));
-                        m.push(Mark::Dot(x, y, 2.0, p.on));
-                    }
-                }
-            } else {
-                let numbers: Vec<_> = points.iter().filter_map(Value::as_f64).collect();
-                let min = numbers.iter().copied().fold(f64::INFINITY, f64::min);
-                let max = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let mut prev = None;
-                for (i, v) in numbers.iter().enumerate() {
-                    let x = plot.x
-                        + plot.width * i as f32 / (numbers.len().saturating_sub(1)).max(1) as f32;
-                    let t = if max == min {
-                        0.5
-                    } else {
-                        ((v - min) / (max - min)) as f32
-                    };
-                    let y = plot.y + plot.height * (1.0 - t);
-                    if let Some((a, b)) = prev {
-                        m.push(Mark::Line(a, b, x, y, 2.5, p.accent));
-                    }
-                    prev = Some((x, y));
-                }
-                if let Some((x, y)) = prev {
-                    m.push(Mark::Dot(x, y, 3.5, p.accent));
+            for i in 0..=8 {
+                let x = plot.x + plot.width * i as f32 / 8.0;
+                m.push(Mark::Line(
+                    x,
+                    plot.y,
+                    x,
+                    plot.y + plot.height,
+                    1.0,
+                    p.border,
+                ));
+            }
+            for pt in points {
+                if let (Some(x), Some(y)) = (
+                    pt.get("x").and_then(Value::as_f64),
+                    pt.get("y").and_then(Value::as_f64),
+                ) {
+                    let x = plot.x + plot.width * (x as f32 / 100.0).clamp(0.0, 1.0);
+                    let y = plot.y + plot.height * (y as f32 / 100.0).clamp(0.0, 1.0);
+                    m.push(Mark::Dot(x, y, 5.0, p.accent));
+                    m.push(Mark::Dot(x, y, 2.0, p.on));
                 }
             }
         }
@@ -570,6 +565,103 @@ fn widget(m: &mut Vec<Mark>, n: &Node, r: Bounds, p: Ink, rad: f32, density: f32
         }
     }
 }
+fn paint_chart(m: &mut Vec<Mark>, n: &Node, r: Bounds, p: Ink, radius: f32) {
+    use crate::ui::chart::{self, Primitive};
+    panel(m, r, p, radius);
+    label(m, band(r, 12.0, 4.0, 24.0), &n.text, 17.0, p.text);
+    let plot = band(r, 16.0, 32.0, r.height - 61.0);
+    if plot.is_empty() {
+        return;
+    }
+    let chart = chart::build(&n.props, r.width, r.height);
+    for i in 0..=3 {
+        rule(m, plot, plot.y + plot.height * i as f32 / 3.0, p.border);
+    }
+    let point = |[x, y]: [f32; 2]| vec2(plot.x + x * plot.width, plot.y + y * plot.height);
+    let palette = [p.accent, p.up, p.down]
+        .into_iter()
+        .chain(
+            chart::EXTRA_COLORS
+                .iter()
+                .map(|s| hex(s).unwrap_or(p.accent)),
+        )
+        .collect::<Vec<_>>();
+    let color = |index: u8, opacity: f32| {
+        let mut c = palette[index as usize % palette.len()];
+        c.a *= opacity;
+        c
+    };
+    for mark in chart.primitives {
+        match mark {
+            Primitive::Path {
+                points, color: c, ..
+            } => {
+                for pair in points.windows(2) {
+                    let a = point(pair[0]);
+                    let b = point(pair[1]);
+                    m.push(Mark::Line(a.x, a.y, b.x, b.y, 1.8, color(c, 1.0)));
+                }
+            }
+            Primitive::Rect {
+                x,
+                y,
+                width,
+                height,
+                color: c,
+                opacity,
+            } => {
+                let v = point([x, y]);
+                m.push(Mark::Box(
+                    Bounds::new(v.x, v.y, width * plot.width, height * plot.height),
+                    color(c, opacity),
+                    0.0,
+                ));
+            }
+            Primitive::Triangle {
+                points,
+                color: c,
+                opacity,
+            } => m.push(Mark::Triangle(points.map(point), color(c, opacity))),
+            Primitive::Dot {
+                x,
+                y,
+                radius,
+                color: c,
+            } => {
+                let v = point([x, y]);
+                m.push(Mark::Dot(
+                    v.x,
+                    v.y,
+                    radius * plot.width.min(plot.height),
+                    color(c, 1.0),
+                ));
+            }
+        }
+    }
+    let footer = band(r, 12.0, r.height - 25.0, 20.0);
+    if chart.series.len() > 1 {
+        let w = footer.width / chart.series.len() as f32;
+        for (i, name) in chart.series.into_iter().enumerate() {
+            let x = footer.x + w * i as f32;
+            m.push(Mark::Dot(
+                x + 4.0,
+                footer.y + 10.0,
+                3.0,
+                color(i as u8, 1.0),
+            ));
+            label(
+                m,
+                Bounds::new(x + 13.0, footer.y, (w - 15.0).max(0.0), 20.0),
+                name,
+                13.0,
+                p.muted,
+            );
+        }
+    } else {
+        label(m, footer, chart.summary, 13.0, p.muted);
+    }
+}
+
 fn cells(m: &mut Vec<Mark>, r: Bounds, columns: &[Value], row: Option<&Value>, p: Ink) {
     let width = r.width / columns.len().max(1) as f32;
     for (i, col) in columns.iter().enumerate() {
@@ -603,7 +695,7 @@ fn cells(m: &mut Vec<Mark>, r: Bounds, columns: &[Value], row: Option<&Value>, p
     }
 }
 
-fn clip(r: Option<Bounds>) {
+pub(super) fn clip(r: Option<Bounds>) {
     let dpi = screen_dpi_scale();
     // Macroquad queues each draw with its current physical-pixel scissor.
     unsafe {
@@ -652,6 +744,7 @@ fn draw_string(s: &str, x: f32, y: f32, size: f32, color: Color, font: Option<&F
 fn draw_mark(mark: &Mark, font: Option<&Font>, parent: Bounds) {
     match mark {
         Mark::Box(r, c, rad) => fill(*r, *c, *rad),
+        Mark::Triangle([a, b, c], ink) => draw_triangle(*a, *b, *c, *ink),
 
         Mark::Dot(x, y, r, c) => draw_circle(*x, *y, *r, *c),
         Mark::Line(x, y, xx, yy, w, c) => draw_line(*x, *y, *xx, *yy, *w, *c),
@@ -790,6 +883,24 @@ mod tests {
             2
         );
         assert!(final_scene.controls.iter().any(|id| id == "paper-sell"));
+    }
+
+    #[test]
+    fn text_metrics_inherit_from_parents_and_accept_an_explicit_heading_size() {
+        let source = r#"fluxr 1
+pub render 1 ctx uint uint ret call ui_json 1 utf8 "{\"node\":{\"id\":\"root\",\"kind\":\"column\",\"props\":{\"appearance\":{\"font_size\":12}}},\"children\":[{\"node\":{\"id\":\"body\",\"kind\":\"button\",\"text\":\"Action\"}},{\"node\":{\"id\":\"title\",\"kind\":\"heading\",\"text\":\"Title\",\"props\":{\"appearance\":{\"font_size\":14}}}}]}"
+"#;
+        let ui = LiveUi::from_source(source).unwrap();
+        let scene = render(&ui);
+        for (id, expected) in [("body", 12.0), ("title", 14.0)] {
+            let layer = scene.layers.iter().find(|l| l.id == id).unwrap();
+            assert!(
+                layer
+                    .marks
+                    .iter()
+                    .any(|m| matches!(m, Mark::Text { size, .. } if *size == expected))
+            );
+        }
     }
 
     #[test]

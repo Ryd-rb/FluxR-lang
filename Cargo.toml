@@ -35,6 +35,16 @@ path = "benchmarks/ui/retained.rs"
 harness = false
 
 [[bench]]
+name = "ui_scroll"
+path = "benchmarks/ui/scroll.rs"
+harness = false
+
+[[bench]]
+name = "ui_simulation"
+path = "benchmarks/ui/simulation.rs"
+harness = false
+
+[[bench]]
 name = "ui_checked_event"
 path = "benchmarks/ui/checked_event.rs"
 harness = false

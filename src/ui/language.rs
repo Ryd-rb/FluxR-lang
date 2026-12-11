@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 pub const UI_STDLIB: &str = include_str!("stdlib.fluxr");
 pub const MAX_SOURCE_BYTES: usize = 65_536;
+pub const MAX_APPLICATION_SOURCE_BYTES: usize = 131_072;
 const MAX_VALUE_BYTES: usize = 262_144;
 const MAX_VALUE_CELLS: usize = 32_768;
 const MAX_ARENA_BYTES: usize = 4 * 1024 * 1024;
@@ -24,7 +25,19 @@ pub struct CheckedUiProgram {
 
 impl CheckedUiProgram {
     pub fn compile(source: &str) -> Result<Self> {
-        ensure!(source.len() <= MAX_SOURCE_BYTES, "UI source exceeds 64 KiB");
+        Self::compile_bounded(source, MAX_SOURCE_BYTES)
+    }
+
+    pub(super) fn compile_application(source: &str) -> Result<Self> {
+        Self::compile_bounded(source, MAX_APPLICATION_SOURCE_BYTES)
+    }
+
+    fn compile_bounded(source: &str, limit: usize) -> Result<Self> {
+        ensure!(
+            source.len() <= limit,
+            "UI source exceeds {} KiB",
+            limit / 1024
+        );
         let document = SourceDocument::parse_named("ui.fluxr", source)?;
         ensure!(
             !document.has_native_items(),
@@ -90,6 +103,45 @@ impl CheckedUiProgram {
             "UI event edits must be an array"
         );
         Ok(result)
+    }
+
+    pub(super) fn signatures(&self) -> &std::collections::BTreeMap<String, (Vec<Type>, Type)> {
+        self.module.export_signatures()
+    }
+
+    fn game_call(&mut self, name: &str, args: &[Vm], host: &UiHost) -> Result<Vm> {
+        Ok(self.module.run_with_host(
+            Invocation {
+                export: name,
+                inputs: &[],
+                arguments: args,
+                limits: Limits {
+                    instructions: 1_000_000,
+                    cells: 1_000_000,
+                    frames: 128,
+                },
+            },
+            &mut self.workspace,
+            host,
+        )?)
+    }
+    pub(super) fn run_typed(&mut self, name: &str, args: &[Vm]) -> Result<Vm> {
+        self.game_call(name, args, &UiHost(Mutex::new(Arena::default())))
+    }
+    pub(super) fn run_json_result(&mut self, name: &str, args: &[Vm]) -> Result<Value> {
+        let host = UiHost(Mutex::new(Arena::default()));
+        let val = self.game_call(name, args, &host)?;
+        Ok(host
+            .0
+            .into_inner()
+            .map_err(|_| anyhow::anyhow!("UI arena poisoned"))?
+            .get(&val)?
+            .clone())
+    }
+    pub(super) fn run_action(&mut self, state: Vm, context: Value) -> Result<Vm> {
+        let mut arena = Arena::default();
+        let ctx = arena.push(context)?;
+        self.game_call("game_action", &[state, ctx], &UiHost(Mutex::new(arena)))
     }
 
     fn invoke(&mut self, export: &str, context: Value) -> Result<Value> {

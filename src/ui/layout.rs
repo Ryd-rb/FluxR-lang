@@ -115,6 +115,11 @@ impl std::error::Error for LayoutError {}
 /// Deterministic bounded layout, rebuilt from retained state after each revision.
 /// Coordinates are logical pixels; `clip` is intersected with every ancestor.
 pub fn layout(document: &Document, viewport: Viewport) -> Result<Layout, LayoutError> {
+    validate_viewport(viewport)?;
+    Measurements::new(document, viewport.width)?.arrange(document, viewport)
+}
+
+fn validate_viewport(viewport: Viewport) -> Result<(), LayoutError> {
     if [viewport.x, viewport.y, viewport.width, viewport.height]
         .into_iter()
         .any(|v| !v.is_finite() || v.abs() > 1.0e9)
@@ -123,204 +128,263 @@ pub fn layout(document: &Document, viewport: Viewport) -> Result<Layout, LayoutE
     {
         return Err(LayoutError::InvalidViewport);
     }
-    let (heights, widths) = measure(document, viewport.width)?;
-    let mut result = Layout {
-        revision: document.revision(),
-        viewport,
-        items: Vec::new(),
-        virtual_ranges: Vec::new(),
-        scroll_regions: Vec::new(),
-    };
-    let mut frame_rows = 0u64;
-    let mut pending = vec![(document.root_id(), viewport, viewport, 0u32)];
-    while let Some((id, slot, parent_clip, depth)) = pending.pop() {
-        let node = document
-            .node(id)
-            .ok_or_else(|| LayoutError::MissingNode(id.to_owned()))?;
-        if node.style.hidden {
-            continue;
-        }
-        let rect = Rect {
-            x: slot.x,
-            y: slot.y,
-            width: node.style.width.unwrap_or(slot.width),
-            height: node.style.height.unwrap_or(slot.height),
-        };
-        let clip = rect.intersection(parent_clip);
-        if clip.is_empty() {
-            continue;
-        }
-        if result.items.len() == MAX_LAYOUT_ITEMS {
-            return Err(LayoutError::ItemLimit);
-        }
-        result.items.push(LayoutItem {
-            id: id.to_owned(),
-            rect,
-            clip,
-            depth,
-        });
-        let padding = node.style.padding;
-        let header = header_height(node);
-        let content = Rect {
-            x: rect.x + padding,
-            y: rect.y + padding + header,
-            width: (rect.width - 2.0 * padding).max(0.0),
-            height: (rect.height - 2.0 * padding - header).max(0.0),
-        };
-        let content_clip = content.intersection(clip);
-        if content_clip.is_empty() {
-            continue;
-        }
-        let visible_children: Vec<_> = node
-            .children
-            .iter()
-            .filter_map(|id| document.node(id))
-            .filter(|n| !n.style.hidden)
-            .collect();
-        let mode = responsive_mode(node.style.layout, content.width);
-        let children_extent = if mode == LayoutMode::Column {
-            visible_children
-                .iter()
-                .map(|n| heights[n.id.as_str()] as f64)
-                .sum::<f64>()
-                + node.style.gap as f64 * visible_children.len().saturating_sub(1) as f64
-        } else {
-            visible_children
-                .iter()
-                .map(|n| heights[n.id.as_str()] as f64)
-                .fold(0.0, f64::max)
-        };
-        let mut effective_scroll = node
-            .style
-            .scroll_y
-            .min((children_extent - content.height as f64).max(0.0));
-        if let Some(data) = &node.virtual_rows {
-            let h = data.row_height as f64;
-            let covered_rows = (content.height as f64 / h).ceil() as u64;
-            let (max_row, max_offset) = if data.row_count < covered_rows {
-                (0, 0.0)
-            } else {
-                let remainder = content.height as f64 % h;
-                (
-                    data.row_count.saturating_sub(covered_rows),
-                    if remainder == 0.0 { 0.0 } else { h - remainder },
-                )
-            };
-            let requested_row = node
-                .style
-                .scroll_row
-                .saturating_add((node.style.scroll_y / h).floor() as u64);
-            let requested_offset = node.style.scroll_y % h;
-            let (scroll_row, scroll) = if requested_row > max_row
-                || (requested_row == max_row && requested_offset > max_offset)
-            {
-                (max_row, max_offset)
-            } else {
-                (requested_row, requested_offset)
-            };
-            effective_scroll = scroll;
-            result.scroll_regions.push(ScrollRegion {
-                id: id.to_owned(),
-                content_height: data.row_count as f64 * h,
-                viewport_height: content.height,
-                scroll_y: scroll,
-                max_scroll_y: max_offset,
-                scroll_row,
-                max_scroll_row: max_row,
-            });
-            let first = scroll_row.saturating_add(
-                ((content_clip.y as f64 - content.y as f64 + scroll).max(0.0) / h).floor() as u64,
-            );
-            let last = scroll_row.saturating_add(
-                ((content_clip.y as f64 + content_clip.height as f64 - content.y as f64 + scroll)
-                    .max(0.0)
-                    / h)
-                    .ceil() as u64,
-            );
-            let start = first
-                .saturating_sub(data.overscan as u64)
-                .min(data.row_count);
-            let desired_end = last
-                .saturating_add(data.overscan as u64)
-                .min(data.row_count);
-            let end = desired_end.min(start.saturating_add(MAX_VISIBLE_ROWS));
-            frame_rows += end - start;
-            if frame_rows > MAX_FRAME_ROWS {
-                return Err(LayoutError::VirtualRowLimit);
-            }
-            result.virtual_ranges.push(VirtualRange {
-                id: id.to_owned(),
-                start,
-                end,
-                row_height: data.row_height,
-                total_rows: data.row_count,
-                offset_y: (content.y as f64 + (start as i128 - scroll_row as i128) as f64 * h
-                    - scroll)
-                    .clamp(-(f32::MAX as f64), f32::MAX as f64) as f32,
-                truncated: end < desired_end,
-            });
-        } else if children_extent > content.height as f64 || node.style.scroll_y > 0.0 {
-            result.scroll_regions.push(ScrollRegion {
-                id: id.to_owned(),
-                content_height: children_extent,
-                viewport_height: content.height,
-                scroll_y: effective_scroll,
-                max_scroll_y: (children_extent - content.height as f64).max(0.0),
-                scroll_row: 0,
-                max_scroll_row: 0,
-            });
-        }
-        let mut children = Vec::with_capacity(node.children.len().min(1024));
-        let mut cursor = 0.0f64;
-        for child_id in &node.children {
-            let child = document
-                .node(child_id)
-                .ok_or_else(|| LayoutError::MissingNode(child_id.clone()))?;
-            if child.style.hidden {
+    Ok(())
+}
+
+#[derive(Default)]
+struct Children {
+    slots: Vec<ChildSlot>,
+    extent: f64,
+}
+
+struct ChildSlot {
+    index: usize,
+    start: f64,
+    width: f32,
+    height: f32,
+}
+
+/// Intrinsic sizes and sibling offsets depend on width and document geometry.
+/// Logical scrolling only changes placement and clipping.
+pub(super) struct Measurements {
+    pub width: f32,
+    parents: std::collections::HashMap<String, Children>,
+}
+
+impl Measurements {
+    pub fn new(document: &Document, width: f32) -> Result<Self, LayoutError> {
+        validate_viewport(Rect::new(0.0, 0.0, width, 0.0))?;
+        let (heights, widths) = measure(document, width)?;
+        let mut parents = std::collections::HashMap::new();
+        for (&id, &node_width) in &widths {
+            let n = document.node(id).expect("measured node");
+            if n.children.is_empty() {
                 continue;
             }
-            let child_slot = match mode {
+            let mode = responsive_mode(
+                n.style.layout,
+                (node_width - 2.0 * n.style.padding).max(0.0),
+            );
+            let mut children = Children::default();
+            let mut cursor = 0.0;
+            for (index, key) in n.children.iter().enumerate() {
+                let Some(&h) = heights.get(key.as_str()) else {
+                    continue;
+                };
+                let w = widths[key.as_str()];
+                children.slots.push(ChildSlot {
+                    index,
+                    start: cursor,
+                    width: w,
+                    height: h,
+                });
+                match mode {
+                    LayoutMode::Column => {
+                        children.extent = cursor + h as f64;
+                        cursor = children.extent + n.style.gap as f64;
+                    }
+                    LayoutMode::Row => {
+                        children.extent = children.extent.max(h as f64);
+                        cursor += w as f64 + n.style.gap as f64;
+                    }
+                    LayoutMode::Overlay => children.extent = children.extent.max(h as f64),
+                }
+            }
+            parents.insert(id.to_owned(), children);
+        }
+        Ok(Self { width, parents })
+    }
+    pub fn arrange(&self, document: &Document, viewport: Viewport) -> Result<Layout, LayoutError> {
+        validate_viewport(viewport)?;
+        let mut result = Layout {
+            revision: document.revision(),
+            viewport,
+            items: Vec::new(),
+            virtual_ranges: Vec::new(),
+            scroll_regions: Vec::new(),
+        };
+        let mut frame_rows = 0u64;
+        let mut pending = vec![(document.root_id(), viewport, viewport, 0u32)];
+        while let Some((id, slot, parent_clip, depth)) = pending.pop() {
+            let node = document
+                .node(id)
+                .ok_or_else(|| LayoutError::MissingNode(id.to_owned()))?;
+            if node.style.hidden {
+                continue;
+            }
+            let rect = Rect {
+                x: slot.x,
+                y: slot.y,
+                width: node.style.width.unwrap_or(slot.width),
+                height: node.style.height.unwrap_or(slot.height),
+            };
+            let clip = rect.intersection(parent_clip);
+            if clip.is_empty() {
+                continue;
+            }
+            if result.items.len() == MAX_LAYOUT_ITEMS {
+                return Err(LayoutError::ItemLimit);
+            }
+            result.items.push(LayoutItem {
+                id: id.to_owned(),
+                rect,
+                clip,
+                depth,
+            });
+            let padding = node.style.padding;
+            let header = header_height(node);
+            let content = Rect {
+                x: rect.x + padding,
+                y: rect.y + padding + header,
+                width: (rect.width - 2.0 * padding).max(0.0),
+                height: (rect.height - 2.0 * padding - header).max(0.0),
+            };
+            let content_clip = content.intersection(clip);
+            if content_clip.is_empty() {
+                continue;
+            }
+            let children = self.parents.get(id);
+            let mode = responsive_mode(node.style.layout, content.width);
+            let children_extent = children.map_or(0.0, |c| c.extent);
+            let mut effective_scroll = node
+                .style
+                .scroll_y
+                .min((children_extent - content.height as f64).max(0.0));
+            if let Some(data) = &node.virtual_rows {
+                let h = data.row_height as f64;
+                let covered_rows = (content.height as f64 / h).ceil() as u64;
+                let (max_row, max_offset) = if data.row_count < covered_rows {
+                    (0, 0.0)
+                } else {
+                    let remainder = content.height as f64 % h;
+                    (
+                        data.row_count.saturating_sub(covered_rows),
+                        if remainder == 0.0 { 0.0 } else { h - remainder },
+                    )
+                };
+                let requested_row = node
+                    .style
+                    .scroll_row
+                    .saturating_add((node.style.scroll_y / h).floor() as u64);
+                let requested_offset = node.style.scroll_y % h;
+                let (scroll_row, scroll) = if requested_row > max_row
+                    || (requested_row == max_row && requested_offset > max_offset)
+                {
+                    (max_row, max_offset)
+                } else {
+                    (requested_row, requested_offset)
+                };
+                effective_scroll = scroll;
+                result.scroll_regions.push(ScrollRegion {
+                    id: id.to_owned(),
+                    content_height: data.row_count as f64 * h,
+                    viewport_height: content.height,
+                    scroll_y: scroll,
+                    max_scroll_y: max_offset,
+                    scroll_row,
+                    max_scroll_row: max_row,
+                });
+                let first = scroll_row.saturating_add(
+                    ((content_clip.y as f64 - content.y as f64 + scroll).max(0.0) / h).floor()
+                        as u64,
+                );
+                let last = scroll_row.saturating_add(
+                    ((content_clip.y as f64 + content_clip.height as f64 - content.y as f64
+                        + scroll)
+                        .max(0.0)
+                        / h)
+                        .ceil() as u64,
+                );
+                let start = first
+                    .saturating_sub(data.overscan as u64)
+                    .min(data.row_count);
+                let desired_end = last
+                    .saturating_add(data.overscan as u64)
+                    .min(data.row_count);
+                let end = desired_end.min(start.saturating_add(MAX_VISIBLE_ROWS));
+                frame_rows += end - start;
+                if frame_rows > MAX_FRAME_ROWS {
+                    return Err(LayoutError::VirtualRowLimit);
+                }
+                result.virtual_ranges.push(VirtualRange {
+                    id: id.to_owned(),
+                    start,
+                    end,
+                    row_height: data.row_height,
+                    total_rows: data.row_count,
+                    offset_y: (content.y as f64 + (start as i128 - scroll_row as i128) as f64 * h
+                        - scroll)
+                        .clamp(-(f32::MAX as f64), f32::MAX as f64)
+                        as f32,
+                    truncated: end < desired_end,
+                });
+            } else if children_extent > content.height as f64 || node.style.scroll_y > 0.0 {
+                result.scroll_regions.push(ScrollRegion {
+                    id: id.to_owned(),
+                    content_height: children_extent,
+                    viewport_height: content.height,
+                    scroll_y: effective_scroll,
+                    max_scroll_y: (children_extent - content.height as f64).max(0.0),
+                    scroll_row: 0,
+                    max_scroll_row: 0,
+                });
+            }
+            let Some(children) = children else {
+                continue;
+            };
+            let slots = &children.slots;
+            // Only column and row siblings have sorted, disjoint axis intervals.
+            let visible = match mode {
                 LayoutMode::Column => {
-                    let h = heights[child_id.as_str()];
-                    let slot = Rect::new(
-                        content.x,
-                        (content.y as f64 + cursor - effective_scroll) as f32,
-                        content.width,
-                        h,
-                    );
-                    cursor += h as f64 + node.style.gap as f64;
-                    slot
+                    let y = |s: &ChildSlot| (content.y as f64 + s.start - effective_scroll) as f32;
+                    let start = slots.partition_point(|s| {
+                        y(s) as f64 + s.height as f64 <= content_clip.y as f64
+                    });
+                    let end = slots.partition_point(|s| {
+                        (y(s) as f64) < content_clip.y as f64 + content_clip.height as f64
+                    });
+                    &slots[start.min(end)..end]
                 }
                 LayoutMode::Row => {
-                    let w = widths[child_id.as_str()];
-                    let slot = Rect::new(
-                        (content.x as f64 + cursor) as f32,
-                        (content.y as f64 - effective_scroll) as f32,
-                        w,
-                        heights[child_id.as_str()],
-                    );
-                    cursor += w as f64 + node.style.gap as f64;
-                    slot
+                    let x = |s: &ChildSlot| (content.x as f64 + s.start) as f32;
+                    let start = slots
+                        .partition_point(|s| x(s) as f64 + s.width as f64 <= content_clip.x as f64);
+                    let end = slots.partition_point(|s| {
+                        (x(s) as f64) < content_clip.x as f64 + content_clip.width as f64
+                    });
+                    &slots[start.min(end)..end]
                 }
-                LayoutMode::Overlay => Rect::new(
-                    content.x,
-                    (content.y as f64 - effective_scroll) as f32,
-                    content.width,
-                    content.height.max(heights[child_id.as_str()]),
-                ),
+                LayoutMode::Overlay => slots.as_slice(),
             };
-            if !child_slot.intersection(content_clip).is_empty() {
-                children.push((
-                    child_id.as_str(),
-                    child_slot,
-                    content_clip,
-                    depth.saturating_add(1),
-                ));
+            for s in visible.iter().rev() {
+                let key = &node.children[s.index];
+                let slot = match mode {
+                    LayoutMode::Column => Rect::new(
+                        content.x,
+                        (content.y as f64 + s.start - effective_scroll) as f32,
+                        content.width,
+                        s.height,
+                    ),
+                    LayoutMode::Row => Rect::new(
+                        (content.x as f64 + s.start) as f32,
+                        (content.y as f64 - effective_scroll) as f32,
+                        s.width,
+                        s.height,
+                    ),
+                    LayoutMode::Overlay => Rect::new(
+                        content.x,
+                        (content.y as f64 - effective_scroll) as f32,
+                        content.width,
+                        content.height.max(s.height),
+                    ),
+                };
+                if !slot.intersection(content_clip).is_empty() {
+                    pending.push((key.as_str(), slot, content_clip, depth.saturating_add(1)));
+                }
             }
         }
-        pending.extend(children.into_iter().rev());
+        Ok(result)
     }
-    Ok(result)
 }
 
 fn responsive_mode(mode: LayoutMode, width: f32) -> LayoutMode {

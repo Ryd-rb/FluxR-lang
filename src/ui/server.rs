@@ -49,12 +49,16 @@ pub(super) fn load_application(args: &[String], command: &str) -> Result<(LiveUi
         .parse()
         .context("port must be 0..65535")?;
     let mut source = String::new();
-    let limit = crate::ui::language::MAX_SOURCE_BYTES;
+    let limit = crate::ui::language::MAX_APPLICATION_SOURCE_BYTES;
     std::fs::File::open(path)
         .with_context(|| format!("open {path}"))?
         .take(limit as u64 + 1)
         .read_to_string(&mut source)?;
-    ensure!(source.len() <= limit, "UI source exceeds 64 KiB");
+    ensure!(
+        source.len() <= limit,
+        "application source exceeds {} KiB",
+        limit / 1024
+    );
     let ui = LiveUi::from_source(&source)?;
     Ok((ui, port))
 }

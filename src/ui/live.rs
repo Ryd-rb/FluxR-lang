@@ -1,4 +1,5 @@
 //! A running UI, shared by the browser, embedded hosts and agent tools.
+pub mod game;
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -9,7 +10,6 @@ use crate::ui::{
     ChangeSet, Document, Edit, EditBatch, Layout, NodePatch, NodeSpec, Rect,
     catalog::Registry,
     language::CheckedUiProgram,
-    layout,
     web::{self, Theme, WebConfig},
 };
 
@@ -24,11 +24,17 @@ struct Binding {
 
 impl Binding {
     fn new(source: &str) -> Result<Self> {
-        Ok(Self {
-            program: CheckedUiProgram::compile(source)?,
+        Ok(Self::with_program(
+            source,
+            CheckedUiProgram::compile(source)?,
+        ))
+    }
+    fn with_program(source: &str, program: CheckedUiProgram) -> Self {
+        Self {
+            program,
             source: source.into(),
             state: Value::Null,
-        })
+        }
     }
     fn render(&mut self, context: Value) -> Result<NodeSpec> {
         serde_json::from_value(self.program.render(context)?)
@@ -84,19 +90,22 @@ pub struct UiEvent {
 
 pub struct LiveUi {
     doc: Document,
+    game: Option<game::GameState>,
     bindings: BTreeMap<String, Binding>,
     templates: BTreeMap<String, String>,
     catalog: Registry,
     config: WebConfig,
     provider: Option<Box<RowProvider>>,
     last_layout: Option<Layout>,
+    measurements: Option<crate::ui::layout::Measurements>,
     #[cfg(all(feature = "ui-server", not(target_arch = "wasm32")))]
     changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl LiveUi {
     pub fn from_source(source: &str) -> Result<Self> {
-        let mut binding = Binding::new(source)?;
+        let mut binding =
+            Binding::with_program(source, CheckedUiProgram::compile_application(source)?);
         let tree = binding.render(Value::Null)?;
         let root = tree.node.id.clone();
         let mut config = WebConfig::default();
@@ -114,12 +123,14 @@ impl LiveUi {
         }
         Ok(Self {
             doc: Document::from_tree(tree)?,
+            game: None,
             bindings: BTreeMap::from([(root, binding)]),
             templates: BTreeMap::new(),
             catalog: Registry::default(),
             config,
             provider: None,
             last_layout: None,
+            measurements: None,
             #[cfg(all(feature = "ui-server", not(target_arch = "wasm32")))]
             changes: tokio::sync::watch::channel(0).0,
         })
@@ -216,6 +227,24 @@ impl LiveUi {
         Ok(change.revision)
     }
 
+    pub fn frame_layout(&mut self, viewport: Rect) -> Result<Layout> {
+        if self
+            .measurements
+            .as_ref()
+            .is_none_or(|m| m.width != viewport.width)
+        {
+            self.measurements = Some(crate::ui::layout::Measurements::new(
+                &self.doc,
+                viewport.width,
+            )?);
+        }
+        Ok(self
+            .measurements
+            .as_ref()
+            .expect("prepared measurement")
+            .arrange(&self.doc, viewport)?)
+    }
+
     pub fn view(&mut self, width: u32, height: u32) -> Result<Value> {
         ensure!(
             width <= 16384 && height <= 16384,
@@ -227,7 +256,7 @@ impl LiveUi {
             .as_ref()
             .is_none_or(|frame| frame.viewport != viewport)
         {
-            self.last_layout = Some(layout(&self.doc, viewport)?);
+            self.last_layout = Some(self.frame_layout(viewport)?);
         }
         let frame = self.last_layout.as_mut().expect("layout prepared above");
         frame.revision = self.doc.revision();
@@ -260,7 +289,31 @@ impl LiveUi {
             }
             _ => true,
         });
+        let remeasure = geometry_changed
+            && batch.edits.iter().any(|e| match e {
+                Edit::Update { id, patch } => {
+                    patch.text.is_some()
+                        || patch.kind.is_some()
+                        || patch.virtual_rows.is_some()
+                        || patch.clear_virtual_rows
+                        || patch.style.as_ref().is_some_and(|s| {
+                            self.doc.node(id).is_none_or(|n| {
+                                s.layout != n.style.layout
+                                    || s.width != n.style.width
+                                    || s.height != n.style.height
+                                    || s.gap != n.style.gap
+                                    || s.padding != n.style.padding
+                                    || s.hidden != n.style.hidden
+                            })
+                        })
+                }
+                Edit::Touch | Edit::SetRows { .. } => false,
+                _ => true,
+            });
         let changes = self.doc.apply(batch)?;
+        if remeasure {
+            self.measurements = None;
+        }
         if geometry_changed {
             self.last_layout = None;
         }
@@ -377,6 +430,10 @@ impl LiveUi {
             self.bindings.contains_key(&id) || self.bindings.len() < MAX_PROGRAMS,
             "mounted program limit reached"
         );
+        ensure!(
+            self.game.is_none() || id != self.doc.root_id(),
+            "root rebind requires restarting the typed 2D state"
+        );
         super::language::value_cost(&state)?;
         let mut binding = Binding::new(source)?;
         binding.state = state;
@@ -404,6 +461,15 @@ impl LiveUi {
             );
             ancestor = self.doc.parent(id);
         }
+        if self.game.is_some()
+            && self.owner(&input.id).as_deref() == Some(self.doc.root_id())
+            && let Some(hook) = node.events.get(&input.event)
+            && input.event != "scroll"
+        {
+            return self.game_action(
+                json!({"id":input.id,"event":input.event,"hook":hook,"value":input.value}),
+            );
+        }
         let mut edits = Vec::new();
         if input.event == "scroll" {
             let mut style = node.style.clone();
@@ -422,6 +488,17 @@ impl LiveUi {
                 style.scroll_y = input.value["offset"]
                     .as_f64()
                     .context("missing pixel offset")?;
+            }
+            if !node.events.contains_key("scroll") {
+                let changes = self.doc.set_scroll(
+                    input.expected_revision,
+                    &input.id,
+                    style.scroll_row,
+                    style.scroll_y,
+                )?;
+                self.last_layout = None;
+                self.notify();
+                return Ok(serde_json::to_value(changes)?);
             }
             edits.push(Edit::Update {
                 id: input.id.clone(),

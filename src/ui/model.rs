@@ -120,6 +120,8 @@ pub struct NodePatch {
     pub kind: Option<String>,
     pub text: Option<String>,
     pub props: Option<Map<String, Value>>,
+    /// Replace individual keys after an optional full props replacement.
+    pub merge_props: Option<Map<String, Value>>,
     pub style: Option<Style>,
     pub events: Option<BTreeMap<String, String>>,
     /// Replace the virtual descriptor. Use `clear_virtual_rows` to remove it.
@@ -136,6 +138,9 @@ impl NodePatch {
         }
         if let Some(v) = self.props {
             node.props = v;
+        }
+        if let Some(fields) = self.merge_props {
+            node.props.extend(fields);
         }
         if let Some(v) = self.style {
             node.style = v;
@@ -347,6 +352,42 @@ impl Document {
     }
     pub fn retained_bytes(&self) -> usize {
         self.retained_bytes
+    }
+    /// Update the two fixed-size offsets in place. Node bytes, rows and
+    /// topology are unchanged, so a plain scroll needs no staged subtree copy.
+    pub(super) fn set_scroll(
+        &mut self,
+        expected: u64,
+        id: &str,
+        row: u64,
+        y: f64,
+    ) -> Result<ChangeSet, EditError> {
+        if self.revision != expected {
+            return Err(EditError::Revision {
+                expected,
+                actual: self.revision,
+            });
+        }
+        if !(0.0..=1.0e25).contains(&y) {
+            return Err(EditError::Invalid("invalid scroll offset".into()));
+        }
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(EditError::RevisionOverflow)?;
+        let n = self
+            .nodes
+            .get_mut(id)
+            .ok_or_else(|| EditError::Missing(id.into()))?;
+        n.style.scroll_row = row;
+        n.style.scroll_y = y;
+        self.revision = revision;
+        Ok(ChangeSet {
+            revision,
+            changed: vec![id.into()],
+            removed: vec![],
+            retired: vec![],
+        })
     }
     pub fn touch(&mut self, expected_revision: u64) -> Result<ChangeSet, EditError> {
         self.apply(EditBatch {

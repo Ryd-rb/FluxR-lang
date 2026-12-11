@@ -134,6 +134,63 @@ class Element {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test("shared chart models render bounded semantic content and retain the plot while scrolling", async () => {
+  const c = node("plot", "chart", "Prices", { points: [999], chart_type: "line" });
+  c.chart = {
+    chart_type: "line", sampled_points: 2, series: ["Price"],
+    summary: "line: 2 samples; low 1; high 2; last 2",
+    primitives: [{ kind: "path", points: [[.04, .96], [.96, .04]], color: 0, fill: false }]
+  };
+  const initial = frame({ plot: c });
+  const h = await harness(initial);
+  const plot = h.surface.querySelectorAll("svg")[0];
+  assert.equal(plot.getAttribute("aria-hidden"), "true");
+  assert.equal(plot.children.length, 1);
+  assert.equal(h.surface.querySelectorAll(".chart-summary")[0].textContent, c.chart.summary);
+  const moved = structuredClone(initial);
+  moved.revision = 1;
+  moved.layout.items.find(i => i.id === "plot").rect.y -= 15;
+  moved.nodes.root.style.scroll_y = 15;
+  await h.update(moved);
+  assert.equal(h.surface.querySelectorAll("svg")[0], plot);
+  const changed = structuredClone(moved);
+  changed.revision = 2;
+  changed.nodes.plot.chart.summary = "line: 2 samples; low 1; high 3; last 3";
+  changed.nodes.plot.chart.primitives[0].points[1][1] = .2;
+  await h.update(changed);
+  assert.notEqual(h.surface.querySelectorAll("svg")[0], plot);
+  assert.equal(h.surface.querySelectorAll(".chart-summary")[0].textContent, changed.nodes.plot.chart.summary);
+});
+
+test("chart kind projections expose safe summaries and a bounded multi-series legend", async () => {
+  for (const kind of ["line", "candlestick", "ohlc", "bar", "volume", "area", "scatter", "heatmap", "multi_line"]) {
+    const c = node("plot", "chart", "<script>label</script>", { chart_type: kind });
+    c.chart = {
+      chart_type: kind, sampled_points: 1,
+      series: Array.from({ length: 10 }, (_, i) => `Series ${i}`),
+      summary: `${kind}: <script>summary</script>`,
+      primitives: [
+        { kind: "path", points: [[0, 0], [1, 1]], color: 1, fill: false },
+        { kind: "triangle", points: [[0, 0], [1, 1], [1, 0]], color: 0, opacity: .25 },
+        { kind: "rect", x: .1, y: .1, width: .1, height: .2, color: 2, opacity: 1 },
+        { kind: "dot", x: .5, y: .5, radius: .01, color: 0 }
+      ]
+    };
+    const h = await harness(frame({ plot: c }));
+    assert.equal(h.surface.querySelectorAll("script").length, 0);
+    assert.equal(h.surface.querySelectorAll(".chart-summary")[0].textContent, c.chart.summary);
+    assert.equal(h.surface.querySelectorAll("svg")[0].children.length, 4);
+    const legends = h.surface.querySelectorAll(".chart-legend");
+    assert.equal(legends.length, kind === "multi_line" ? 1 : 0);
+    if (legends.length) assert.equal(legends[0].children.length, 8);
+  }
+  const empty = node("plot", "chart", "Empty");
+  empty.chart = { chart_type: "line", summary: "No chart data", primitives: [] };
+  const h = await harness(frame({ plot: empty }));
+  assert.equal(h.surface.querySelectorAll(".chart-summary")[0].textContent, "No chart data");
+  assert.equal(h.surface.querySelectorAll("svg")[0].children.length, 0);
+});
+
 function node(id, kind, text, props = {}, events = {}) {
   return {
     id,

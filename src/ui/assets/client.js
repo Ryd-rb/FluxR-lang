@@ -516,26 +516,64 @@
   function chart(n) {
     const fig = el("figure", undefined, "chart");
     fig.append(el("figcaption", label(n)));
-    const points = prop(n, "points", []);
-    const values = Array.isArray(points) ? points.slice(-4096).map(v => num(typeof v === "object" && v !== null ? v.value : v)) : [];
+    const model = n.chart || {},
+      marks = Array.isArray(model.primitives) ? model.primitives.slice(0, 8192) : [];
     const ns = "http://www.w3.org/2000/svg",
       svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 400 100");
+    svg.setAttribute("viewBox", "0 0 1 1");
     svg.setAttribute("preserveAspectRatio", "none");
     svg.setAttribute("aria-hidden", "true");
-    if (values.length) {
-      const low = Math.min(...values),
-        high = Math.max(...values),
-        span = high - low || 1;
-      const line = document.createElementNS(ns, "polyline");
-      line.setAttribute("points", values.map((v, i) => `${i * 396 / Math.max(1, values.length - 1) + 2},${96 - (v - low) / span * 90}`).join(" "));
-      line.setAttribute("fill", "none");
-      line.setAttribute("stroke", "var(--chart-1)");
-      line.setAttribute("stroke-width", "2");
-      line.setAttribute("vector-effect", "non-scaling-stroke");
-      svg.append(line);
-      fig.append(svg, el("span", `${values.length < points.length ? "Latest " : ""}${values.length} samples Â· low ${low.toLocaleString()} Â· high ${high.toLocaleString()} Â· last ${values[values.length - 1].toLocaleString()}`, "chart-summary"));
-    } else fig.append(el("p", "No chart data", "description"));
+    const dots = [];
+    const colors = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "#b59bea", "#e5bf74", "#74c5dc", "#e89cc7", "#b4ce80"];
+    for (const mark of marks) {
+      const color = colors[Number.isInteger(mark.color) && mark.color >= 0 && mark.color < colors.length ? mark.color : 0];
+      let shape;
+      if (mark.kind === "path" || mark.kind === "triangle") {
+        shape = document.createElementNS(ns, mark.kind === "triangle" || mark.fill ? "polygon" : "polyline");
+        const points = Array.isArray(mark.points) ? mark.points.slice(0, 2048) : [];
+        shape.setAttribute("points", points.map(p => bounded(p[0], 0, 1) + "," + bounded(p[1], 0, 1)).join(" "));
+        shape.setAttribute("fill", mark.kind === "triangle" || mark.fill ? color : "none");
+        if (mark.kind === "path" && !mark.fill) {
+          shape.setAttribute("stroke", color);
+          shape.setAttribute("stroke-width", "2");
+          shape.setAttribute("vector-effect", "non-scaling-stroke");
+        }
+      } else if (mark.kind === "rect") {
+        shape = document.createElementNS(ns, "rect");
+        for (const key of ["x", "y", "width", "height"]) shape.setAttribute(key, bounded(mark[key], 0, 1));
+        shape.setAttribute("fill", color);
+      } else if (mark.kind === "dot") {
+        shape = document.createElementNS(ns, "ellipse");
+        shape.setAttribute("cx", bounded(mark.x, 0, 1));
+        shape.setAttribute("cy", bounded(mark.y, 0, 1));
+        dots.push([shape, bounded(mark.radius, 0, .1)]);
+        shape.setAttribute("fill", color);
+      }
+      if (shape) {
+        shape.setAttribute("opacity", bounded(mark.opacity ?? 1, 0, 1));
+        svg.append(shape);
+      }
+    }
+    fig.append(svg, el("span", String(model.summary || "No chart data"), "chart-summary"));
+    // Measure the actual flex plot once mounted. Radius is relative to the
+    // shorter plot side, matching native circles despite non-square viewBoxes.
+    if (dots.length) requestAnimationFrame(() => {
+      const rect = typeof svg.getBoundingClientRect === "function" ? svg.getBoundingClientRect() : items.get(n.id)?.rect;
+      const w = Math.max(1, num(rect?.width, 1)), h = Math.max(1, num(rect?.height, 1)), shorter = Math.min(w, h);
+      for (const [dot, radius] of dots) {
+        dot.setAttribute("rx", radius * shorter / w);
+        dot.setAttribute("ry", radius * shorter / h);
+      }
+    });
+    if (model.chart_type === "multi_line" && Array.isArray(model.series)) {
+      const legend = el("div", undefined, "chart-legend");
+      model.series.slice(0, 8).forEach((name, i) => {
+        const entry = el("span", String(name));
+        entry.style.color = colors[i];
+        legend.append(entry);
+      });
+      fig.append(legend);
+    }
     return fig;
   }
 
@@ -1030,7 +1068,7 @@
         });
       }
       const virtualShape = virtualRenderer ? JSON.stringify([n.virtual_rows, ranges.get(id), regions.get(id), r.width, r.height]) : null;
-      const signature = JSON.stringify([n.kind, n.text, n.props, n.events, local.get(id), ranges.get(id), state.rows[id], virtualShape, sortState.get(id)]);
+      const signature = JSON.stringify([n.kind, n.text, n.props, n.chart, n.kind === "chart" ? [r.width, r.height] : null, n.events, local.get(id), ranges.get(id), state.rows[id], virtualShape, sortState.get(id)]);
       const active = document.activeElement,
         modalKind = ["dialog", "alert_dialog", "sheet", "drawer"].includes(n.kind),
         openChanged = modalKind && entry.openValue !== prop(n, "open", false);

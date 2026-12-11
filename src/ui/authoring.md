@@ -69,3 +69,5 @@ The derived `config.palette` returned by `ui_view` is for inspection and must
 not be sent back to `ui_theme`. The catalog lists supported props and events;
 the native host implements the sample widget scope, while the browser supports
 the broader catalog.
+
+Use kind `chart` with chart_type line, candlestick, ohlc, bar, volume, area, scatter, heatmap or multi_line. The default is line. Supply points as numbers or x/y observations. Supply candles with open/high/low/close/volume, heatmap cells with x/y/value, or named series with points. Use max_marks to bound displayed samples. Inspect a chart and use an update edit with patch.merge_props to change only selected top-level properties. For example {"op":"update","id":"price-chart","patch":{"merge_props":{"chart_type":"ohlc"}}}. Chart rendering and retained edits are shared by native and browser hosts.

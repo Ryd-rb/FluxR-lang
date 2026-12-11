@@ -6,6 +6,8 @@ loopback and production trading workloads are outside the measurements.
 
 ## Visible data at the HTTP boundary
 
+See also the [native scroll measurements](#northstar-native-scroll) below for the trading sample.
+
 The synthetic depth example publishes feed revisions at 5 Hz. A Python client
 reuses a loopback connection, seeks near the end of each data source and reads
 the same 1280 × 720 view. Timing includes layout or layout reuse, fetching
@@ -59,3 +61,17 @@ allocation, revision and change-report work.
 To reproduce the release measurements, run the benchmark commands in the
 [live UI guide](live-ui.md). Timing depends on compiler configuration, machine
 load, payload sizes and component topology.
+
+## Northstar native scroll
+
+On Windows x64, two release builds ran the same Northstar source and the same sequence of 32-pixel scroll events on loopback. The clock starts when the client sends the event and stops when the native host acknowledges layout for that revision. Each run discards 16 warmups and measures 128 events. These timings exclude display scanout and do not measure physical input latency.
+
+| Native host and sample | Median | p95 |
+| --- | ---: | ---: |
+| Previous host, original Northstar | 8.35 ms | 9.18 ms |
+| Updated host, original Northstar | 0.52 ms | 0.86 ms |
+| Updated host, nine-chart Northstar | 0.62 ms | 1.01 ms |
+
+The host retains sibling measurements across scrolls, skips offscreen siblings and wakes the renderer when a view changes. In a separate in-process run with the original fixture, a scroll event plus layout took 2.2 µs median with measurements retained and 9.3 µs when remeasured, across 1,920 samples.
+
+Run `python benchmarks/ui/native_scroll.py PATH_TO_RELEASE_CLI examples/ui/trading.fluxr` with a desktop available. To measure layout without the window or transport, run `cargo bench --locked --bench ui_scroll`. The latter accepts an alternate fixture through `FLUXR_SCROLL_SAMPLE`.

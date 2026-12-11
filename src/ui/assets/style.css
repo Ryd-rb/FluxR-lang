@@ -770,6 +770,13 @@ tbody tr[tabindex] {
   color: var(--muted-foreground)
 }
 
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px
+}
+
 .inventory {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(44px, 1fr));

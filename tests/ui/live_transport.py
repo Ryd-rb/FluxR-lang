@@ -62,6 +62,16 @@ class LiveTransport(unittest.TestCase):
         self.assertEqual(result["isError"], fail, content)
         return content if fail else json.loads(content)
 
+    def test_chart_injection_and_live_configuration(self):
+        root = self.tool("ui_inspect")
+        spec = {"node":{"id":"mcp-plot","kind":"chart","props":{"chart_type":"line","points":[3,4,2]}}}
+        source = "fluxr 1\npub render 1 ctx uint uint ret call ui_json 1 utf8 " + json.dumps(json.dumps(spec))
+        inserted = self.tool("ui_inject", {"expected_revision":root["revision"],"parent":root["node"]["id"],"index":0,"source":source,"context":{}})
+        changed = self.tool("ui_apply", {"expected_revision":inserted["revision"],"edits":[{"op":"update","id":"mcp-plot","patch":{"merge_props":{"chart_type":"ohlc","points":[{"open":3,"high":5,"low":2,"close":4}]}}}]})
+        self.assertEqual(self.tool("ui_inspect",{"id":"mcp-plot"})["revision"], changed["revision"])
+        chart = self.tool("ui_view",{"width":960,"height":620})["nodes"]["mcp-plot"]["chart"]
+        self.assertEqual((chart["chart_type"],chart["sampled_points"]),("ohlc",1))
+
     def test_protocol_and_transport(self):
         hello = self.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "contract", "version": "1"}})
         self.assertEqual(hello["result"]["protocolVersion"], "2025-11-25")

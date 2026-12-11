@@ -1,8 +1,9 @@
 //! Native window and loopback MCP endpoint sharing a retained FluxR application.
 mod paint;
+pub mod play;
 
 use super::{
-    Layout, Node, Rect as Bounds, layout,
+    Layout, Node, Rect as Bounds,
     live::{LiveUi, UiEvent},
     server,
     theme::PRESETS,
@@ -72,6 +73,8 @@ pub fn run(args: &[String]) -> Result<()> {
             high_dpi: true,
             platform: miniquad::conf::Platform {
                 blocking_event_loop: true,
+                // Input-driven windows present on demand. The desktop compositor handles refresh.
+                swap_interval: Some(0),
                 ..Default::default()
             },
             ..Default::default()
@@ -118,6 +121,7 @@ async fn show(ui: server::SharedUi, title: &str) -> Result<()> {
     let mut scene = None::<Scene>;
     let trace = std::env::var_os("FLUXR_UI_TRACE").is_some();
     let mut input = Input::default();
+    let subscriber = macroquad::input::utils::register_input_subscriber();
     let font = std::env::var_os("WINDIR")
         .and_then(|w| std::fs::read(Path::new(&w).join("Fonts/segoeui.ttf")).ok())
         .and_then(|bytes| load_ttf_font_from_bytes(&bytes).ok());
@@ -129,6 +133,8 @@ async fn show(ui: server::SharedUi, title: &str) -> Result<()> {
             (screen_height() - TOOLBAR).max(0.0),
         );
         let mouse = mouse_position();
+        let mut wheel = Wheel::default();
+        macroquad::input::utils::repeat_all_miniquad_input(&mut wheel, subscriber);
         {
             let mut app = ui.lock().expect("UI lock");
             let stale = scene.as_ref().is_none_or(|s| {
@@ -143,19 +149,21 @@ async fn show(ui: server::SharedUi, title: &str) -> Result<()> {
                 None
             };
             if stale {
-                scene = Some(Scene::render(&app, layout(app.document(), viewport)?));
+                let frame = app.frame_layout(viewport)?;
+                scene = Some(Scene::render(&app, frame));
             }
             let current = scene.as_ref().expect("rendered scene");
             // A simultaneous relayout must not send a click to a different button.
             let safe_press = !stale
                 || mouse.1 < TOOLBAR
                 || old_hit.as_deref() == current.layout.hit_test(mouse.0, mouse.1);
-            if let Err(e) = input.apply(&mut app, current, mouse, safe_press) {
+            if let Err(e) = input.apply(&mut app, current, mouse, safe_press, wheel.0) {
                 eprintln!("Native input: {e}");
             }
             let changed = app.document().revision() != current.layout.revision;
             if changed {
-                scene = Some(Scene::render(&app, layout(app.document(), viewport)?));
+                let frame = app.frame_layout(viewport)?;
+                scene = Some(Scene::render(&app, frame));
             }
             if stale || changed {
                 if trace {
@@ -172,6 +180,21 @@ async fn show(ui: server::SharedUi, title: &str) -> Result<()> {
         current.draw(title, font.as_ref(), mouse, input.focus.as_deref());
         next_frame().await;
     }
+}
+
+fn option_bounds(r: Bounds, count: usize, i: usize) -> Bounds {
+    let width = (r.width - 12.0).max(0.0);
+    let columns = (width / 84.0).floor().max(1.0) as usize;
+    let columns = columns.min(count.max(1));
+    let rows = count.max(1).div_ceil(columns);
+    let h = (r.height - 23.0).max(0.0) / rows as f32;
+    let w = width / columns as f32;
+    Bounds::new(
+        r.x + 6.0 + (i % columns) as f32 * w,
+        r.y + 23.0 + (i / columns) as f32 * h,
+        (w - 3.0).max(0.0),
+        (h - 3.0).max(0.0),
+    )
 }
 
 fn slots(width: f32) -> impl Iterator<Item = (&'static str, Bounds)> {
@@ -264,6 +287,18 @@ fn scroll(ui: &mut LiveUi, layout: &Layout, hit: Option<&str>, delta: f64) -> Re
     Ok(())
 }
 
+/// Macroquad's snapshot keeps the last wheel packet. High-resolution wheels can
+/// send several signed deltas between redraws, so integrate each packet once.
+#[derive(Default)]
+struct Wheel(f32);
+impl miniquad::EventHandler for Wheel {
+    fn update(&mut self) {}
+    fn draw(&mut self) {}
+    fn mouse_wheel_event(&mut self, _x: f32, y: f32) {
+        self.0 += y;
+    }
+}
+
 impl Input {
     fn apply(
         &mut self,
@@ -271,6 +306,7 @@ impl Input {
         scene: &Scene,
         mouse: (f32, f32),
         safe_press: bool,
+        mut wheel: f32,
     ) -> Result<()> {
         let rev = scene.layout.revision;
         let pressed = safe_press && is_mouse_button_pressed(MouseButton::Left);
@@ -292,7 +328,7 @@ impl Input {
             return Ok(());
         }
         let hit = scene.layout.hit_test(mouse.0, mouse.1);
-        let mut wheel = mouse_wheel().1;
+
         if cfg!(target_os = "windows") {
             wheel /= 120.0;
         }
@@ -391,7 +427,7 @@ impl Input {
                     .unwrap_or(false);
                 emit(app, id, "change", json!(v))?;
             }
-            "inventory"
+            "inventory" | "toggle_group"
                 if (pressed && mouse.1 >= rect.y + 22.0)
                     || is_key_pressed(KeyCode::Right)
                     || is_key_pressed(KeyCode::Left) =>
@@ -403,8 +439,12 @@ impl Input {
                     .filter(|opts| !opts.is_empty())
                 {
                     let i = if pressed {
-                        (((mouse.0 - rect.x - 6.0) / (rect.width - 12.0).max(1.0)).clamp(0.0, 1.0)
-                            * opts.len() as f32) as usize
+                        let Some(i) = (0..opts.len()).find(|i| {
+                            option_bounds(rect, opts.len(), *i).contains(mouse.0, mouse.1)
+                        }) else {
+                            return Ok(());
+                        };
+                        i
                     } else {
                         let old = opts
                             .iter()
@@ -420,7 +460,12 @@ impl Input {
                         && opt.get("disabled") != Some(&Value::Bool(true))
                     {
                         let v = opt.get("value").unwrap_or(opt).clone();
-                        emit(app, id, "select", v)?;
+                        let event = if n.kind == "inventory" {
+                            "select"
+                        } else {
+                            "change"
+                        };
+                        emit(app, id, event, v)?;
                     }
                 }
             }

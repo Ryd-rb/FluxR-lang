@@ -78,6 +78,22 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     if let [command, rest @ ..] = args
+        && matches!(command.as_str(), "play2d" | "check-play2d")
+    {
+        #[cfg(all(feature = "ui-native", not(target_arch = "wasm32")))]
+        return if command == "play2d" {
+            fluxr::ui::native::play::run(rest)
+        } else {
+            fluxr::ui::native::play::check(rest)
+        }
+        .map_err(Into::into);
+        #[cfg(not(all(feature = "ui-native", not(target_arch = "wasm32"))))]
+        {
+            let _ = rest;
+            return Err("build fluxr-cli with --features ui-native to run 2D applications".into());
+        }
+    }
+    if let [command, rest @ ..] = args
         && command == "ui-native"
     {
         #[cfg(all(feature = "ui-native", not(target_arch = "wasm32")))]
