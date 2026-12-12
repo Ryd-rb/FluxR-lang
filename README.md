@@ -31,6 +31,8 @@ The typed JIT supports [short-circuit expressions](docs/prepared-execution.md#sh
 with checked scalar operands across branches.
 [Borrowed list scans](docs/prepared-execution.md#borrowed-integer-list-scans)
 support checked sum and membership without copying the input on eligible calls.
+Rust hosts can also [choose when to prepare code](docs/prepared-execution.md#choose-preparation-by-expected-reuse)
+using measured costs and a forecast for the current revision.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
 with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.
 

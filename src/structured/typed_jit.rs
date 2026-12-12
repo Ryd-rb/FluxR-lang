@@ -68,10 +68,16 @@ impl Native {
     }
 
     pub(super) fn compile(module: &Module, index: usize) -> Option<Self> {
+        Self::compile_bounded(module, index, usize::MAX)
+    }
+
+    // Detached tiering candidates never enter the module's permanent cache.
+    // Reject oversized emitted code before allocating/registering an RX page.
+    pub(super) fn compile_bounded(module: &Module, index: usize, max_bytes: usize) -> Option<Self> {
         if let Some(scan) = Scan::lower(module, index) {
             return Some(Self::Scan(scan));
         }
-        Self::compile_jit(module, index)
+        Self::compile_jit(module, index, max_bytes)
     }
 
     #[inline]
@@ -191,7 +197,7 @@ impl U64BinaryBatch {
         );
         Some(Self {
             admission,
-            page: publish(&mut context, target)?,
+            page: publish(&mut context, target, usize::MAX)?,
         })
     }
 
@@ -451,7 +457,7 @@ pub(super) struct TaggedScalarJit {
 }
 
 impl Native {
-    fn compile_jit(module: &Module, index: usize) -> Option<Self> {
+    fn compile_jit(module: &Module, index: usize, max_bytes: usize) -> Option<Self> {
         let mut plan = Plan::lower_jit(module, index)?;
         let joins = plan
             .functions
@@ -493,7 +499,7 @@ impl Native {
             target.frontend_config(),
             scalar_abi,
         );
-        let page = publish(&mut context, target)?;
+        let page = publish(&mut context, target, max_bytes)?;
         if let Some(admission) = scalar {
             return Some(Self::Scalar(ScalarJit { admission, page }));
         }
@@ -511,8 +517,15 @@ impl Native {
 
 // Both entry shapes use the same validated relocation/trap and registered
 // immutable RX/unwind publication contract.
-fn publish(context: &mut Context, target: &dyn TargetIsa) -> Option<RegisteredPage> {
+fn publish(
+    context: &mut Context,
+    target: &dyn TargetIsa,
+    max_bytes: usize,
+) -> Option<RegisteredPage> {
     let code = context.compile(target, &mut ControlPlane::default()).ok()?;
+    if code.code_buffer().len() > max_bytes {
+        return None;
+    }
     // Calls (including outline stack probes) require external relocation.
     // The only allowed trap metadata belongs to explicitly guarded division.
     if !code.buffer.relocs().is_empty()

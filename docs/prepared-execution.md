@@ -123,6 +123,62 @@ arm reports the same failure index without creating a FluxR diagnostic.
 Only the batch API counts physical native crossings. Scalar counts are
 successful native completions.
 
+## Choose preparation by expected reuse
+
+`fluxr::structured::tiering::TieredCall` is an opt-in, serialized owner for
+one export. It keeps a portable evaluator and can privately prepare one
+typed candidate. Existing module and prepared-call defaults are unchanged.
+The host controls when to spend time compiling and when to invoke. The
+[wordcode process prototype](wordcode-tiering.md) has a separate lifecycle.
+
+1. Construct `TieredCall::new(module, export, pin, mode, max_code_bytes)`
+   with an `Arc<Module>`. Supply a trusted `TierPin { generation, revision }`
+   and serialize publication with calls. Each successful `replace` requires
+   a strictly greater pair, ordered by generation first. This also applies
+   if the source is unchanged. An invalid replacement preserves the target.
+2. Call `consider(&costs, expected_remaining)` with measurements for this
+   pin, export, machine and workload. Use nanoseconds per call for portable
+   and warm execution, plus frequency-weighted fallback and contention costs.
+   Include fallback once. Set the extra fallback estimate to zero if the
+   warm measurement already includes representative declines.
+3. If the decision is `Queued`, call `prepare_pending(&cancel)` when the host
+   can afford synchronous compilation. No background task is started.
+   Cancellation is checked before and after compilation. A compiler already
+   running finishes before its resources can be released. A failed or
+   unsupported candidate leaves portable evaluation available.
+4. Call `run_with(inputs, arguments, limits, current_pin, &cancel, &mut workspace)`.
+   A matching ready candidate becomes active at an invocation boundary after
+   pin, cancellation and arity checks. A stale completion cannot enter a
+   replacement. Inspect the result and attribution, including any portable
+   replay. Use `discard_pending()` to explicitly retire a pending slot.
+
+| Mode | Admission |
+| --- | --- |
+| Portable | Skip preparation, including previously cached native entries. |
+| Eager | Request preparation regardless of predicted savings, subject to pin, slot and budget checks. |
+| Adaptive | Prepare only when per-call savings are positive and total projected savings strictly exceed preparation cost. |
+
+For positive net savings `s`, the first profitable call count is
+`floor(preparation_ns / s) + 1`. The host supplies the forecast. A busy
+slot cannot queue another revision. An attempt consumes the opportunity
+for this target until a replacement or explicit mode change. Superseded
+pending code stays charged until retirement. The configurable cap applies
+to emitted body bytes held by this owner, up to 16 MiB. Zero disables
+preparation. Compiler scratch, mapping slack, unwind data and any unrelated
+module caches lie outside this cap. Use `resources()` for current reservations
+and `stats()` for preparations, activations and discarded work.
+
+Run `cargo run --locked --release --features typed-jit --example bench_tiering -- 18`
+on a supported x86-64 target. It reports offline calibration separately
+from six rotated traces. Each replay includes fresh source compilation,
+publication decisions, calls, error replay and retirement. Eager preparation
+precedes the first result. Adaptive mode returns one portable result before
+considering the remaining calls. The rapid replacement trace deliberately
+overestimates reuse. Times include work that becomes stale. The Rust controls
+measure checked arithmetic and value adaptation separately from the policy.
+Their triples contain elapsed nanoseconds, Rust allocator requests and
+requested bytes.
+
 ## Route attribution and fallback
 
 Attribution belongs to each invocation, without global mutable counters.

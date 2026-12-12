@@ -12,6 +12,9 @@ retain portable diagnostics.
 [Integer list scans](prepared-execution.md#borrowed-integer-list-scans)
 preserve reverse order, full tag validation and logical copy charges.
 Successful calls use the precompiled scan route.
+[Opt-in tiering](prepared-execution.md#choose-preparation-by-expected-reuse)
+bounds one pending preparation and checks the revision before activation.
+The host supplies cost estimates and drives compilation synchronously.
 
 [Behavior queries](behavior-queries.md) report transitive checked dependencies,
 source locations and unknown effects with revision-bound pagination.

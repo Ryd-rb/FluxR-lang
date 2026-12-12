@@ -20,6 +20,7 @@ mod native_budget;
 mod native_ir;
 #[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
 mod native_scalar;
+pub mod tiering;
 #[cfg(all(
     feature = "typed-jit",
     target_arch = "x86_64",

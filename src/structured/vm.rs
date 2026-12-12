@@ -72,6 +72,10 @@ impl Module {
         self.prepare_call_impl(export, true)
     }
 
+    pub(super) fn prepare_call_portable(&self, export: &str) -> Result<PreparedCall<'_>, Error> {
+        self.prepare_call_impl(export, false)
+    }
+
     fn prepare_call_impl(&self, export: &str, native: bool) -> Result<PreparedCall<'_>, Error> {
         let (export, &function) = self.exports.get_key_value(export).ok_or_else(|| {
             Error::coded(
@@ -88,13 +92,17 @@ impl Module {
             function,
             code: &self.code[function],
             #[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
-            scalar: self.code[function].native.get().and_then(Option::as_ref),
+            scalar: native
+                .then(|| self.code[function].native.get().and_then(Option::as_ref))
+                .flatten(),
             #[cfg(all(
                 feature = "typed-jit",
                 target_arch = "x86_64",
                 any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
             ))]
-            typed: self.native[function].get().and_then(Option::as_ref),
+            typed: native
+                .then(|| self.native[function].get().and_then(Option::as_ref))
+                .flatten(),
         })
     }
 
@@ -569,7 +577,20 @@ impl BoundU64Binary<'_> {
     }
 }
 
-impl PreparedCall<'_> {
+impl<'module> PreparedCall<'module> {
+    #[cfg(all(
+        feature = "typed-jit",
+        target_arch = "x86_64",
+        any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+    ))]
+    pub(super) fn with_detached_native(
+        mut self,
+        native: &'module super::typed_jit::Native,
+    ) -> Self {
+        self.typed = Some(native);
+        self
+    }
+
     /// Generated typed body bytes retained by this call's module. Portable,
     /// precompiled scan and legacy scalar execution contribute zero bytes.
     pub fn code_bytes(&self) -> usize {
