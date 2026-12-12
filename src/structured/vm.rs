@@ -454,7 +454,7 @@ impl PreparedCall<'_> {
         limits: Limits,
         workspace: &mut Workspace,
     ) -> (Result<Value, Error>, ExecutionRoute) {
-        let (value, attribution) = self.run_with_attribution(inputs, arguments, limits, workspace);
+        let (value, attribution) = self.run_attributed(inputs, arguments, limits, workspace, false);
         (value, attribution.route.unwrap_or(ExecutionRoute::Portable))
     }
 
@@ -481,6 +481,9 @@ impl PreparedCall<'_> {
     ) -> (Result<Value, Error>, Attribution) {
         self.run_attributed(inputs, arguments, limits, workspace, true)
     }
+    // Specialize the three public entry points at their constant timing mode.
+    // The route-only caller can discard the rest of the attribution record.
+    #[inline(always)]
     fn run_attributed(
         &self,
         inputs: &[Value],

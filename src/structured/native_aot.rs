@@ -496,6 +496,8 @@ fn unsigned_binary(kind: Binary, left: usize, right: usize) -> String {
         Add => "add",
         Sub => "sub",
         Mul => "mul",
+        Div => "div",
+        Rem => "rem",
         Eq | Lt | Le => {
             let symbol = match kind {
                 Eq => "==",

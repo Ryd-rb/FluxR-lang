@@ -816,6 +816,17 @@ impl Emitter<'_, '_> {
             Add => self.builder.ins().uadd_overflow(a, b),
             Sub => self.builder.ins().usub_overflow(a, b),
             Mul => self.builder.ins().umul_overflow(a, b),
+            Div | Rem => {
+                // Both operands are raw unsigned bits. Only zero is invalid,
+                // including when the high bit of either operand is set.
+                let zero = self.builder.ins().icmp_imm_s(IntCC::Equal, b, 0);
+                self.decline_if(zero);
+                return if matches!(kind, Div) {
+                    self.builder.ins().udiv(a, b)
+                } else {
+                    self.builder.ins().urem(a, b)
+                };
+            }
             Eq | Lt | Le => {
                 let condition = match kind {
                     Eq => IntCC::Equal,

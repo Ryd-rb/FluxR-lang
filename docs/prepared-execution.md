@@ -65,9 +65,10 @@ workspace across both kinds of outcome when checking changes to these paths.
 ## Admitted plans and resource semantics
 
 The general typed JIT and Rust AOT emitter admit checked signed `i64`, booleans,
-scalar `u64` addition/subtraction/multiplication and equality/ordering comparisons,
+scalar `u64` addition, subtraction, multiplication, division, remainder and
+equality/ordering comparisons, Boolean negation,
 small flat signed records, supported branches/loops and bounded acyclic calls.
-Unsigned division, remainder, bitwise operations and records with unsigned
+Unsigned bitwise operations and records with unsigned
 fields remain outside this native subset. Binary32 arithmetic, nested collections,
 recursive calls, tensors, ML and DSP are not implied. A float-list scan is a
 separate specialization.
@@ -77,8 +78,13 @@ Unsigned constants, inputs, arguments, locals, calls and results preserve all
 An internal unsigned operation distinguishes carry, borrow and full-product
 overflow from signed overflow. Unsigned comparisons use the full `u64` order,
 including values at and above `2^63`; Boolean results retain their own tag.
-Generated Rust applies `u64::checked_add`, `checked_sub` and `checked_mul` before
-returning raw result bits. The canonical module/artifact encodings and AOT
+Generated Rust uses the corresponding `u64::checked_*` operation before
+returning raw result bits. The JIT checks the divisor before unsigned
+division and remainder. Zero declines to the portable evaluator for exact
+first-error ordering. The signed minimum divided by minus one has no unsigned
+counterpart. Boolean `not` lowers to equality with false and keeps the original
+unary charge. This allows the unchanged [GCD loop](../examples/cookbook/gcd.fluxr)
+to use the typed JIT. The canonical module/artifact encodings and AOT
 identity derivation are unchanged. Previously admitted signed/Boolean programs
 retain their exact emitted Rust bytes.
 
@@ -91,6 +97,22 @@ fallbacks. A preparation success or a portable result cannot satisfy a native
 success assertion. These scalar checks do not complete R10; strict-f32, scalar
 collections, broader backend selection and full target qualification stay open.
 The Windows scalar leaf emitter retains precedence where its subset applies.
+
+To measure these two arithmetic operations, run the matched release probe.
+
+```sh
+cargo run --release --locked --features typed-jit --example bench_unsigned_jit -- --division --iterations 300000 --samples 9
+```
+
+Each sample compiles a fresh module, times preparation separately, validates
+and warms every successful row, then rotates the checked Rust kernel, checked
+Rust host and prepared FluxR lanes. The probe checks every timed invocation's
+route and the batch checksum. The default probe keeps its six-operation v1
+report. The division probe uses `fluxr-unsigned-division-probe-v1`. Copy the
+same probe into a pre-extension checkout and use `--division-baseline` there
+to require prepared portable execution and record portable timing keys.
+Compare identical inputs, checksums, profiles and hardware. Report the median
+of batch means separately from preparation and individual-call percentiles.
 
 Checked VM instructions lower to typed blocks with explicit local reads/writes,
 calls, branches and resource charges. Current bounds include 512 expanded

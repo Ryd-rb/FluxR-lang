@@ -11,7 +11,17 @@ use std::sync::Arc;
 
 const SOURCE: &str = include_str!("fixtures/unsigned_native.flux");
 const ARITHMETIC_ERROR: &str = "invalid or overflowing integer arithmetic";
-const OPS: [&str; 6] = ["add", "sub", "mul", "eq", "lt", "le"];
+const OPS: [&str; 8] = ["add", "sub", "mul", "div", "rem", "eq", "lt", "le"];
+
+// Separate source preserves all existing generated fixtures and binding IDs.
+fn operation_module(export: &str) -> Arc<Module> {
+    let source = if matches!(export, "div" | "rem") {
+        include_str!("fixtures/unsigned_division.flux")
+    } else {
+        SOURCE
+    };
+    Arc::new(Module::compile_compact(source).unwrap())
+}
 const EXPORTS: [&str; 13] = [
     "add",
     "sub",
@@ -52,6 +62,9 @@ macro_rules! emitted_fixture {
 emitted_fixture!(add_aot, "add", "fixtures/unsigned_add_aot.rs");
 emitted_fixture!(sub_aot, "sub", "fixtures/unsigned_sub_aot.rs");
 emitted_fixture!(mul_aot, "mul", "fixtures/unsigned_mul_aot.rs");
+emitted_fixture!(div_aot, "div", "fixtures/unsigned_div_aot.rs");
+emitted_fixture!(rem_aot, "rem", "fixtures/unsigned_rem_aot.rs");
+emitted_fixture!(guard_aot, "guard", "fixtures/unsigned_guard_aot.rs");
 emitted_fixture!(eq_aot, "eq", "fixtures/unsigned_eq_aot.rs");
 emitted_fixture!(lt_aot, "lt", "fixtures/unsigned_lt_aot.rs");
 emitted_fixture!(le_aot, "le", "fixtures/unsigned_le_aot.rs");
@@ -95,6 +108,8 @@ fn fixture(module: &Arc<Module>, export: &str) -> (OwnedPreparedAot, &'static st
         "add" => (add_aot::owned(module), add_aot::TEXT),
         "sub" => (sub_aot::owned(module), sub_aot::TEXT),
         "mul" => (mul_aot::owned(module), mul_aot::TEXT),
+        "div" => (div_aot::owned(module), div_aot::TEXT),
+        "rem" => (rem_aot::owned(module), rem_aot::TEXT),
         "eq" => (eq_aot::owned(module), eq_aot::TEXT),
         "lt" => (lt_aot::owned(module), lt_aot::TEXT),
         "le" => (le_aot::owned(module), le_aot::TEXT),
@@ -167,6 +182,8 @@ fn rust_binary(export: &str, x: u64, y: u64) -> Option<Value> {
         "add" => x.checked_add(y).map(Value::U64),
         "sub" => x.checked_sub(y).map(Value::U64),
         "mul" => x.checked_mul(y).map(Value::U64),
+        "div" => x.checked_div(y).map(Value::U64),
+        "rem" => x.checked_rem(y).map(Value::U64),
         "eq" => Some(Value::Bool(x == y)),
         "lt" => Some(Value::Bool(x < y)),
         "le" => Some(Value::Bool(x <= y)),
@@ -191,7 +208,6 @@ fn assert_rust_result(
 
 #[test]
 fn checked_rust_edges_require_actual_jit_and_aot_success_routes() {
-    let module = Arc::new(Module::compile_compact(SOURCE).unwrap());
     let edges = [
         0,
         1,
@@ -228,6 +244,7 @@ fn checked_rust_edges_require_actual_jit_and_aot_success_routes() {
     let mut jit_witnesses = 0;
     let mut aot_witnesses = 0;
     for export in OPS {
+        let module = operation_module(export);
         let prepared = module.prepare_call(export).unwrap();
         let (aot, _) = fixture(&module, export);
         let mut workspace = Workspace::default();
@@ -262,7 +279,7 @@ fn checked_rust_edges_require_actual_jit_and_aot_success_routes() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 6 * (15 * 15 + 128));
+    assert_eq!(cases, OPS.len() * (15 * 15 + 128));
     assert!(aot_witnesses > 0);
     eprintln!(
         "unsigned_rust_oracle cases={cases} typed_jit_successes={jit_witnesses} aot_successes={aot_witnesses}"
@@ -271,7 +288,6 @@ fn checked_rust_edges_require_actual_jit_and_aot_success_routes() {
 
 #[test]
 fn scalar_operations_preserve_independent_exact_budgets_and_every_small_first_error() {
-    let module = Arc::new(Module::compile_compact(SOURCE).unwrap());
     // Two scalar reads, one operator, return; two host values, two parameter
     // slots, one frame cell, one result cell. No planner-derived ceiling.
     let exact = Limits {
@@ -281,18 +297,21 @@ fn scalar_operations_preserve_independent_exact_budgets_and_every_small_first_er
     };
     let mut comparisons = 0;
     for export in OPS {
+        let module = operation_module(export);
         let prepared = module.prepare_call(export).unwrap();
         let (aot, _) = fixture(&module, export);
         let success = match export {
             "add" => (u64::MAX - 1, 1),
             "sub" => (1u64 << 63, 1),
             "mul" => (u64::MAX, 1),
+            "div" | "rem" => (u64::MAX, 1u64 << 63),
             _ => (u64::MAX, 0),
         };
         let failure_or_second = match export {
             "add" => (u64::MAX, 1),
             "sub" => (0, 1),
             "mul" => (1u64 << 32, 1u64 << 32),
+            "div" | "rem" => (u64::MAX, 0),
             _ => (0, u64::MAX),
         };
         let mut workspace = Workspace::default();
@@ -338,13 +357,12 @@ fn scalar_operations_preserve_independent_exact_budgets_and_every_small_first_er
             }
         }
     }
-    assert_eq!(comparisons, 6 * 2 * 6 * 8 * 3);
+    assert_eq!(comparisons, OPS.len() * 2 * 6 * 8 * 3);
     eprintln!("unsigned_exact_scalar_budget comparisons={comparisons}");
 }
 
 #[test]
 fn aot_unsigned_boundary_tags_and_arities_preserve_scarce_budget_error_order() {
-    let module = Arc::new(Module::compile_compact(SOURCE).unwrap());
     let malformed = [
         (vec![], vec![]),
         (vec![], vec![Value::U64(u64::MAX)]),
@@ -368,6 +386,7 @@ fn aot_unsigned_boundary_tags_and_arities_preserve_scarce_budget_error_order() {
     };
     let mut comparisons = 0;
     for export in OPS {
+        let module = operation_module(export);
         let (aot, _) = fixture(&module, export);
         let mut workspace = Workspace::default();
         let mut vm = Workspace::default();
@@ -405,13 +424,14 @@ fn aot_unsigned_boundary_tags_and_arities_preserve_scarce_budget_error_order() {
             }
             // A successful real kernel call after declines must retain the
             // complete unsigned bit pattern and the checked result tag.
-            let good = [Value::U64(u64::MAX), Value::U64(0)];
+            let rhs = u64::from(matches!(export, "div" | "rem"));
+            let good = [Value::U64(u64::MAX), Value::U64(rhs)];
             let (actual, route) = aot.run_with_route(call(export, &good, exact), &mut workspace);
-            assert_rust_result(&actual, &rust_binary(export, u64::MAX, 0), export);
+            assert_rust_result(&actual, &rust_binary(export, u64::MAX, rhs), export);
             assert_eq!(route, ExecutionRoute::AheadOfTime);
         }
     }
-    assert_eq!(comparisons, 6 * 8 * (1 + 6 * 8 * 2));
+    assert_eq!(comparisons, OPS.len() * 8 * (1 + 6 * 8 * 2));
     eprintln!("unsigned_aot_malformed_boundary comparisons={comparisons}");
 }
 
@@ -962,36 +982,11 @@ fn signed_record_fast_and_generic_boundaries_keep_unsigned_bits_and_arc_identity
 fn unsupported_unsigned_shapes_keep_portable_fallback_and_aot_refusal() {
     let module = Module::compile_compact(
         "v2 (rec U value:u64)
-         (pub quotient (x:u64 y:u64) u64 = (/ x y))
-         (pub remainder (x:u64 y:u64) u64 = (% x y))
          (pub unsigned_record (r:U) U = r)
          (pub recursive (n:u64) u64 ()
            (if (== n 0u) ((ret 0u)) ((ret (call recursive (- n 1u))))))",
     )
     .unwrap();
-    for export in ["quotient", "remainder"] {
-        let prepared = module.prepare_call(export).unwrap();
-        assert!(module.emit_native_rust(export).is_err());
-        for x in [0, 1u64 << 63, u64::MAX] {
-            for y in [0, 1, 2, u64::MAX] {
-                let expected = if export == "quotient" {
-                    x.checked_div(y)
-                } else {
-                    x.checked_rem(y)
-                }
-                .map(Value::U64);
-                let arguments = [Value::U64(x), Value::U64(y)];
-                let (actual, route) = prepared.run_with_route(
-                    &[],
-                    &arguments,
-                    Limits::default(),
-                    &mut Workspace::default(),
-                );
-                assert_rust_result(&actual, &expected, export);
-                assert_eq!(route, ExecutionRoute::Portable);
-            }
-        }
-    }
     let original: Arc<[Value]> = [Value::U64(u64::MAX)].into();
     let arguments = [Value::Record(original.clone())];
     let (actual, route) = module
@@ -1047,7 +1042,10 @@ fn emitted_unsigned_fixtures_and_released_artifact_identity_remain_bound_to_sour
             .encode(),
         artifact
     );
-    for export in EXPORTS {
+    for export in EXPORTS.into_iter().chain(["div", "rem"]) {
+        let module = operation_module(export);
+        let artifact = module.encode();
+        assert_eq!(Module::decode(&artifact).unwrap().encode(), artifact);
         let (_aot, text) = fixture(&module, export);
         assert_eq!(
             module.emit_native_rust(export).unwrap(),
@@ -1094,4 +1092,79 @@ fn emitted_unsigned_fixtures_and_released_artifact_identity_remain_bound_to_sour
         signed.emit_native_rust("walk").unwrap(),
         include_str!("../examples/fixtures/control_flow_aot.rs")
     );
+}
+
+#[test]
+fn euclid_loop_runs_natively_and_replays_short_budgets() {
+    let source = include_str!("../examples/cookbook/gcd.fluxr");
+    let module = fluxr::structured::SourceDocument::parse(source)
+        .unwrap()
+        .compile()
+        .unwrap();
+    let prepared = module.prepare_call("run").unwrap();
+    let mut workspace = Workspace::default();
+    let mut vm = Workspace::default();
+    for (x, y, expected) in [
+        (0, 0, 0),
+        (48, 18, 6),
+        (0, u64::MAX, u64::MAX),
+        (1 << 63, 1 << 62, 1 << 62),
+        (u64::MAX, 1 << 63, 1),
+    ] {
+        let args = [Value::U64(x), Value::U64(y)];
+        let (actual, route) =
+            prepared.run_with_route(&[], &args, Limits::default(), &mut workspace);
+        assert_eq!(actual, Ok(Value::U64(expected)));
+        assert_jit_success(route);
+        for instructions in 0..=96 {
+            let limits = Limits {
+                instructions,
+                ..Limits::default()
+            };
+            let expected = portable(&module, "run", &[], &args, limits, &mut vm);
+            let (actual, route) = prepared.run_with_route(&[], &args, limits, &mut workspace);
+            assert_eq!(actual, expected);
+            if actual.is_err() {
+                assert_eq!(route, ExecutionRoute::Portable);
+            }
+        }
+    }
+}
+
+#[test]
+fn boolean_negation_preserves_branch_metering_and_skips_zero_divisors() {
+    let source = include_str!("fixtures/unsigned_guard.flux");
+    let module = Arc::new(Module::compile_compact(source).unwrap());
+    assert_eq!(module.emit_native_rust("guard").unwrap(), guard_aot::TEXT);
+    let aot = guard_aot::owned(&module).unwrap();
+    let prepared = module.prepare_call("guard").unwrap();
+    let mut vm = Workspace::default();
+    let mut workspace = Workspace::default();
+    for x in [0, 1 << 63, u64::MAX] {
+        for y in [0, 1, 1 << 63, u64::MAX] {
+            let args = [Value::U64(x), Value::U64(y)];
+            let expected = Value::U64(x.checked_div(y).unwrap_or(x));
+            for instructions in 0..=16 {
+                let limits = Limits {
+                    instructions,
+                    ..Limits::default()
+                };
+                let oracle = portable(&module, "guard", &[], &args, limits, &mut vm);
+                let (jit, route) = prepared.run_with_route(&[], &args, limits, &mut workspace);
+                let (ahead, aot_route) =
+                    aot.run_with_route(call("guard", &args, limits), &mut workspace);
+                assert_eq!(jit, oracle);
+                assert_eq!(ahead, oracle);
+                if instructions == 16 {
+                    assert_eq!(jit, Ok(expected.clone()));
+                    assert_jit_success(route);
+                    assert_eq!(aot_route, ExecutionRoute::AheadOfTime);
+                }
+                if jit.is_err() {
+                    assert_eq!(route, ExecutionRoute::Portable);
+                    assert_eq!(aot_route, ExecutionRoute::Portable);
+                }
+            }
+        }
+    }
 }

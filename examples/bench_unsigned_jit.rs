@@ -59,6 +59,21 @@ const CASES: [Case; 6] = [
     },
 ];
 
+const DIVISION: [Case; 2] = [
+    Case {
+        name: "div",
+        operator: "/",
+        boolean: false,
+        kernel: u64::checked_div,
+    },
+    Case {
+        name: "rem",
+        operator: "%",
+        boolean: false,
+        kernel: u64::checked_rem,
+    },
+];
+
 fn corpus(case: &Case) -> Vec<[u64; 2]> {
     let high = 1u64 << 63;
     let mut rows = vec![
@@ -137,7 +152,12 @@ fn timed(count: usize, mut call: impl FnMut(usize) -> u64) -> (u64, u64) {
     (black_box(checksum), start.elapsed().as_nanos() as u64)
 }
 
-fn run_case(case: &Case, count: usize, samples: usize) -> Result<Json, Box<dyn Error>> {
+fn run_case(
+    case: &Case,
+    count: usize,
+    samples: usize,
+    route_required: ExecutionRoute,
+) -> Result<Json, Box<dyn Error>> {
     let source = format!(
         "v2 (pub run (x:u64 y:u64) {} = ({} x y))",
         if case.boolean { "bool" } else { "u64" },
@@ -185,9 +205,8 @@ fn run_case(case: &Case, count: usize, samples: usize) -> Result<Json, Box<dyn E
             let expected = value(case, expected[n]);
             let (actual, route) = prepared.run_with_route(&[], arguments, LIMITS, &mut workspace);
             assert_eq!(
-                route,
-                ExecutionRoute::TypedJit,
-                "{} must execute native code: sample={sample} row={n} arguments={arguments:?} actual={actual:?} limits={LIMITS:?} native_prepared={native_prepared} source={source:?}",
+                route, route_required,
+                "{} unexpected execution route: sample={sample} row={n} arguments={arguments:?} actual={actual:?} limits={LIMITS:?} native_prepared={native_prepared} source={source:?}",
                 case.name,
             );
             assert_eq!(actual?, expected);
@@ -237,8 +256,8 @@ fn run_case(case: &Case, count: usize, samples: usize) -> Result<Json, Box<dyn E
                     );
                     assert_eq!(
                         route,
-                        ExecutionRoute::TypedJit,
-                        "{} timed invocation declined: sample={sample} iteration={n} arguments={:?} actual={actual:?} limits={LIMITS:?} native_prepared={native_prepared}",
+                        route_required,
+                        "{} unexpected timed route: sample={sample} iteration={n} arguments={:?} actual={actual:?} limits={LIMITS:?} native_prepared={native_prepared}",
                         case.name,
                         args[n % rows.len()]
                     );
@@ -248,11 +267,26 @@ fn run_case(case: &Case, count: usize, samples: usize) -> Result<Json, Box<dyn E
             assert_eq!(checksum, expected_checksum, "{} lane {lane}", case.name);
             times[lane] = elapsed_ns;
         }
-        observations.push(json!({"sample": sample, "source_compile_ns": source_compile_ns,
+        let (elapsed, timed, validation) = if route_required == ExecutionRoute::Portable {
+            (
+                "prepared_portable_elapsed_ns",
+                "timed_portable_witnesses",
+                "validation_portable_witnesses",
+            )
+        } else {
+            (
+                "prepared_jit_elapsed_ns",
+                "timed_native_witnesses",
+                "validation_native_witnesses",
+            )
+        };
+        observations.push(
+            json!({"sample": sample, "source_compile_ns": source_compile_ns,
             "cold_prepare_ns": cold_prepare_ns, "phase_order_start": sample % 3,
             "rust_checked_kernel_elapsed_ns": times[0], "rust_checked_host_elapsed_ns": times[1],
-            "prepared_jit_elapsed_ns": times[2], "timed_native_witnesses": count,
-            "validation_native_witnesses": rows.len(), "checksum": format!("{expected_checksum:016x}")}));
+            (elapsed): times[2], (timed): count, (validation): rows.len(),
+            "checksum": format!("{expected_checksum:016x}")}),
+        );
     }
     Ok(
         json!({"operation": case.name, "source": source, "input_pairs": rows,
@@ -263,10 +297,22 @@ fn run_case(case: &Case, count: usize, samples: usize) -> Result<Json, Box<dyn E
 fn main() -> Result<(), Box<dyn Error>> {
     let (mut iterations, mut samples) = (100_000usize, 5usize);
     let mut args = std::env::args().skip(1);
+    let mut division = false;
+    let mut route = ExecutionRoute::TypedJit;
     while let Some(flag) = args.next() {
+        if flag == "--division" || flag == "--division-baseline" {
+            if division {
+                return Err("select one division mode".into());
+            }
+            division = true;
+            if flag == "--division-baseline" {
+                route = ExecutionRoute::Portable;
+            }
+            continue;
+        }
         if flag == "--help" {
             println!(
-                "bench_unsigned_jit [--iterations 1..1000000] [--samples 1..15]; requires release typed-jit"
+                "bench_unsigned_jit [--division|--division-baseline] [--iterations 1..1000000] [--samples 1..15]; requires release typed-jit"
             );
             return Ok(());
         }
@@ -290,21 +336,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     if cfg!(debug_assertions) {
         return Err("requires a release build".into());
     }
-    let cases = CASES
+    let cases = (if division { &DIVISION[..] } else { &CASES[..] })
         .iter()
-        .map(|case| run_case(case, iterations, samples))
+        .map(|case| run_case(case, iterations, samples, route))
         .collect::<Result<Vec<_>, _>>()?;
     println!(
         "{}",
-        serde_json::to_string(&json!({"schema": "fluxr-unsigned-jit-probe-v1",
+        serde_json::to_string(
+            &json!({"schema": if division {"fluxr-unsigned-division-probe-v1"} else {"fluxr-unsigned-jit-probe-v1"},
         "iterations_per_arm": iterations, "samples_per_operation": samples,
         "limits": {"instructions": 4, "cells": 6, "frames": 1},
         "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
         "observation_unit": "whole batch elapsed nanoseconds; divide by iterations for batch mean",
-        "scope": "same successful checked u64 scalar values; kernel excludes host boundary; Rust host and prepared JIT include exact type/resource admission; JIT includes per-call native witness check",
+        "scope": if division {format!("successful checked u64 division and remainder; kernel excludes boundary; checked Rust host and prepared {route:?} include type/resource admission; prepared route asserted per call")} else {"same successful checked u64 scalar values; kernel excludes host boundary; Rust host and prepared JIT include exact type/resource admission; JIT includes per-call native witness check".to_owned()},
         "preparation": "fresh module per sample; source compilation separate; first prepare may initialize the shared ISA",
         "claims": "raw observations only; no speed ratio, population tails, or broader R10 acceptance",
-        "cases": cases}))?
+        "cases": cases})
+        )?
     );
     Ok(())
 }

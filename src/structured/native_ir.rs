@@ -197,21 +197,23 @@ impl TaggedScalarAdmission {
             return None;
         }
         let mut values = [0; 4];
-        for (index, (lane, value)) in values
-            .iter_mut()
-            .zip(call.inputs.iter().chain(call.arguments))
-            .enumerate()
-        {
-            *lane = match (
-                self.boolean_lanes & (1 << index) != 0,
-                self.unsigned_lanes & (1 << index) != 0,
-                value,
-            ) {
-                (false, false, Value::I64(value)) => *value,
-                (false, true, Value::U64(value)) => *value as i64,
-                (true, false, Value::Bool(value)) => i64::from(*value),
-                _ => return None,
-            };
+        // The admitted prefix contains at most four lanes. Iterate the two
+        // slices directly so the hot loop has no chained-iterator state.
+        let mut index = 0;
+        for slice in [call.inputs, call.arguments] {
+            for value in slice {
+                values[index] = match (
+                    self.boolean_lanes & (1 << index) != 0,
+                    self.unsigned_lanes & (1 << index) != 0,
+                    value,
+                ) {
+                    (false, false, Value::I64(value)) => *value,
+                    (false, true, Value::U64(value)) => *value as i64,
+                    (true, false, Value::Bool(value)) => i64::from(*value),
+                    _ => return None,
+                };
+                index += 1;
+            }
         }
         Some(values)
     }
@@ -659,6 +661,13 @@ fn blocks(code: &Code, module: &Module, slots: &[Shape], result: Shape) -> Optio
                         }
                         (Step::Field(record, *field), Shape::I64)
                     }
+                    Op::Unary(Unary::Not) => {
+                        // Boolean lanes are always 0 or 1. Reuse typed equality
+                        // with false and keep the original unary fuel charge.
+                        let value = builder.pop(Shape::Bool)?;
+                        let zero = builder.emit(Step::Const(0), Shape::Bool);
+                        builder.binary(Binary::Eq, value, zero)?
+                    }
                     Op::Binary(kind) => {
                         let right = builder.stack.pop()?;
                         let left = builder.stack.pop()?;
@@ -799,7 +808,7 @@ impl BlockBuilder<'_> {
         }
         let result = match (kind, left_type) {
             (Add | Sub | Mul | Div | Rem, Shape::I64) => Shape::I64,
-            (Add | Sub | Mul, Shape::U64) => Shape::U64,
+            (Add | Sub | Mul | Div | Rem, Shape::U64) => Shape::U64,
             (Eq, Shape::I64 | Shape::U64 | Shape::Bool) | (Lt | Le, Shape::I64 | Shape::U64) => {
                 Shape::Bool
             }
