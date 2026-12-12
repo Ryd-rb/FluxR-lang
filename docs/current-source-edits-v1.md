@@ -67,6 +67,49 @@ complete checked candidate on stdout. A stale digest fails without output.
 The input file stays unchanged. A live host must use its retained context
 and recheck authority at publication. Offline output carries no lease.
 
+## Expand a brief context
+
+Start an agent with `edit-context SOURCE DECLARATION_JSON --agent`. This
+returns the same declaration and exact source identity as `--brief`. The
+command without options still emits the full context. Ask for additional
+information only when an edit needs it.
+
+```powershell
+$file = 'tests/fixtures/edit_context_chain.fluxr'
+$key = '{"name":"score"}'
+$view = fluxr-cli edit-context $file $key --agent | ConvertFrom-Json
+$pin = $view.source.revision
+$query = '{"callables":[{"name":"step"}],"local_types":true}'
+fluxr-cli edit-context $file $key --agent $pin $query
+fluxr-cli edit-context $file $key --agent $pin '{"surrounding":{"name":"step"}}'
+```
+
+The selection is a JSON object. Omitted arrays are empty and `local_types`
+defaults to false. Use exact names and a separate receiver for methods.
+
+| Field | Requested information |
+| --- | --- |
+| `callables` | Signatures for declaration keys such as `{"name":"get","receiver":"Point"}` |
+| `receivers` | Method signatures for the named receivers |
+| `records`, `enums` | Named type definitions |
+| `local_types` | Nominal types reachable from the target's bindings, result and inputs |
+| `surrounding` | Exact checked source of one declaration identified by its key |
+
+The [AC1 packet](agent-context-v1.md) carries the current scope and requested
+signatures. Check `truncated` before relying on completeness. Reduce the
+selection if the report exceeds the byte limit. The CLI limits selection JSON
+to 16 KiB and uses the default query limits of 16 KiB and 128 items.
+Unknown names, duplicate selectors and stale digests fail without a partial
+reply. A failed digest check requires reading the updated source.
+
+In a live host, call `draft.expand_context_json(&ticket, &selection, limits, &cancel)`
+and keep the returned ticket for the next expansion or edit. It retains the
+original reads and adds behavioral revisions covering the selected functions
+and their transitive dependencies. Send only the report to the worker.
+The host still validates the capture, generation, grants and checked candidate.
+An offline CLI invocation reconstructs a read-only draft from the pinned file.
+It cannot publish an edit or issue a live ticket.
+
 ## Host and agent sequence
 
 1. The host captures its `VersionedProgram` under its publication lock and

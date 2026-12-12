@@ -11,7 +11,7 @@ encode a signature in one whitespace-delimited token. For example,
 `pub ratio @uuu x y ret div x y` takes two unsigned arguments and returns
 their checked quotient. Use
 `fluxr-cli type-codes SOURCE` for a checked projection. Request a single
-declaration with `fluxr-cli edit-context SOURCE DECLARATION_JSON --brief`
+declaration with [`fluxr-cli edit-context SOURCE DECLARATION_JSON --agent`](docs/current-source-edits-v1.md#expand-a-brief-context)
 and use [`edit-node`](docs/current-source-edits-v1.md#replace-one-node) to
 prepare a change against the inspected revision. The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.

@@ -1,5 +1,9 @@
 # Supported scope
 
+[Expandable edit contexts](current-source-edits-v1.md#expand-a-brief-context)
+start with a declaration and source revision. Agents can request additional
+signatures, local types or one surrounding declaration.
+
 [Repair diagnostics](checked-diagnostics-v1.md) expose the first checked
 failure against a pinned revision. Missing operands, enclosing statement
 counts and type mismatches include context when the compiler knows it.

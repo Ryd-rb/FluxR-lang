@@ -294,6 +294,38 @@ impl CurrentSource {
             && self.compiler == other.compiler
             && self.buffer_version == other.buffer_version
     }
+    // Both context reads and edited bodies can reach a registered declaration
+    // through immutable helpers. Pin those callees even if their summaries
+    // were omitted. The caller supplies the graph for the exact checked body.
+    fn retain_reads(
+        &self,
+        module: &Module,
+        mut pending: Vec<usize>,
+        reads: &mut BTreeMap<String, Revision>,
+        cancel: &Cancellation,
+    ) -> EditResult<()> {
+        if pending.is_empty() {
+            return check(cancel);
+        }
+        let graph = module.call_dependencies();
+        let mut seen = BTreeSet::new();
+        while let Some(index) = pending.pop() {
+            check(cancel)?;
+            if seen.insert(index) {
+                pending.extend(graph[index].iter().copied());
+                if let Some(target) = &self.targets[index] {
+                    reads.extend(
+                        self.capture
+                            .snapshot()
+                            .behavior_read_set([target.as_str()])
+                            .map_err(EditFailure::checked)?,
+                    );
+                }
+            }
+        }
+        check(cancel)
+    }
+
     fn check_capabilities(&self, module: &Module) -> EditResult<()> {
         let granted = self
             .capture
@@ -548,6 +580,19 @@ pub struct CurrentContext {
     capture: VersionedSnapshot,
     original_body: Option<String>,
 }
+
+/// Optional analysis retrieval against a retained current-source ticket.
+/// Selectors confer no edit authority; use the returned ticket to retain reads.
+#[derive(Clone, Debug, Default, serde::Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContextSelection {
+    pub callables: Vec<DeclarationKey>,
+    pub receivers: Vec<String>,
+    pub records: Vec<String>,
+    pub enums: Vec<String>,
+    pub local_types: bool,
+    pub surrounding: Option<DeclarationKey>,
+}
 impl fmt::Debug for CurrentContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CurrentContext")
@@ -691,6 +736,219 @@ impl CurrentDraft {
             declaration: &self.base.text[span.start..span.end],
         };
         json_limited(&brief, budget)
+    }
+
+    /// Fetch selected signatures and at most one exact source declaration.
+    /// The returned ticket retains every selected callable's transitive reads,
+    /// including summaries omitted by output limits. Apply edits with that ticket.
+    pub fn expand_context_json(
+        &self,
+        context: &CurrentContext,
+        selection: &ContextSelection,
+        limits: QueryLimits,
+        cancel: &Cancellation,
+    ) -> EditResult<(CurrentContext, String)> {
+        let index = self.validate_context(context, cancel)?;
+        if limits.max_bytes == 0
+            || limits.max_bytes > MAX_REPORT_BYTES
+            || limits.max_items > MAX_ITEMS
+        {
+            return Err(EditFailure::new(
+                FailureKind::InvalidRequest,
+                "invalid expansion limits",
+            ));
+        }
+        let count = selection
+            .callables
+            .len()
+            .saturating_add(selection.receivers.len())
+            .saturating_add(selection.records.len())
+            .saturating_add(selection.enums.len())
+            .saturating_add(usize::from(selection.surrounding.is_some()));
+        if count > MAX_ITEMS {
+            return Err(EditFailure::new(
+                FailureKind::ResourceLimit,
+                "expansion selector limit",
+            ));
+        }
+        for key in selection
+            .callables
+            .iter()
+            .chain(selection.surrounding.iter())
+        {
+            if !valid_name(&key.name) || key.receiver.as_deref().is_some_and(|r| !valid_name(r)) {
+                return Err(EditFailure::new(
+                    FailureKind::InvalidRequest,
+                    "invalid declaration selector",
+                ));
+            }
+        }
+        let source = &self.draft.sketch;
+        let mut callables = Vec::new();
+        for key in &selection.callables {
+            check(cancel)?;
+            let target = BodyTarget {
+                receiver: key.receiver.clone(),
+                name: key.name.clone(),
+            };
+            locate(source, &target)?;
+            if callables.contains(&target) {
+                return Err(EditFailure::new(
+                    FailureKind::InvalidRequest,
+                    "duplicate callable selector",
+                ));
+            }
+            callables.push(target);
+        }
+        for (i, receiver) in selection.receivers.iter().enumerate() {
+            check(cancel)?;
+            if !valid_name(receiver) || selection.receivers[..i].contains(receiver) {
+                return Err(EditFailure::new(
+                    FailureKind::InvalidRequest,
+                    "invalid or duplicate receiver selector",
+                ));
+            }
+            let mut found = false;
+            for f in &source.functions {
+                if f.receiver.as_ref() == Some(receiver) {
+                    found = true;
+                    let target = BodyTarget {
+                        receiver: f.receiver.clone(),
+                        name: f.name.clone(),
+                    };
+                    if !callables.contains(&target) {
+                        callables.push(target);
+                    }
+                }
+            }
+            if !found {
+                return Err(EditFailure::new(
+                    FailureKind::InvalidRequest,
+                    "unknown receiver selector",
+                ));
+            }
+        }
+        let mut records: Vec<_> = selection.records.iter().map(String::as_str).collect();
+        let mut enums: Vec<_> = selection.enums.iter().map(String::as_str).collect();
+        // Validate explicit requests before adding inferred, possibly overlapping types.
+        SignatureSelection::Explicit {
+            records: &records,
+            enums: &enums,
+            callables: &callables,
+        }
+        .validate(source, cancel)?;
+        fn nominal<'a>(ty: &'a Type, records: &mut Vec<&'a str>, enums: &mut Vec<&'a str>) {
+            match ty {
+                Type::Record(name) if !records.contains(&name.as_str()) => records.push(name),
+                Type::Enum(name) if !enums.contains(&name.as_str()) => enums.push(name),
+                Type::List(inner) => nominal(inner, records, enums),
+                _ => {}
+            }
+        }
+        if selection.local_types {
+            let f = &source.functions[index];
+            for b in f.params.iter().chain(&f.locals).chain(&source.inputs) {
+                nominal(&b.ty, &mut records, &mut enums);
+            }
+            nominal(&f.result, &mut records, &mut enums);
+            // Include the bounded nominal closure, so nested field types are usable.
+            let (mut next_record, mut next_enum) = (0, 0);
+            while next_record < records.len() || next_enum < enums.len() {
+                check(cancel)?;
+                if let Some(&name) = records.get(next_record) {
+                    next_record += 1;
+                    if let Some(record) = source.records.iter().find(|r| r.name == name) {
+                        for field in &record.fields {
+                            nominal(&field.ty, &mut records, &mut enums);
+                        }
+                    }
+                }
+                if let Some(&name) = enums.get(next_enum) {
+                    next_enum += 1;
+                    if let Some(enumeration) = source.enums.iter().find(|e| e.name == name) {
+                        for variant in &enumeration.variants {
+                            if let Some(ty) = &variant.payload {
+                                nominal(ty, &mut records, &mut enums);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let surrounding = selection
+            .surrounding
+            .as_ref()
+            .map(|key| self.base.index(key))
+            .transpose()?;
+        let declaration = surrounding.map(|i| {
+            let span = self.base.document.source_map().functions()[i].span();
+            &self.base.text[span.start..span.end]
+        });
+        if declaration.is_some_and(|text| text.len() > limits.max_bytes) {
+            return Err(EditFailure::new(
+                FailureKind::OutputLimit,
+                "surrounding declaration exceeds byte budget",
+            ));
+        }
+        let mut expanded = context.clone();
+        let mut pending = Vec::new();
+        for target in &callables {
+            pending.push(locate(source, target)?);
+        }
+        if let Some(i) = surrounding {
+            pending.push(i);
+        }
+        self.base.retain_reads(
+            self.base.capture.snapshot().module(),
+            pending,
+            &mut expanded.reads,
+            cancel,
+        )?;
+        let mut packet_budget = limits.max_bytes;
+        for _ in 0..16 {
+            check(cancel)?;
+            let ticket = self.draft.query_compact(
+                context.binding(),
+                context.ticket.target(),
+                SignatureSelection::Explicit {
+                    records: &records,
+                    enums: &enums,
+                    callables: &callables,
+                },
+                QueryLimits {
+                    max_bytes: packet_budget,
+                    max_items: limits.max_items,
+                },
+                cancel,
+            )?;
+            let mut report = serde_json::json!({"analysis_only": true, "source": context.source,
+                "signatures": ticket.packet(), "visible_items": ticket.visible_items(),
+                "selected_items": ticket.selected_items(), "unselected_items": ticket.unselected_items(),
+                "truncated": ticket.truncated()});
+            if let Some(declaration) = declaration {
+                report["declaration"] = declaration.into();
+            }
+            // Both the AC1 packet and optional declaration are independently bounded
+            // by admitted source/output limits; JSON escaping also counts as bytes.
+            let json = serde_json::to_string(&report).expect("fixed report");
+            let size = json.len();
+            if size <= limits.max_bytes {
+                check(cancel)?;
+                return Ok((expanded, json));
+            }
+            packet_budget = packet_budget
+                .checked_sub(size - limits.max_bytes)
+                .ok_or_else(|| {
+                    EditFailure::new(
+                        FailureKind::OutputLimit,
+                        "expansion envelope exceeds byte budget",
+                    )
+                })?;
+        }
+        Err(EditFailure::new(
+            FailureKind::OutputLimit,
+            "expansion envelope retry bound",
+        ))
     }
 
     /// Replace a unique authored expression or statement in the pinned body.
@@ -841,25 +1099,8 @@ impl CurrentDraft {
         next.reads.extend(context.reads.clone());
         // Include newly introduced calls. No missing/truncated displayed
         // dependency can silently become an unprotected assumption.
-        let graph = checked.call_dependencies();
-        let mut pending = vec![index];
-        let mut seen = BTreeSet::new();
-        while let Some(callee) = pending.pop() {
-            if !seen.insert(callee) {
-                continue;
-            }
-            pending.extend(graph[callee].iter().copied());
-            if let Some(target) = &self.base.targets[callee] {
-                next.reads.extend(
-                    self.base
-                        .capture
-                        .snapshot()
-                        .behavior_read_set([target.as_str()])
-                        .map_err(EditFailure::checked)?,
-                );
-            }
-        }
-        check(cancel)?;
+        self.base
+            .retain_reads(&checked, vec![index], &mut next.reads, cancel)?;
         Ok(next)
     }
     pub fn finish(&self, author: &str, cancel: &Cancellation) -> EditResult<CurrentProposal> {

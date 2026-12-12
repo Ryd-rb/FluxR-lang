@@ -1,0 +1,4 @@
+fluxr 1
+fn twice @ii x ret mul 2 x
+fn step @ii x ret add call twice 1 x 1
+pub score @ii x do @i n 2 set n call step 1 x ret add n 1

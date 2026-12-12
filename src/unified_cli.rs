@@ -25,6 +25,7 @@ usage: fluxr-cli version\n\
        fluxr-cli check-json SOURCE [--repair SOURCE_SHA256 MAX_BYTES]\n\
        fluxr-cli type-codes SOURCE\n\
        fluxr-cli edit-context SOURCE DECLARATION_JSON [--brief]\n\
+       fluxr-cli edit-context SOURCE DECLARATION_JSON --agent [SOURCE_SHA256 SELECTION_JSON]\n\
        fluxr-cli edit-node SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\
        fluxr-cli run SOURCE EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
        fluxr-cli test-suite CATALOG [OPTIONS]\n\
@@ -421,10 +422,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         ("edit-context", [path, declaration])
         | ("edit-context", [path, declaration, _])
+        | ("edit-context", [path, declaration, _, _, _])
         | ("edit-node", [path, declaration, _, _]) => {
-            if command == "edit-context" && rest.len() == 3 && rest[2] != "--brief" {
-                return Err("unknown edit-context option".into());
-            }
             // Offline inspection only. Persistent hosts retain the actual
             // CurrentContext ticket and use the library preparation API.
             use fluxr::collaboration::{DeclarationKey, Mode, Snapshot, Target, VersionedProgram};
@@ -432,7 +431,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 SourceDocument,
                 authoring::{
                     Cancellation, QueryLimits,
-                    current::{CurrentSource, MAX_REPORT_BYTES, SourcePins},
+                    current::{ContextSelection, CurrentSource, MAX_REPORT_BYTES, SourcePins},
                 },
             };
             use sha2::{Digest, Sha256};
@@ -440,15 +439,30 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 return Err("declaration selector exceeds byte limit".into());
             }
             let key: DeclarationKey = serde_json::from_str(declaration)?;
+            let (pin, selection) = match &rest[2..] {
+                [] => (None, None),
+                [flag] if matches!(flag.as_str(), "--brief" | "--agent") => (None, None),
+                [flag, pin, query] if flag == "--agent" => {
+                    if query.len() > QueryLimits::default().max_bytes {
+                        return Err("context selection exceeds byte limit".into());
+                    }
+                    (Some(pin), Some(query))
+                }
+                [pin, _] => (Some(pin), None),
+                _ => return Err("unknown edit-context option".into()),
+            };
             let text = source(path)?;
-            if command == "edit-node" {
-                if rest[2] != format!("{:x}", Sha256::digest(text.as_bytes())) {
-                    return Err("stale source digest, refresh edit-context".into());
-                }
-                if rest[3].len() > MAX_WIRE {
-                    return Err("edit JSON exceeds byte limit".into());
-                }
+            if let Some(pin) = pin
+                && *pin != format!("{:x}", Sha256::digest(text.as_bytes()))
+            {
+                return Err("stale source digest, refresh edit-context".into());
             }
+            if command == "edit-node" && rest[3].len() > MAX_WIRE {
+                return Err("edit JSON exceeds byte limit".into());
+            }
+            let selection = selection
+                .map(|s| serde_json::from_str::<ContextSelection>(s))
+                .transpose()?;
             let document = SourceDocument::parse_named(path, &text)?;
             document.compile()?;
             let compiler = Sha256::digest(fs::read(std::env::current_exe()?)?).into();
@@ -489,6 +503,16 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 io::stdout()
                     .lock()
                     .write_all(prepared.source().as_bytes())?;
+            } else if let Some(selection) = selection {
+                // This offline inspection has no publication authority. A live
+                // host retains the expanded ticket for any subsequent edit.
+                let (_, report) = draft.expand_context_json(
+                    &context,
+                    &selection,
+                    QueryLimits::default(),
+                    &cancel,
+                )?;
+                println!("{report}");
             } else if rest.len() == 3 {
                 println!(
                     "{}",

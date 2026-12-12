@@ -5,8 +5,8 @@ use fluxr::{
         authoring::{
             AuthoringDraft, BodyTarget, Cancellation, QueryLimits,
             current::{
-                CurrentDraft, CurrentProposal, CurrentSource, EditFailure, FailureKind,
-                MAX_REPORT_BYTES, SourcePins,
+                ContextSelection, CurrentDraft, CurrentProposal, CurrentSource, EditFailure,
+                FailureKind, MAX_REPORT_BYTES, SourcePins,
             },
         },
         diagnostics::DiagnosticCode,
@@ -268,6 +268,66 @@ fn new_calls_through_unregistered_helpers_protect_registered_dependencies() {
     let program = VersionedProgram::new(Snapshot::new(doc.source, targets).unwrap());
     let base = source(&program, text, &pins);
     let reader = proposal(&base, "main", "ret call helper 0", "reader");
+    // Even an omitted signature is an observed read. The helper is immutable
+    // here, but the writer can replace its registered dependency.
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &cancel,
+        )
+        .unwrap();
+    let (observed, reply) = draft
+        .expand_context_json(
+            &ctx,
+            &ContextSelection {
+                callables: vec![key("helper")],
+                ..Default::default()
+            },
+            QueryLimits {
+                max_items: 0,
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply).unwrap()["truncated"],
+        true
+    );
+    let (observed, _) = draft
+        .expand_context_json(
+            &observed,
+            &ContextSelection::default(),
+            QueryLimits::default(),
+            &cancel,
+        )
+        .unwrap();
+    let independent = draft
+        .replace_body(&observed, "ret 7", &cancel)
+        .unwrap()
+        .finish("agent", &cancel)
+        .unwrap();
+    assert!(
+        independent
+            .checked_change()
+            .behavior_requires
+            .contains_key("leaf")
+    );
+    let conflict = base
+        .prepare(
+            &[independent, proposal(&base, "leaf", "ret 2", "writer")],
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(
+        conflict.report().rejected[0].failure.kind,
+        FailureKind::DependencyConflict
+    );
     assert!(
         reader
             .checked_change()
@@ -993,4 +1053,213 @@ fn unicode_literals_are_whole_nodes_and_new_dependencies_still_conflict() {
         FailureKind::DependencyConflict
     );
     assert!(conflict.source().contains("café"));
+}
+
+#[test]
+fn expandable_context_is_exact_ordered_and_keeps_omitted_transitive_reads() {
+    let text = "fluxr 1\npub main @i ret 1\nfn helper @i ret call leaf 0\nfn leaf @i ret 2\nrust 6\nsecret";
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &cancel,
+        )
+        .unwrap();
+    let selection = ContextSelection {
+        callables: vec![key("leaf"), key("helper")],
+        surrounding: Some(key("helper")),
+        ..Default::default()
+    };
+    let (expanded, json) = draft
+        .expand_context_json(
+            &ctx,
+            &selection,
+            QueryLimits {
+                max_items: 0,
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["declaration"], "fn helper @i ret call leaf 0");
+    assert_eq!(report["truncated"], true);
+    assert_eq!(report["selected_items"], 2);
+    assert_eq!(report["visible_items"], 0);
+    assert!(!json.contains("secret"));
+    let (_, first) = draft
+        .expand_context_json(&ctx, &selection, QueryLimits::default(), &cancel)
+        .unwrap();
+    let mut reversed = selection.clone();
+    reversed.callables.reverse();
+    assert_eq!(
+        first,
+        draft
+            .expand_context_json(&ctx, &reversed, QueryLimits::default(), &cancel)
+            .unwrap()
+            .1
+    );
+    assert!(first.find("fn helper").unwrap() < first.find("fn leaf").unwrap());
+    let writer = proposal(&base, "leaf", "ret 9", "writer");
+    let make = |ticket| {
+        draft
+            .replace_body(ticket, "ret 3", &cancel)
+            .unwrap()
+            .finish("reader", &cancel)
+            .unwrap()
+    };
+    assert_eq!(
+        base.prepare(&[make(&ctx), writer.clone()], &cancel)
+            .unwrap()
+            .report()
+            .accepted
+            .len(),
+        2
+    );
+    let rejected = base.prepare(&[make(&expanded), writer], &cancel).unwrap();
+    assert!(
+        rejected
+            .report()
+            .rejected
+            .iter()
+            .any(|r| r.failure.kind == FailureKind::DependencyConflict)
+    );
+}
+
+#[test]
+fn expansion_rejects_bad_selectors_stale_tickets_and_foreign_programs() {
+    let (program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main"), key("other")], &cancel).unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &cancel,
+        )
+        .unwrap();
+    for selection in [
+        ContextSelection {
+            callables: vec![key("missing")],
+            ..Default::default()
+        },
+        ContextSelection {
+            callables: vec![key("leaf"), key("leaf")],
+            ..Default::default()
+        },
+        ContextSelection {
+            receivers: vec!["missing".into()],
+            ..Default::default()
+        },
+        ContextSelection {
+            records: vec!["missing".into()],
+            ..Default::default()
+        },
+        ContextSelection {
+            surrounding: Some(key("missing")),
+            ..Default::default()
+        },
+        ContextSelection {
+            callables: vec![key(&"x".repeat(65))],
+            ..Default::default()
+        },
+    ] {
+        assert!(
+            draft
+                .expand_context_json(
+                    &ctx,
+                    &selection,
+                    QueryLimits {
+                        max_items: 0,
+                        ..Default::default()
+                    },
+                    &cancel
+                )
+                .is_err()
+        );
+    }
+    let selection = ContextSelection::default();
+    assert_eq!(
+        failure(fill(&draft, "other", "ret 9").expand_context_json(
+            &ctx,
+            &selection,
+            QueryLimits::default(),
+            &cancel
+        ))
+        .kind,
+        FailureKind::StaleIdentity
+    );
+    let (foreign, foreign_pins) = setup(BASE);
+    let other = source(&foreign, BASE, &foreign_pins)
+        .begin(&[key("main"), key("other")], &cancel)
+        .unwrap();
+    assert_eq!(
+        failure(other.expand_context_json(&ctx, &selection, QueryLimits::default(), &cancel)).kind,
+        FailureKind::StaleIdentity
+    );
+    assert!(serde_json::from_str::<ContextSelection>(r#"{"unknown":true}"#).is_err());
+    assert!(
+        draft
+            .expand_context_json(
+                &ctx,
+                &selection,
+                QueryLimits {
+                    max_bytes: 64,
+                    max_items: 0
+                },
+                &cancel
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn expansion_fetches_receiver_and_nested_local_types_without_bodies() {
+    let text = "fluxr 1\nrec Q 1 n int\nrec P 1 q record Q\nmethod P get 1 self record P int ret field field self q n\npub main 1 p record P int ret 1";
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &cancel,
+        )
+        .unwrap();
+    let selection = ContextSelection {
+        local_types: true,
+        receivers: vec!["P".into()],
+        ..Default::default()
+    };
+    let (ticket, json) = draft
+        .expand_context_json(&ctx, &selection, QueryLimits::default(), &cancel)
+        .unwrap();
+    assert!(json.contains("rec Q 1 n int"));
+    assert!(json.contains("rec P 1 q record Q"));
+    assert!(json.contains("method P get 1 self record P int"));
+    assert!(!json.contains("ret field"));
+    draft
+        .replace_body(&ticket, "ret 2", &cancel)
+        .unwrap()
+        .finish("agent", &cancel)
+        .unwrap();
+    let mut duplicate = selection;
+    duplicate.receivers.push("P".into());
+    assert!(
+        draft
+            .expand_context_json(&ctx, &duplicate, QueryLimits::default(), &cancel)
+            .is_err()
+    );
 }
