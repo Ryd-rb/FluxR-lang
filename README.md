@@ -33,6 +33,8 @@ To recover a stale statement after a sibling edit,
 [request a checked rebase](docs/statement-rebase.md).
 [Trace affected checks](docs/structured-impact.md) across two snapshots
 while keeping the full suite mandatory.
+[Replay muted trials](crates/fluxr-game-host/EXPERIMENTS.md#replay-a-muted-trial)
+to compare game changes from the same checkpoint.
 Use [continuous runtime publication](docs/continuous-runtime.md) to switch
 future calls while older calls finish against their pinned generations.
 For local failure analysis, [record and replay task schedules](docs/task-replay.md)

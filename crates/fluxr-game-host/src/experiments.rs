@@ -4,6 +4,7 @@
 pub mod broker;
 #[path = "inspection.rs"]
 pub mod inspection;
+pub mod trials;
 use crate::{
     Fault, Host, Result, WorldPin,
     checkpoint::RollbackMode,
@@ -655,17 +656,28 @@ impl Manager {
         if world.0.paused.load(Ordering::Acquire) {
             return Err(fault("paused", "run world explicitly before stepping"));
         }
+        let fuel = self.step_fuel(input)?;
+        let mut owned = try_lock(&world.0.owned)?;
+        self.step_owned(world, input, fuel, &mut owned)
+    }
+    fn step_fuel(&self, input: &[InputSnapshot]) -> Result<u64> {
         if input.is_empty() || input.len() > crate::simulation::MAX_STEP_TICKS {
             return Err(fault("resource_limit", "tick request bound"));
         }
-        let fuel = self
-            .budget
+        self.budget
             .checked_quantum
             .instructions
             .checked_mul(input.len() as u64)
             .filter(|n| *n <= crate::simulation::MAX_REQUEST_WORK)
-            .ok_or_else(|| fault("resource_limit", "tick quantum bound"))?;
-        let mut owned = try_lock(&world.0.owned)?;
+            .ok_or_else(|| fault("resource_limit", "tick quantum bound"))
+    }
+    fn step_owned(
+        &self,
+        world: &World,
+        input: &[InputSnapshot],
+        fuel: u64,
+        owned: &mut Owned,
+    ) -> Result<StepReceipt> {
         let _running = self.quantum(world, fuel)?;
         // Reserve the bounded wire result before simulation can commit. Refund
         // unused capacity; an output flood cannot cause unreported commits.
@@ -729,9 +741,11 @@ impl Manager {
     }
     pub fn checkpoint(&self, client: &Client, world: &World) -> Result<Checkpoint> {
         self.authorize(client, world)?;
-        let checkpoint = tracked(world, try_lock(&world.0.owned)?.coordinator.checkpoint())?;
+        let mut owned = try_lock(&world.0.owned)?;
+        let checkpoint = tracked(world, owned.coordinator.checkpoint())?;
         Ok(Checkpoint {
             world: world.clone(),
+            base: owned.coordinator.game.world.pin().clone(),
             checkpoint,
         })
     }
@@ -1204,6 +1218,7 @@ impl Drop for Output {
 }
 pub struct Checkpoint {
     world: World,
+    base: WorldPin,
     checkpoint: publication::Checkpoint,
 }
 impl Checkpoint {

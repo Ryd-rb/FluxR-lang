@@ -33,6 +33,8 @@ obligations to one publisher revision. Its conclusions cover the supplied cases.
 one publication and requires a fresh grant for activation.
 [Structured impact](structured-impact.md) reports affected checks and
 preparations in shadow mode. All applicable checks remain required.
+[Muted game trials](../crates/fluxr-game-host/EXPERIMENTS.md#replay-a-muted-trial)
+resume pinned inputs on isolated forks and require fresh live publication.
 [Continuous runtime publication](continuous-runtime.md) bounds retained
 generations and physical calls. Rollback republishes retained code and
 state under a new revision. External effects persist.

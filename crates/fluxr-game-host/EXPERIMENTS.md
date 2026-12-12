@@ -131,6 +131,62 @@ capability. Their complete 4,000,000-instruction maximum is conservatively charg
 before migration. Semantic-asset publication uses its own exact-pin route and
 complete paused provider transaction.
 
+## Replay a muted trial
+
+Use `Manager::trial(&client, &checkpoint, ForkProvider::QualifiedCheckpoint)`
+for a speculative continuation. This uses the same fork, provider checks,
+reservation and task coordinator as an ordinary world. The returned
+`experiments::trials::Trial` keeps the underlying world private. It starts
+ready for replay and cannot be selected for presentation. `base()` identifies
+the original checkpoint's world pin, even if the live game has advanced.
+Each sibling restores the same starting random stream and advances it
+independently. A trial still pays for checkpoint decoding and rebinding.
+
+1. Capture a checkpoint on the authenticated live world. Retain the handle
+   while creating siblings. Choose a budget that covers the live owner,
+   all siblings and any older handles awaiting disposal.
+2. Use `inspect_trial` for the committed state, RNG and resource charges.
+   Prepare a local code proposal with `trial_draft`, `Draft::prepare` and
+   `promote`. The proposal targets only that trial.
+3. Call `trial_inputs(&client, &trial, inputs)` with a bounded sequence of
+   complete tick inputs. The first held-key transition and event sequence
+   continue the checkpoint cursor. The host checks the entire batch before
+   dispatch. It allows one prepared input batch per trial. Dropping the
+   batch releases that slot.
+4. Pass the single-use result to `replay_trial(&client, &trial, batch)`.
+   Dispatch checks the exact world and starting pin under the owner guard.
+   A changed pin requires new preparation. The ordinary simulation charges
+   work and output. Inspect completed ticks and faults. A later fault can
+   leave earlier ticks committed within the trial.
+5. Use `admit_trial_task`, `begin_trial_task`, `finish_trial_task` and
+   `cancel_trial_task` for ordinary bounded task work. `cancel_trial` stops
+   further publication. `discard_trial` consumes the trial. Dropping it
+   also stops publication. Outstanding inputs, drafts, work and results
+   keep their existing reservations until released.
+
+Discard all trial state and muted effects. To publish an edit to the live
+game, obtain a proposal grant on that world, capture its current pin,
+prepare the selected code change again and submit it through `promote`.
+A result from a sibling cannot stand in for live validation.
+
+From the repository root, set `FLUXR_GAME_TEST_ROOT` to an absolute path
+for disposable fixtures outside the checkout. Run
+`cargo run --manifest-path crates/fluxr-game-host/Cargo.toml --locked --release --example bench_trial_worlds -- 8`.
+The example rotates ordinary and trial forks of one, four and seven
+siblings. It disables private asset jobs and provisions the per-owner
+world, task and byte budgets to fit each cohort. Each sibling receives
+a different checked edit and eight turns. The example uses a rotating
+order on a single owner and records the largest difference in completed
+turns. This measures progress under that schedule only.
+
+The output includes per-world fork and disposal times, tick dispatch times
+and checkpoint time in nanoseconds. Trial dispatch includes input validation
+and preparation. Both paths use the same Rust allocation counter. Peak and
+live deltas count requested bytes above the pre-fork baseline, including
+temporary host work and benchmark bookkeeping. They exclude allocator slack,
+device memory and other allocations outside the Rust global allocator.
+`reserved` includes the parent and is the separate logical world charge.
+
 ## Executable handoff and qualification
 
 Build once (at most two Cargo jobs, external target):

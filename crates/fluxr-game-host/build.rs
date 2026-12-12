@@ -38,6 +38,7 @@ fn native_identity() -> String {
         include_bytes!("src/publication_state.rs").as_slice(),
         include_bytes!("src/checkpoint.rs").as_slice(),
         include_bytes!("src/experiments.rs").as_slice(),
+        include_bytes!("src/experiments/trials.rs").as_slice(),
         include_bytes!("src/experiment_broker.rs").as_slice(),
         include_bytes!("src/inspection.rs").as_slice(),
         include_bytes!("src/inspection_capture.rs").as_slice(),
