@@ -512,6 +512,20 @@ impl BoundU64Binary<'_> {
         if let Err(error) = self.check_controls(current_generation, cancel) {
             return (Err(error), ExecutionRoute::Portable);
         }
+        self.run_checked(x, y, limits, workspace)
+    }
+
+    // Caller has performed the generation/cancellation entry check exactly
+    // once. Guarded calls share this tail so a later cancellation cannot turn
+    // an admitted miss into a second entry rejection with a misleading route.
+    #[inline]
+    pub(super) fn run_checked(
+        &self,
+        x: u64,
+        y: u64,
+        limits: Limits,
+        workspace: &mut Workspace,
+    ) -> (Result<u64, Error>, ExecutionRoute) {
         #[cfg(all(
             feature = "typed-jit",
             target_arch = "x86_64",

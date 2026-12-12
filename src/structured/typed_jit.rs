@@ -17,6 +17,9 @@ use cranelift_codegen::{Context, control::ControlPlane};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::sync::{Arc, OnceLock};
 
+mod guarded;
+pub(super) use guarded::Division;
+
 pub(super) type Cache = OnceLock<Option<Native>>;
 const SMALL_LANES: usize = 4;
 

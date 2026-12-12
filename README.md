@@ -37,6 +37,9 @@ The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
 Rust hosts can [bind a binary unsigned export](docs/prepared-execution.md#bind-a-binary-unsigned-export)
 once and check the revision, cancellation flag and resource limits on each call.
+For recurring power-of-two divisors, hosts can measure
+[guarded division](docs/prepared-execution.md#specialize-a-recurring-divisor)
+against the generic binding.
 Use [atomic batches](docs/prepared-execution.md#execute-an-atomic-unsigned-batch)
 to process contiguous unsigned rows and publish output only on success.
 The typed JIT supports [short-circuit expressions](docs/prepared-execution.md#short-circuit-expressions)

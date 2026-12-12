@@ -8,6 +8,7 @@ mod compile;
 pub mod diagnostics;
 mod entry_modules;
 pub mod frontend;
+pub mod guarded;
 #[cfg(all(
     feature = "typed-jit",
     target_os = "linux",

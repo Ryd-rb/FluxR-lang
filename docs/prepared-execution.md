@@ -179,6 +179,84 @@ measure checked arithmetic and value adaptation separately from the policy.
 Their triples contain elapsed nanoseconds, Rust allocator requests and
 requested bytes.
 
+## Specialize a recurring divisor
+
+`Module::bind_guarded_u64_division` accepts only an exact unsigned
+`x / y` export with two arguments and no host inputs. The host chooses
+a policy and explicitly requests a variant after successful observations.
+For a power of two, the typed JIT can emit an unsigned right shift with
+a constant shift count. Measure the complete checked call before enabling
+this optimization. A short run or frequent misses can cost more than a
+generic binding.
+
+```rust
+use fluxr::structured::{
+    Limits, Module, Workspace,
+    guarded::{GuardPolicy, GuardPrepareStatus, GuardRoute},
+    tiering::TierPin,
+};
+use std::sync::atomic::AtomicBool;
+
+let module = Module::compile_compact("v2 (pub run (x:u64 y:u64) u64 = (/ x y))").unwrap();
+let pin = TierPin { generation: 1, revision: 3 };
+let policy = GuardPolicy {
+    min_observations: 8, max_variants: 2,
+    max_preparations: 8, max_code_bytes: 4096,
+};
+let mut bound = module.bind_guarded_u64_division("run", pin, policy).unwrap();
+let cancel = AtomicBool::new(false);
+let mut ws = Workspace::default();
+for x in 41..49 {
+    let (value, _) = bound.run_with_route(x, 8, Limits::default(), pin, &cancel, &mut ws);
+    assert_eq!(value.unwrap(), x / 8);
+}
+let built = bound.prepare_divisor(8, pin, &cancel);
+let (value, route) = bound.run_with_route(99, 8, Limits::default(), pin, &cancel, &mut ws);
+assert_eq!(value.unwrap(), 12);
+assert_eq!(route == GuardRoute::GuardHit, built.status == GuardPrepareStatus::Ready);
+```
+
+Serialize calls and replacement with the host's authoritative generation
+and revision. A stale pin or cancellation rejects entry. The divisor
+and resource checks precede specialized execution. Misses take the
+ordinary bound path once. It preserves portable diagnostics for zero,
+insufficient budgets and other declines. Use the returned `GuardRoute`
+to distinguish a hit, generic JIT completion, portable execution and
+entry rejection. Calls never trigger variant compilation.
+
+A binding owns a FIFO of at most 16 active variants. Each divisor can
+consume one preparation attempt per revision, with at most 64 total.
+`prepare_divisor` runs synchronously. Cancellation is checked before
+and after compilation. A failed or cancelled build cannot evict an active
+variant. One unpublished candidate can temporarily coexist with the
+active variants. All emitted variant bodies must fit under the configured
+cap of at most 16 MiB. Leave spare capacity or use `evict_divisor`
+before compiling. An evicted divisor cannot be prepared again on that
+revision. Use `replace` with a strictly increasing generation/revision
+pair to validate a new export and retire all previous variants.
+
+`resources()` separates specialized body bytes from the generic code
+borrowed from the module. Those figures exclude mapping granularity,
+unwind data and compiler scratch space. `stats()` tracks hits, misses,
+rejections, preparation time and discarded code. Without a supported
+typed JIT the same checked binding uses the portable path and cannot
+produce a variant.
+
+Run the [division benchmark](../examples/bench_guarded_division.rs)
+on a supported typed-JIT host.
+
+```sh
+cargo run --locked --release --features typed-jit --example bench_guarded_division -- 28 32768
+```
+
+The two arguments select rounds and calls per trace. Each round observes
+eight examples before preparation, then rotates seven controls over five
+held-out traces. Each cost triple gives total nanoseconds, Rust allocation
+requests and requested bytes. Timed loops include input selection, result
+folding and FluxR route checks. Rust controls use the same shift guard and
+model failures with `None`. FluxR also constructs diagnostic details on
+errors, which matters on the zero-divisor trace. There is no input packing.
+
 ## Route attribution and fallback
 
 Attribution belongs to each invocation, without global mutable counters.
