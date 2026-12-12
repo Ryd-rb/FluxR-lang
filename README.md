@@ -25,6 +25,8 @@ The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
 Rust hosts can [bind a binary unsigned export](docs/prepared-execution.md#bind-a-binary-unsigned-export)
 once and check the revision, cancellation flag and resource limits on each call.
+Use [atomic batches](docs/prepared-execution.md#execute-an-atomic-unsigned-batch)
+to process contiguous unsigned rows and publish output only on success.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
 with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.
 

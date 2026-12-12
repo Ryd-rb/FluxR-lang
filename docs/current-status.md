@@ -3,6 +3,9 @@
 [Bound unsigned calls](prepared-execution.md#bind-a-binary-unsigned-export)
 reuse a checked two-argument signature and preserve portable trap diagnostics.
 Generation checks depend on the host's revision pin. Cancellation is cooperative at entry.
+[Atomic unsigned batches](prepared-execution.md#execute-an-atomic-unsigned-batch)
+use a single native crossing for eligible straight-line plans and report the
+first failing row without exposing a partial result.
 
 [Behavior queries](behavior-queries.md) report transitive checked dependencies,
 source locations and unknown effects with revision-bound pagination.

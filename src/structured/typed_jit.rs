@@ -130,6 +130,95 @@ impl BoundU64Binary<'_> {
     }
 }
 
+/// A separate owned page: one native entry contains the entire contiguous
+/// loop. It never calls a scalar entry or retains a host pointer.
+pub(super) struct U64BinaryBatch {
+    admission: U64BinaryAdmission,
+    page: RegisteredPage,
+}
+
+impl U64BinaryBatch {
+    pub(super) fn compile(module: &Module, index: usize) -> Option<Self> {
+        let plan = Plan::lower(module, index)?;
+        let function = plan.function(plan.entry);
+        // Keep the first batch contract narrow: bounded straight-line kernels
+        // only, without nested native calls, data-dependent loops or records.
+        // The Plan's existing 512-operation / 32-lane ceilings still apply.
+        if function.blocks.len() != 1
+            || function
+                .slots
+                .iter()
+                .any(|shape| matches!(shape, Shape::Record(_)))
+            || function.blocks[0]
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::Call(_, _)))
+            || !matches!(function.blocks[0].exit, Exit::Return(_))
+            || plan.boundary.fixed.is_none()
+        {
+            return None;
+        }
+        let admission = plan.boundary.u64_binary_admission()?;
+        #[cfg(target_os = "windows")]
+        let call_conv = CallConv::WindowsFastcall;
+        #[cfg(target_os = "linux")]
+        let call_conv = CallConv::SystemV;
+        let mut signature = ir::Signature::new(call_conv);
+        signature
+            .params
+            .extend(std::iter::repeat_n(ir::AbiParam::new(types::I64), 4));
+        signature.returns.push(ir::AbiParam::new(types::I64));
+        let mut context = Context::for_function(ir::Function::with_name_signature(
+            ir::UserFuncName::default(),
+            signature,
+        ));
+        let mut frontend = FunctionBuilderContext::new();
+        let target = target()?;
+        emit_batch(
+            FunctionBuilder::new(&mut context.func, &mut frontend),
+            &plan,
+            target.frontend_config(),
+        );
+        Some(Self {
+            admission,
+            page: publish(&mut context, target)?,
+        })
+    }
+
+    pub(super) fn code_bytes(&self) -> usize {
+        self.page.code_bytes()
+    }
+
+    pub(super) fn run(
+        &self,
+        x: &[u64],
+        y: &[u64],
+        output: &mut [u64],
+        limits: super::Limits,
+    ) -> Option<usize> {
+        // The identical per-row ceiling is reserved for every row before
+        // entry. The host has also bounded row count and total reservation.
+        if x.len() != y.len() || x.len() != output.len() || x.len() > super::MAX_BATCH_ROWS {
+            return None;
+        }
+        self.admission.admit(limits)?;
+        type Entry = unsafe extern "system" fn(*const u64, *const u64, *mut u64, usize) -> usize;
+        // SAFETY: this page was emitted with exactly this platform ABI. All
+        // pointers name initialized aligned contiguous slices of the admitted
+        // equal length, and output is private and exclusive. The generated
+        // unsigned index is checked before each load/store; its maximum cannot
+        // overflow a byte offset. Checked arithmetic branches to a return of
+        // the failing row. The immutable registered page stays live throughout
+        // this sole native entry and does not retain any pointer afterwards.
+        let completed = unsafe {
+            let entry: Entry = std::mem::transmute(self.page.entry());
+            entry(x.as_ptr(), y.as_ptr(), output.as_mut_ptr(), x.len())
+        };
+        debug_assert!(completed <= x.len());
+        Some(completed)
+    }
+}
+
 /// A precompiled kernel over an admitted list borrowed from the host.
 #[derive(Debug)]
 pub(super) struct Scan {
@@ -238,35 +327,7 @@ impl Native {
             target.frontend_config(),
             scalar_abi,
         );
-        let code = context.compile(target, &mut ControlPlane::default()).ok()?;
-        // Calls (including outline stack probes) require external relocation.
-        // The only allowed trap metadata belongs to explicitly guarded division.
-        if !code.buffer.relocs().is_empty()
-            || code.buffer.traps().iter().any(|trap| {
-                !matches!(
-                    trap.code,
-                    ir::TrapCode::INTEGER_OVERFLOW | ir::TrapCode::INTEGER_DIVISION_BY_ZERO
-                )
-            })
-        {
-            return None;
-        }
-        #[cfg(target_os = "windows")]
-        let page = {
-            let UnwindInfo::WindowsX64(info) = code.create_unwind_info(target).ok()?? else {
-                return None;
-            };
-            let mut unwind = vec![0; info.emit_size()];
-            info.emit(&mut unwind);
-            RegisteredPage::publish(code.code_buffer(), &unwind).ok()?
-        };
-        #[cfg(target_os = "linux")]
-        let page = {
-            let UnwindInfo::SystemV(info) = code.create_unwind_info(target).ok()?? else {
-                return None;
-            };
-            RegisteredPage::publish(code.code_buffer(), info, target).ok()?
-        };
+        let page = publish(&mut context, target)?;
         if let Some(admission) = scalar {
             return Some(Self::Scalar(ScalarJit { admission, page }));
         }
@@ -280,6 +341,41 @@ impl Native {
             Self::Wide(Jit { boundary, page })
         })
     }
+}
+
+// Both entry shapes use the same validated relocation/trap and registered
+// immutable RX/unwind publication contract.
+fn publish(context: &mut Context, target: &dyn TargetIsa) -> Option<RegisteredPage> {
+    let code = context.compile(target, &mut ControlPlane::default()).ok()?;
+    // Calls (including outline stack probes) require external relocation.
+    // The only allowed trap metadata belongs to explicitly guarded division.
+    if !code.buffer.relocs().is_empty()
+        || code.buffer.traps().iter().any(|trap| {
+            !matches!(
+                trap.code,
+                ir::TrapCode::INTEGER_OVERFLOW | ir::TrapCode::INTEGER_DIVISION_BY_ZERO
+            )
+        })
+    {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    let page = {
+        let UnwindInfo::WindowsX64(info) = code.create_unwind_info(target).ok()?? else {
+            return None;
+        };
+        let mut unwind = vec![0; info.emit_size()];
+        info.emit(&mut unwind);
+        RegisteredPage::publish(code.code_buffer(), &unwind).ok()?
+    };
+    #[cfg(target_os = "linux")]
+    let page = {
+        let UnwindInfo::SystemV(info) = code.create_unwind_info(target).ok()?? else {
+            return None;
+        };
+        RegisteredPage::publish(code.code_buffer(), info, target).ok()?
+    };
+    Some(page)
 }
 
 impl ScalarJit {
@@ -593,6 +689,61 @@ fn emit(mut builder: FunctionBuilder<'_>, plan: &Plan, config: TargetFrontendCon
     emit.builder.ins().return_(&[ok]);
     emit.builder.switch_to_block(fail);
     let failed = emit.builder.ins().iconst(types::I32, 1);
+    emit.builder.ins().return_(&[failed]);
+    emit.builder.seal_all_blocks();
+    emit.builder.finalize(config);
+}
+
+fn emit_batch(mut builder: FunctionBuilder<'_>, plan: &Plan, config: TargetFrontendConfig) {
+    let start = builder.create_block();
+    builder.append_block_params_for_function_params(start);
+    builder.switch_to_block(start);
+    let abi = builder.block_params(start).to_vec();
+    let fail = builder.create_block();
+    let header = builder.create_block();
+    let row = builder.create_block();
+    let done = builder.create_block();
+    let mut emit = Emitter {
+        builder,
+        plan,
+        fail,
+        remaining: None,
+        inputs: Vec::new(),
+    };
+    let zero = emit.constant(0);
+    let index = emit.variable(zero);
+    emit.builder.ins().jump(header, &[]);
+    emit.builder.switch_to_block(header);
+    let current = emit.builder.use_var(index);
+    let more = emit
+        .builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThan, current, abi[3]);
+    emit.builder.ins().brif(more, row, &[], done, &[]);
+    emit.builder.switch_to_block(row);
+    let offset = emit.builder.ins().ishl_imm_s(current, 3);
+    let x = emit.builder.ins().iadd(abi[0], offset);
+    let y = emit.builder.ins().iadd(abi[1], offset);
+    let x = emit
+        .builder
+        .ins()
+        .load(types::I64, ir::MemFlagsData::trusted(), x, 0);
+    let y = emit
+        .builder
+        .ins()
+        .load(types::I64, ir::MemFlagsData::trusted(), y, 0);
+    let result = emit.function(plan.function(plan.entry), vec![vec![x], vec![y]]);
+    let output = emit.builder.ins().iadd(abi[2], offset);
+    emit.builder
+        .ins()
+        .store(ir::MemFlagsData::trusted(), result[0], output, 0);
+    let next = emit.builder.ins().iadd_imm_s(current, 1);
+    emit.builder.def_var(index, next);
+    emit.builder.ins().jump(header, &[]);
+    emit.builder.switch_to_block(done);
+    emit.builder.ins().return_(&[abi[3]]);
+    emit.builder.switch_to_block(fail);
+    let failed = emit.builder.use_var(index);
     emit.builder.ins().return_(&[failed]);
     emit.builder.seal_all_blocks();
     emit.builder.finalize(config);

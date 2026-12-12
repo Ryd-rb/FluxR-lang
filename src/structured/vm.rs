@@ -11,6 +11,21 @@ impl Module {
         export: &str,
         generation: u64,
     ) -> Result<BoundU64Binary<'_>, Error> {
+        self.validate_u64_binary(export)?;
+        let prepared = self.prepare_call(export)?;
+        Ok(BoundU64Binary {
+            generation,
+            #[cfg(all(
+                feature = "typed-jit",
+                target_arch = "x86_64",
+                any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+            ))]
+            native: prepared.typed.and_then(|native| native.bind_u64_binary()),
+            prepared,
+        })
+    }
+
+    pub(super) fn validate_u64_binary(&self, export: &str) -> Result<usize, Error> {
         let &function = self.exports.get(export).ok_or_else(|| {
             Error::coded(
                 DiagnosticCode::UnknownSymbol,
@@ -27,7 +42,17 @@ impl Module {
                 "bound scalar requires no inputs and (u64, u64) -> u64",
             ));
         }
-        let prepared = self.prepare_call(export)?;
+        Ok(function)
+    }
+
+    // Batch binding needs the portable oracle without preparing an unused
+    // scalar code page. Both bindings share the same signature validation.
+    pub(super) fn bind_u64_binary_portable(
+        &self,
+        export: &str,
+        generation: u64,
+    ) -> Result<BoundU64Binary<'_>, Error> {
+        self.validate_u64_binary(export)?;
         Ok(BoundU64Binary {
             generation,
             #[cfg(all(
@@ -35,8 +60,8 @@ impl Module {
                 target_arch = "x86_64",
                 any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
             ))]
-            native: prepared.typed.and_then(|native| native.bind_u64_binary()),
-            prepared,
+            native: None,
+            prepared: self.prepare_call_impl(export, false)?,
         })
     }
 
@@ -44,13 +69,19 @@ impl Module {
     /// returned handle borrows this exact immutable module revision; it cannot
     /// be rebound to a replacement module or to a caller-supplied export index.
     pub fn prepare_call(&self, export: &str) -> Result<PreparedCall<'_>, Error> {
+        self.prepare_call_impl(export, true)
+    }
+
+    fn prepare_call_impl(&self, export: &str, native: bool) -> Result<PreparedCall<'_>, Error> {
         let (export, &function) = self.exports.get_key_value(export).ok_or_else(|| {
             Error::coded(
                 DiagnosticCode::UnknownSymbol,
                 format!("unknown export {export}"),
             )
         })?;
-        self.prepare_function(function);
+        if native {
+            self.prepare_function(function);
+        }
         Ok(PreparedCall {
             module: self,
             export,
@@ -387,7 +418,7 @@ fn unavailable_native_reason() -> FallbackReason {
 pub struct PreparedCall<'module> {
     module: &'module Module,
     export: &'module str,
-    function: usize,
+    pub(super) function: usize,
     code: &'module Code,
     #[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
     scalar: Option<&'module super::native_scalar::Scalar>,
@@ -409,7 +440,7 @@ pub struct PreparedCall<'module> {
 /// Native declines replay the original portable evaluator for exact errors.
 /// Calls share immutable code only and require disjoint caller workspaces.
 pub struct BoundU64Binary<'module> {
-    prepared: PreparedCall<'module>,
+    pub(super) prepared: PreparedCall<'module>,
     generation: u64,
     #[cfg(all(
         feature = "typed-jit",
@@ -438,7 +469,7 @@ impl BoundU64Binary<'_> {
     }
 
     #[inline]
-    fn check_controls(
+    pub(super) fn check_controls(
         &self,
         current_generation: u64,
         cancel: &std::sync::atomic::AtomicBool,
@@ -508,7 +539,7 @@ impl BoundU64Binary<'_> {
     }
 
     #[inline(never)]
-    fn run_portable(
+    pub(super) fn run_portable(
         &self,
         x: u64,
         y: u64,

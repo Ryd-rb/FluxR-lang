@@ -73,6 +73,56 @@ requests and requested bytes. They exclude direct OS mappings. Divide batch
 times by iterations for amortized cost. Separate single-call samples include
 timer overhead and can fall below the clock resolution.
 
+## Execute an atomic unsigned batch
+
+Use `module.bind_u64_binary_batch("run", generation)?` for the same binary
+unsigned signature. Exports that reach host services are rejected. A batch
+binding owns its eligible compiled loop and borrows the module. Binding
+prepares no scalar code page. Reuse the binding and a `BatchWorkspace`
+across calls, and give concurrent calls separate workspaces.
+
+`run_with_route(x, y, output, limits, current_generation, &cancel, &mut workspace)`
+takes two contiguous `&[u64]` inputs and a same-length `&mut [u64]` output.
+The inputs may overlap. The exclusive output borrow rules out aliasing either
+input. Checks run in this order.
+
+1. Verify the generation and sample cancellation at entry as for a scalar.
+2. Verify equal lengths and reserve `len * limits.per_row.instructions`
+   with checked arithmetic. This must fit both `BatchLimits::total_instructions`
+   and 67,108,864 instructions. Each row has its own instruction, cell and
+   frame limits. The row cap is 65,536. With default limits the reservation
+   permits 1,342 rows. A smaller per-row budget can admit larger batches.
+3. Execute in index order into private staging, up to 512 KiB of row data
+   plus separate portable workspace. Copy to output only on complete success.
+
+Inspect `BatchOutcome.result`. A `BatchError` gives the first failed zero-based
+row and original error. Rejections before evaluation have no row. Every
+failure preserves the caller's entire output. Empty batches succeed after
+the entry checks. Cancellation arriving during execution applies on the next
+call. Use smaller batches to bound the interval between checks.
+
+Eligible straight-line, call-free scalar plans enter one native loop. The
+loop returns the index of the first declined row. Replay starts there with
+the original per-row budget to recover exact diagnostics. The speculative
+row can therefore cost one extra row of physical work. Unsupported plans and
+insufficient native ceilings use the portable evaluator. A completed native
+batch reports `TypedJit`. A failed row that required replay reports
+`Portable` with `native_crossings == 1`. A skipped native entry reports zero
+crossings. Use `run_portable_with` for the same publication contract with
+the portable evaluator throughout.
+
+Run `cargo run --locked --release --features typed-jit --example bench_bound_batch -- 20 8192`
+for rotated measurements at 0 through 1024 rows, including a middle trap
+and short fuel. Times are nanoseconds per measurement. Divide warm totals by
+`repeats` for latency per batch. For first-use cost add source compilation,
+binding and the first call. The benchmark counts Rust allocator requests and
+bytes alongside time. Every arm stages and copies output. The batch packing
+arm also splits interleaved pairs into two reusable vectors on every call.
+Row loops freeze the cancellation decision at batch entry. The checked Rust
+arm reports the same failure index without creating a FluxR diagnostic.
+Only the batch API counts physical native crossings. Scalar counts are
+successful native completions.
+
 ## Route attribution and fallback
 
 Attribution belongs to each invocation, without global mutable counters.
