@@ -95,3 +95,26 @@ and invalid UTF-8 transport failures use a generic JSON failure with an explicit
 null diagnostic; they are outside the checked-language parser's UTF-8 contract.
 Runtime diagnostics are available through the additive Rust APIs; this command
 does not execute exports or supply a second frontend grammar.
+
+## Request repair context
+
+Use `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 MAX_BYTES` for a
+[pinned repair report](repair-diagnostics-v1.md). Supply the lowercase SHA-256
+of the exact bytes you inspected and an output limit from 80 to 65,536 bytes.
+The CLI returns one complete JSON object without a trailing newline. If the
+object would exceed the limit, stdout stays empty and the process fails.
+Only `checked` exits successfully. A `stale_source` response means you need to
+read the file again before editing.
+
+For example, after saving a file with the exact contents
+`fluxr 1` followed by LF and `pub main @i ret add 1`, run the following in
+PowerShell.
+
+```powershell
+$pin = (Get-FileHash -Algorithm SHA256 main.fluxr).Hash.ToLowerInvariant()
+fluxr-cli check-json main.fluxr --repair $pin 4096
+```
+
+The `rejected` report identifies operand 2 of 2 at the end of `main`.
+Append the intended expression, such as ` 2`, and check the new revision.
+The compiler never supplies a value or executes a recovered prefix.

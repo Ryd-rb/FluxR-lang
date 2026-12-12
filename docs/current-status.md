@@ -1,5 +1,9 @@
 # Supported scope
 
+[Repair diagnostics](checked-diagnostics-v1.md) expose the first checked
+failure against a pinned revision. Missing operands, enclosing statement
+counts and type mismatches include context when the compiler knows it.
+
 [Inline type codes](unified-runtime-v1.md#inline-type-codes) and
 [revision-bound node edits](current-source-edits-v1.md#replace-one-node) are
 available through Rust and the CLI. The checked AST, artifact codecs and

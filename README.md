@@ -15,6 +15,8 @@ declaration with `fluxr-cli edit-context SOURCE DECLARATION_JSON --brief`
 and use [`edit-node`](docs/current-source-edits-v1.md#replace-one-node) to
 prepare a change against the inspected revision. The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
+For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
+with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.
 
 FluxR is a compact, checked language for programs embedded in Rust applications. A host can load a module, call its exports, and replace checked code while it runs. The portable VM and supported native execution paths use the same checked semantics.
 

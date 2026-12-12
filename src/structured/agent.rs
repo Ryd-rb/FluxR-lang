@@ -222,6 +222,9 @@ pub(super) fn parse_unified_named(
         record_sources: Vec::new(),
         enum_sources: Vec::new(),
         last_span: ByteSpan { start: 8, end: 8 },
+        declaration: None,
+        containing_count: None,
+        operand: None,
     };
     let source = parser.declarations(2).map_err(|e| parser.annotate(e))?;
     // A mixed document may contain much more native source than checked text.
@@ -299,6 +302,9 @@ struct Parser<'a> {
     record_sources: Vec<SourceLocation>,
     enum_sources: Vec<SourceLocation>,
     last_span: ByteSpan,
+    declaration: Option<&'a str>,
+    containing_count: Option<usize>,
+    operand: Option<(usize, usize)>,
 }
 
 impl<'a> Parser<'a> {
@@ -322,6 +328,9 @@ impl<'a> Parser<'a> {
             record_sources: Vec::new(),
             enum_sources: Vec::new(),
             last_span: ByteSpan { start: 0, end: 0 },
+            declaration: None,
+            containing_count: None,
+            operand: None,
         })
     }
     fn location(&self, span: ByteSpan) -> Option<SourceLocation> {
@@ -331,7 +340,29 @@ impl<'a> Parser<'a> {
         })
     }
     fn annotate(&self, e: Error) -> Error {
-        e.annotate(DiagnosticCode::Syntax, self.location(self.last_span))
+        self.annotate_as(e, "valid source token")
+    }
+    fn annotate_as(&self, e: Error, expected: &str) -> Error {
+        let mut e = e.annotate(DiagnosticCode::Syntax, self.location(self.last_span));
+        if self.unified
+            && let Some(d) = e.diagnostic_mut()
+            && d.parser_context.is_none()
+        {
+            let eof = self.last_span.start == self.text.len();
+            let missing = self.operand.filter(|_| eof);
+            d.parser_context = Some(super::diagnostics::RepairContext {
+                declaration: self.declaration.map(str::to_owned),
+                expected: expected.into(),
+                received: if eof { "end_of_input" } else { "source_token" }.into(),
+                containing_count: self.containing_count,
+                missing_operand_index: missing.map(|(index, _)| index),
+                operand_count: missing.map(|(_, count)| count),
+                repair_hint: missing.map(|(index, count)| {
+                    format!("Supply expression operand {index} of {count} and recheck the complete source.")
+                }),
+            });
+        }
+        e
     }
     fn begin_span(&mut self) -> Option<usize> {
         self.identity.as_ref()?;
@@ -389,6 +420,7 @@ impl<'a> Parser<'a> {
                 start,
                 end: start + tag.len(),
             };
+            self.declaration = None;
             self.node(0)?;
             if self.unified && super::unified_source::is_native_tag(tag) {
                 let end = super::unified_source::skip_native(self.text, start, &mut self.nodes)
@@ -412,6 +444,7 @@ impl<'a> Parser<'a> {
             );
             match tag {
                 "inputs" => {
+                    self.declaration = Some("inputs");
                     let inputs = self.bindings()?;
                     if source.inputs.len() + inputs.len() > MAX_BINDINGS {
                         return Err(error("FA1 input count exceeds limit"));
@@ -420,11 +453,13 @@ impl<'a> Parser<'a> {
                 }
                 "rec" => {
                     let name = self.name()?;
+                    self.declaration = Some(&self.text[self.last_span.start..self.last_span.end]);
                     let fields = self.bindings()?;
                     source.records.push(Record { name, fields });
                 }
                 "enum" => {
                     let name = self.name()?;
+                    self.declaration = Some(&self.text[self.last_span.start..self.last_span.end]);
                     let count = self.count(MAX_BINDINGS)?;
                     let mut variants = Vec::new();
                     for _ in 0..count {
@@ -504,7 +539,10 @@ impl<'a> Parser<'a> {
                 }
             },
         );
-        token.ok_or_else(|| self.annotate(error("unexpected end of FA1 source")))
+        token.ok_or_else(|| {
+            let e = error("unexpected end of FA1 source");
+            if self.unified { e } else { self.annotate(e) }
+        })
     }
     fn expect(&mut self, expected: &str) -> Result<()> {
         if self.word()? != expected {
@@ -513,6 +551,13 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     fn count(&mut self, limit: usize) -> Result<usize> {
+        if !self.unified {
+            return self.count_inner(limit);
+        }
+        self.count_inner(limit)
+            .map_err(|e| self.annotate_as(e, "canonical nonnegative count"))
+    }
+    fn count_inner(&mut self, limit: usize) -> Result<usize> {
         let token = self.word()?;
         if token.is_empty()
             || !token.bytes().all(|b| b.is_ascii_digit())
@@ -680,6 +725,7 @@ impl<'a> Parser<'a> {
         receiver: Option<String>,
     ) -> Result<(Function, usize)> {
         let name = self.name()?;
+        self.declaration = Some(&self.text[self.last_span.start..self.last_span.end]);
         let (params, result) = if let Some(types) = self.type_codes(MAX_BINDINGS + 1)? {
             let mut codes = types.into_iter();
             let result = codes.next().expect("nonempty type codes");
@@ -729,6 +775,7 @@ impl<'a> Parser<'a> {
     fn block(&mut self, depth: usize) -> Result<Vec<Stmt>> {
         self.node(depth)?;
         let count = self.count(MAX_ITEMS)?;
+        let previous_count = self.containing_count.replace(count);
         let mut statements = Vec::new();
         for _ in 0..count {
             if self.wordcode.is_some() && self.words.clone().next() == Some("repeat") {
@@ -745,11 +792,14 @@ impl<'a> Parser<'a> {
                 statements.push(self.stmt(depth + 1)?);
             }
         }
+        self.containing_count = previous_count;
         Ok(statements)
     }
     fn stmt(&mut self, depth: usize) -> Result<Stmt> {
         let index = self.begin_span();
-        let value = self.stmt_inner(depth).map_err(|e| self.annotate(e))?;
+        let value = self
+            .stmt_inner(depth)
+            .map_err(|e| self.annotate_as(e, "statement"))?;
         self.finish_span(index);
         Ok(value)
     }
@@ -857,6 +907,12 @@ impl<'a> Parser<'a> {
             },
             tag => return Err(error(format!("unknown FA1 statement {tag}"))),
         })
+    }
+    fn operand(&mut self, depth: usize, index: usize, count: usize) -> Result<Box<Expr>> {
+        let previous = self.operand.replace((index, count));
+        let result = self.boxed(depth);
+        self.operand = previous;
+        result
     }
     fn boxed(&mut self, depth: usize) -> Result<Box<Expr>> {
         Ok(Box::new(self.expr(depth)?))
@@ -996,24 +1052,28 @@ impl<'a> Parser<'a> {
 
     fn expr(&mut self, depth: usize) -> Result<Expr> {
         let index = self.begin_span();
-        let value = self.expr_inner(depth).map_err(|e| self.annotate(e))?;
+        let value = self
+            .expr_inner(depth)
+            .map_err(|e| self.annotate_as(e, "expression"))?;
         self.finish_span(index);
         Ok(value)
     }
     fn expr_inner(&mut self, depth: usize) -> Result<Expr> {
         self.node(depth)?;
         let token = self.word()?;
+        // A malformed subtree cannot inherit its parent's missing-operand hint.
+        self.operand = None;
         if let Some(kind) = binary(token) {
             return Ok(Expr::Binary {
                 kind,
-                left: self.boxed(depth + 1)?,
-                right: self.boxed(depth + 1)?,
+                left: self.operand(depth + 1, 1, 2)?,
+                right: self.operand(depth + 1, 2, 2)?,
             });
         }
         if let Some(kind) = unary(token) {
             return Ok(Expr::Unary {
                 kind,
-                value: self.boxed(depth + 1)?,
+                value: self.operand(depth + 1, 1, 1)?,
             });
         }
         if let Some(signature) = self

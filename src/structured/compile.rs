@@ -878,13 +878,36 @@ fn bindings_mapped<'a>(
     Ok(result)
 }
 
+fn type_mismatch(message: String, expected: String, received: String) -> Error {
+    let mut error = Error::coded(DiagnosticCode::TypeMismatch, message);
+    // Keep both checked types available without parsing the human message.
+    // Omit the projection if a complete type would exceed the message bound.
+    if expected.len() + received.len() <= diagnostics::MAX_MESSAGE_BYTES
+        && let Some(diagnostic) = error.diagnostic_mut()
+    {
+        diagnostic.parser_context = Some(diagnostics::RepairContext {
+            declaration: None,
+            expected,
+            received,
+            containing_count: None,
+            missing_operand_index: None,
+            operand_count: None,
+            repair_hint: None,
+        });
+    }
+    error
+}
+
 fn require(actual: &Type, expected: &Type) -> Result<(), Error> {
     if actual == expected {
         Ok(())
     } else {
-        Err(Error::coded(
-            DiagnosticCode::TypeMismatch,
-            format!("expected {expected:?}, got {actual:?}"),
+        let expected = format!("{expected:?}");
+        let actual = format!("{actual:?}");
+        Err(type_mismatch(
+            format!("expected {expected}, got {actual}"),
+            expected,
+            actual,
         ))
     }
 }
@@ -893,9 +916,10 @@ fn list_element(ty: Type) -> Result<Type, Error> {
     if let Type::List(element) = ty {
         Ok(*element)
     } else {
-        Err(Error::coded(
-            DiagnosticCode::TypeMismatch,
-            "list operation needs a list",
+        Err(type_mismatch(
+            "list operation needs a list".into(),
+            "List".into(),
+            format!("{ty:?}"),
         ))
     }
 }

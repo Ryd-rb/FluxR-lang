@@ -22,6 +22,7 @@ const MAX_WIRE: usize = 2 * 1024 * 1024;
 pub const USAGE: &str = "FluxR — one language, one injectable runtime\n\
 usage: fluxr-cli version\n\
        fluxr-cli frontend-json < REQUEST.json\n\
+       fluxr-cli check-json SOURCE [--repair SOURCE_SHA256 MAX_BYTES]\n\
        fluxr-cli type-codes SOURCE\n\
        fluxr-cli edit-context SOURCE DECLARATION_JSON [--brief]\n\
        fluxr-cli edit-node SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\

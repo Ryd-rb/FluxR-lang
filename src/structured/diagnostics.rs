@@ -12,6 +12,124 @@ pub const MAX_RELATED: usize = 8;
 pub const MAX_JSON_BYTES: usize = 64 * 1024;
 pub const MIN_JSON_BYTES: usize = 80;
 
+/// A read-only check request. Revision pins are lowercase SHA-256 of exact UTF-8.
+pub struct DiagnosticRequest<'a> {
+    pub document: &'a str,
+    pub source: &'a str,
+    pub expected_revision: Option<&'a str>,
+    pub max_json_bytes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RepairContext {
+    pub declaration: Option<String>,
+    pub expected: String,
+    pub received: String,
+    /// Innermost counted statement block, when known.
+    pub containing_count: Option<usize>,
+    /// One-based, and only present for a proven absent expression at EOF.
+    pub missing_operand_index: Option<usize>,
+    pub operand_count: Option<usize>,
+    /// Guidance only: no recovered program or executable edit is returned.
+    pub repair_hint: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiagnosticReport {
+    pub schema_version: u16,
+    pub status: &'static str,
+    pub source: SourceIdentity,
+    pub diagnostic: Option<Diagnostic>,
+    pub context: Option<RepairContext>,
+}
+
+/// Check the exact pinned source without admitting a recovered prefix. Unlike
+/// ordinary diagnostic rendering, a repair report never drops source pins or
+/// coordinates to fit: an insufficient budget returns an explicit error.
+pub fn diagnose_source(request: DiagnosticRequest<'_>) -> Result<DiagnosticReport, &'static str> {
+    if !(MIN_JSON_BYTES..=MAX_JSON_BYTES).contains(&request.max_json_bytes) {
+        return Err("diagnostic output budget outside 80..=65536");
+    }
+    if request.document.len() > 256 {
+        return Err("document identity exceeds byte limit");
+    }
+    if request.source.len() > super::unified_source::MAX_SOURCE_BYTES {
+        return Err("FluxR source exceeds byte limit");
+    }
+    let source = SourceIdentity::new(Some(request.document), request.source);
+    let mut report = DiagnosticReport {
+        schema_version: SCHEMA_VERSION,
+        status: "checked",
+        source,
+        diagnostic: None,
+        context: None,
+    };
+    if request
+        .expected_revision
+        .is_some_and(|pin| pin != report.source.revision)
+    {
+        report.status = "stale_source";
+    } else {
+        let checked = super::SourceDocument::parse_named(request.document, request.source)
+            .and_then(|document| {
+                document.compile().map_err(|mut error| {
+                    if let Some(diagnostic) = error.diagnostic_mut() {
+                        let owner = diagnostic.primary().and_then(|primary| {
+                            document
+                                .source_map()
+                                .functions()
+                                .iter()
+                                .zip(&document.source.functions)
+                                .find(|(location, _)| {
+                                    primary.source.revision == location.identity().revision
+                                        && location.span().start <= primary.span.start
+                                        && primary.span.end <= location.span().end
+                                })
+                                .map(|(_, function)| bounded(&function.name, 256).0)
+                        });
+                        if let Some(context) = diagnostic.parser_context.as_mut() {
+                            context.declaration = owner;
+                        } else if owner.is_some() {
+                            diagnostic.parser_context = Some(RepairContext {
+                                declaration: owner,
+                                expected: "well-typed checked source".into(),
+                                received: diagnostic.code().as_str().into(),
+                                containing_count: None,
+                                missing_operand_index: None,
+                                operand_count: None,
+                                repair_hint: None,
+                            });
+                        }
+                    }
+                    error
+                })
+            });
+        if let Err(error) = checked {
+            report.status = "rejected";
+            report.diagnostic = error.diagnostic().cloned();
+            report.context = report
+                .diagnostic
+                .as_ref()
+                .and_then(|d| d.parser_context.clone());
+        }
+    }
+    report.to_json_limited(request.max_json_bytes)?;
+    Ok(report)
+}
+
+impl DiagnosticReport {
+    pub fn to_json_limited(&self, budget: usize) -> Result<String, &'static str> {
+        if !(MIN_JSON_BYTES..=MAX_JSON_BYTES).contains(&budget) {
+            return Err("diagnostic output budget outside 80..=65536");
+        }
+        let json = serde_json::to_string(self).map_err(|_| "diagnostic encoding failed")?;
+        if json.len() > budget {
+            return Err("repair diagnostic exceeds output byte limit");
+        }
+        Ok(json)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum DiagnosticCode {
     #[serde(rename = "FLX-SYNTAX")]
@@ -114,7 +232,7 @@ pub struct CheckedFrame {
     pub location: Option<SourceLocation>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
     pub(crate) schema_version: u16,
     pub(crate) code: DiagnosticCode,
@@ -126,7 +244,27 @@ pub struct Diagnostic {
     /// Innermost frame first. No native arguments, secrets or machine PCs.
     pub(crate) frames: Vec<CheckedFrame>,
     pub(crate) truncated: bool,
+    #[serde(skip)]
+    pub(crate) parser_context: Option<RepairContext>,
 }
+
+// Keep the original error surface for ordinary readers, including the Debug
+// output used to compare shorthand with its expanded form at resource limits.
+impl std::fmt::Debug for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Diagnostic")
+            .field("schema_version", &self.schema_version)
+            .field("code", &self.code)
+            .field("severity", &self.severity)
+            .field("message", &self.message)
+            .field("primary", &self.primary)
+            .field("related", &self.related)
+            .field("frames", &self.frames)
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
 impl Diagnostic {
     pub fn code(&self) -> DiagnosticCode {
         self.code
@@ -177,6 +315,7 @@ impl Diagnostic {
             related: vec![],
             frames: vec![],
             truncated,
+            parser_context: None,
         }
     }
     /// Valid JSON within the requested budget (80..=65536), or an explicit
@@ -219,7 +358,7 @@ impl Diagnostic {
         text
     }
 }
-fn bounded(text: &str, maximum: usize) -> (String, bool) {
+pub(crate) fn bounded(text: &str, maximum: usize) -> (String, bool) {
     let mut end = text.len().min(maximum);
     while !text.is_char_boundary(end) {
         end -= 1;

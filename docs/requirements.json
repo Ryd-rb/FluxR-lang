@@ -14,6 +14,7 @@
   "scope": "Public source distribution and its executable checks. The identifiers below refer to this catalog.",
   "source_language": {
     "header": "fluxr 1",
+    "repair_diagnostics": "Opt-in checked repair reports bind exact source revisions and bounded original UTF-8 locations. Known operand, block and type context helps repair the first failure. Legacy check-json and frontend-v1 responses retain their schemas. See docs/checked-diagnostics-v1.md and tests/repair_cli.rs.",
     "agent_edits": "CurrentDraft::replace_node selects a unique authored node in a retained context. The brief context returns the exact declaration and source identity. Offline edit-node requires the original document digest. Whole-declaration conflicts and capability checks remain in force. See docs/current-source-edits-v1.md.",
     "inline_type_codes": "FluxR 1 supports result-first scalar and list type codes on signatures, host calls and binding groups. The type-codes CLI checks and prints pure checked source. See tests/unified_type_codes.rs and benchmarks/unified-codes-v1.toml.",
     "native_arithmetic": "Eligible scalar uint division and remainder and Boolean negation use the typed JIT or Rust AOT. Zero-divisor and budget declines replay the portable VM. See tests/jit_unsigned.rs.",
