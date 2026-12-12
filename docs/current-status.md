@@ -18,6 +18,8 @@ The host supplies cost estimates and drives compilation synchronously.
 
 [Behavior queries](behavior-queries.md) report transitive checked dependencies,
 source locations and unknown effects with revision-bound pagination.
+[Semantic ownership](semantic-ownership.md) permits disjoint reservations
+and rechecks opaque local grants and read versions at publication.
 
 [Local edit sessions](edit-session-v1.md) reuse a checked program over
 stdin and stdout. Preview leaves the active revision unchanged. Explicit

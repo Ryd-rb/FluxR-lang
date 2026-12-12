@@ -40,8 +40,10 @@ impl VersionedSnapshot {
                 base: self.snapshot.id(),
                 snapshot,
                 accepted: vec![],
+                read_targets: BTreeSet::new(),
                 rejected: BTreeMap::new(),
             },
+            identity: Arc::new(()),
             base: self.version,
             authority: self.authority.clone(),
         }
@@ -68,6 +70,7 @@ impl VersionedSnapshot {
     fn bind(&self, candidate: Candidate) -> Result<VersionedCandidate, Error> {
         Ok(VersionedCandidate {
             candidate,
+            identity: Arc::new(()),
             base: self.version,
             authority: Arc::clone(&self.authority),
         })
@@ -77,9 +80,10 @@ impl VersionedSnapshot {
 /// Only a capture can construct this value. Serialized reports are not bearer
 /// capabilities and cannot be deserialized into an activatable candidate.
 pub struct VersionedCandidate {
-    candidate: Candidate,
-    base: ProgramVersion,
-    authority: Arc<()>,
+    pub(super) identity: Arc<()>,
+    pub(super) candidate: Candidate,
+    pub(super) base: ProgramVersion,
+    pub(super) authority: Arc<()>,
 }
 
 impl VersionedCandidate {
@@ -104,15 +108,17 @@ impl VersionedCandidate {
 /// Activation does not enforce test policy; the trusted host still owns that
 /// decision and any atomic coupling to persistent or external state.
 pub struct VersionedProgram {
-    active: Snapshot,
-    epoch: u64,
-    authority: Arc<()>,
+    pub(super) active: Snapshot,
+    pub(super) epoch: u64,
+    pub(super) authority: Arc<()>,
+    pub(super) ownership: ownership::OwnershipState,
 }
 
 impl VersionedProgram {
     pub fn new(active: Snapshot) -> Self {
         Self {
             active,
+            ownership: ownership::OwnershipState::default(),
             epoch: 0,
             authority: Arc::new(()),
         }
@@ -166,6 +172,7 @@ impl VersionedProgram {
         let before = self.version();
         self.active = candidate.candidate.snapshot;
         self.epoch = epoch;
+        self.ownership.invalidate_epoch();
         Ok(VersionedActivation {
             tick,
             before,

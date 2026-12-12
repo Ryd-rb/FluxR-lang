@@ -14,6 +14,7 @@
   "scope": "Public source distribution and its executable checks. The identifiers below refer to this catalog.",
   "source_language": {
     "header": "fluxr 1",
+    "semantic_ownership": "Local grants bind host-derived resource versions to a candidate, authority, publication epoch and lease. Disjoint grants preserve single-winner publication. See docs/semantic-ownership.md and tests/collaboration_ownership.rs.",
     "bound_unsigned_calls": "A binary unsigned export with no inputs can bind once. Each call checks generation, entry cancellation and resource limits. Native declines preserve portable errors. See docs/prepared-execution.md and tests/bound_scalar.rs.",
     "bound_unsigned_batches": "Bounded unsigned batches reserve row budgets, preserve the first failing index and publish output atomically. Eligible plans enter one native loop. See docs/prepared-execution.md and tests/bound_batch.rs.",
     "short_circuit_joins": "The typed JIT verifies operand types at branch joins and meters only the selected Boolean path. Traps retain portable diagnostics. See docs/prepared-execution.md and tests/jit_short_circuit.rs.",

@@ -107,10 +107,10 @@ pub struct BehaviorPage {
 }
 
 #[derive(Clone, Default)]
-struct Facts {
-    reads: BTreeSet<String>,
-    writes: BTreeSet<String>,
-    services: BTreeSet<String>,
+pub(super) struct Facts {
+    pub(super) reads: BTreeSet<String>,
+    pub(super) writes: BTreeSet<String>,
+    pub(super) services: BTreeSet<String>,
 }
 
 /// Immutable checked graph and exact source locations. No source body text is
@@ -411,7 +411,7 @@ fn revision_hex<S: serde::Serializer>(
     serializer.serialize_str(&revision.to_string())
 }
 
-fn statements(body: &[Stmt], facts: &mut Facts) {
+pub(super) fn statements(body: &[Stmt], facts: &mut Facts) {
     for stmt in body {
         match stmt {
             Stmt::Set { local, value }

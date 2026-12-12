@@ -21,6 +21,8 @@ with `edit-context --suggest` or `--complete` before filling an expression.
 For repeated edits, start [`fluxr-cli edit-session SOURCE`](docs/edit-session-v1.md).
 Use [behavior queries](docs/behavior-queries.md) to locate callers, input
 reads, local writes and service dependencies.
+Hosts can [reserve semantic resources](docs/semantic-ownership.md)
+to prepare independent edits in one file under a common publication epoch.
 The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
 Rust hosts can [bind a binary unsigned export](docs/prepared-execution.md#bind-a-binary-unsigned-export)

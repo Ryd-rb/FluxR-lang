@@ -14,6 +14,10 @@ pub use query::{BehaviorImpact, DeclarationDependencies, DeclarationKey, Depende
 mod behavior;
 pub use behavior::{BehaviorCursor, BehaviorIndex, BehaviorLimits, BehaviorMatch, BehaviorPage,
     BehaviorQuery, BehaviorRow, BehaviorVisibility, LocalWrite, UnknownEffect};
+mod ownership;
+pub use ownership::{
+    OwnershipGrant, OwnershipRejection, ResourceVersion, SemanticFootprint, SemanticResource,
+};
 mod versioned;
 pub use versioned::{
     ProgramVersion, VersionedActivation, VersionedCandidate, VersionedProgram, VersionedSnapshot,
@@ -486,6 +490,7 @@ impl Snapshot {
                 base: self.id,
                 snapshot: self.clone(),
                 accepted: vec![],
+                read_targets: BTreeSet::new(),
                 rejected,
             });
         }
@@ -498,14 +503,19 @@ impl Snapshot {
             }
         }
         let snapshot = self.compose(proposals, &mut rejected, &checker)?;
-        let accepted = proposals
+        let accepted: Vec<_> = proposals
             .keys()
             .filter(|key| !rejected.contains_key(*key))
             .copied()
             .collect();
+        let read_targets = accepted
+            .iter()
+            .flat_map(|id| proposals[id].requires.keys().cloned())
+            .collect();
         Ok(Candidate {
             base: self.id,
             snapshot,
+            read_targets,
             accepted,
             rejected,
         })
@@ -788,6 +798,7 @@ fn literal_limit(body: &[Stmt]) -> Option<f32> {
 }
 
 pub struct Candidate {
+    read_targets: BTreeSet<String>,
     base: Revision,
     snapshot: Snapshot,
     pub accepted: Vec<Revision>,
