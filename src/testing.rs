@@ -8,6 +8,7 @@
 //! concurrently-mutated-filesystem sandbox.
 use crate::runtime::Document;
 pub mod reducer;
+pub mod rewrite;
 use crate::structured::{Invocation, Limits, Module, PreparedCall, Type, Value, Workspace};
 use serde::{Deserialize, Serialize, de};
 use sha2::{Digest, Sha256};

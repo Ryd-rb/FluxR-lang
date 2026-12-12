@@ -265,6 +265,75 @@ original sequence and all attempts. The deadline is cooperative. A
 trusted Rust comparator must bound its own work and return promptly.
 The harness cannot preempt a stalled callback or isolate hostile code.
 
+## Validate a division rewrite
+
+Use `fluxr::testing::rewrite` to test a specific proposal for an argument-only
+unsigned quotient. When the divisor is exactly `2^k` for `0 <= k < 64`,
+the logical right shift of the numerator by `k` gives the same integer
+quotient. The arithmetic identity says nothing about admission, fuel,
+source locations, callbacks or the code emitted by a particular compiler.
+
+The test host pins the checked source, export, generation, revision, target
+and divisor. Only the complete `x / y` export is eligible. A different
+divisor takes the original path, including the division-by-zero trap.
+A successful test grants no authority to install code or alter dispatch.
+
+The default check covers every ordered pair from 0 through 255, the
+cross-product of full-width boundary values around powers of two, 512
+deterministically generated pairs and 210 combinations of limits and
+divisors. Restoring long division in a wider integer type provides an
+independent quotient. The checker compares values, ordered resource
+failures and arithmetic errors against portable execution and the existing
+guarded implementation. Equal inputs are included. Scalar operands have
+no mutable storage aliases. Host effects are excluded by admission.
+
+Use `validate` with a `RewriteRequest`, a separately trusted
+`RewriteGrant` and `ValidationOptions`. See the
+[executable tests](../tests/checked_rewrite.rs) for construction. Check
+`semantics_passed` and `native_guard_tested` separately. A portable result
+alone does not exercise a native shift. Even a native pass covers only the
+observations in the report. It provides no machine-code proof or
+performance guarantee.
+
+Five closed test proposals simulate truncating a numerator, losing a
+divisor guard, dividing before admission, undercharging an instruction and
+recording an extra callback. The callback changes a local observation
+counter and makes no service call. A failed admission returns an error
+before comparison. For a reproducible mismatch, keep the request and
+the reduced witness's `replay.json` and `replay.sha256`. Decode them with
+`ReplayCase::from_json`, then use `replay_witness` with the original host
+grant. The [reducer](#reduce-a-counterexample) reports whether the result
+is locally minimal. It can reach its replay budget before that point,
+especially for large divisors and multi-event witnesses. The last confirmed
+witness remains replayable. A digest identifies data and conveys no authority.
+
+### Measure the whole trace
+
+Run the [example](../examples/bench_checked_rewrite.rs) on a supported
+x86-64 host with an external Cargo target directory.
+
+```sh
+cargo run --locked --release --features typed-jit --example bench_checked_rewrite -- 20
+```
+
+Each round rotates six arms over the same inputs. The generic and guarded
+arms start with separate fresh modules. The validated arm pays for a full
+validation, then independently binds and prepares the guarded call. The
+portable control forces the interpreter on an ordinary bound handle, so
+its total includes the cost of binding that handle. The three Rust arms
+measure a division kernel, a checked call and a checked call with the same
+specialization. The Rust executable is already compiled.
+
+`total` covers each complete run from setup through destruction. It includes
+eight initial calls, the measured loop and its result checks. It excludes
+input generation, reference checksums and JSON reporting. `warm` covers the
+loop with input indexing, route assertions for the native calls and a
+rolling checksum. `validation` and `preparation` are components of the
+validated total. Each array gives elapsed nanoseconds, Rust allocation
+requests and requested bytes in that order. Requested bytes are cumulative.
+The code sizes describe emitted bodies and exclude mapping slack. Compare
+paired arms at the same horizon and hit rate before considering a change.
+
 ## Admission and safety boundaries
 
 Catalogs reject unknown fields and duplicate JSON keys at every nesting level.

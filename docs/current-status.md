@@ -69,6 +69,10 @@ signatures, local types or one surrounding declaration.
 checked inputs, event sequences and budgets while retaining the failure
 category and a replay reference.
 
+[Rewrite validation](testing.md#validate-a-division-rewrite) checks one
+guarded unsigned division rule. A replayable witness records a rejected
+proposal. Validation leaves the execution policy unchanged.
+
 [Repair diagnostics](checked-diagnostics-v1.md) expose the first checked
 failure against a pinned revision. Missing operands, enclosing statement
 counts and type mismatches include context when the compiler knows it.
