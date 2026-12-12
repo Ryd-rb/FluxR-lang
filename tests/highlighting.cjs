@@ -156,6 +156,12 @@ async function main() {
     without(tokens(`${legacy}\nfluxr 1\npub f 0 float ret 0.5f`), currentScope);
   }
 
+  for (const word of ["@v", "@iii", "@vlulflflf", "@blli"]) {
+    scoped(current(word), word, "storage.type.fluxr");
+  }
+  for (const word of ["@", "@liZ", "@ul", "@i.i", "x@u", "@build", "@text"]) {
+    without(current(word), "storage.type.fluxr");
+  }
   sample("examples/unified/hello.fluxr", currentScope, [
     ["fluxr 1", "keyword.other.version.fluxr"],
     ["pub", "keyword.declaration.fluxr"],

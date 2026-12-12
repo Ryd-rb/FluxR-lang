@@ -44,6 +44,66 @@ scalar/list values or application-defined integer handles. A record name does
 not establish a Rust memory layout, so nominal records/enums are rejected at this
 service ABI until their schemas are explicitly bound.
 
+## Inline type codes
+
+One whitespace-delimited token can encode a function or service signature.
+Write `@`, the result type, then one type per argument. Follow that token with
+parameter names for a declaration or argument expressions for a service call.
+The number of types determines the arity, so parsing needs no symbol table
+or service registry.
+
+| Code | Checked type |
+| --- | --- |
+| `i` | `int` |
+| `u` | `uint` |
+| `b` | `bool` |
+| `f` | `float` |
+| `v` | `unit` |
+| `lT` | `list T`, such as `lu` for `list uint` or `lli` for `list list int` |
+
+```text
+fluxr 1
+pub ratio @uuu x y ret div x y
+pub echo @lulu xs ret host echo @lulu xs
+pub ready @b ret true
+```
+
+Here `ratio` takes two unsigned integers and returns one. Both occurrences of
+`@lulu` encode a list of unsigned integers as both the argument type and the
+result type. The application must grant the matching `echo` service before
+execution.
+
+For `inputs`, record fields and `do` locals, every code describes a binding.
+For example, `do @ui index total 2 set total 0 ret total` declares two locals.
+Use `0` for an empty binding list. Use the existing counted form for a group
+or signature containing nominal types. Ordinary `call` and `m` expressions
+retain their explicit counts. A signature can contain up to 256 arguments
+plus the result. List nesting allows at most 31 prefixes before the leaf.
+Type nodes, bindings, checked behavior, service grants and artifact bytes
+match the expanded spelling. Released compatibility readers are unchanged.
+
+`fluxr-cli type-codes SOURCE` checks a pure checked document and writes a
+normalized projection to stdout. It refuses documents with native items.
+The Rust equivalent is `Module::unified_text_with_type_codes()`.
+`Module::unified_text()` retains its existing output. Projection can change
+spacing and expand other shorthand, so measure the complete candidate before
+choosing a spelling. A host should keep the original bytes for source pins.
+
+The paired [programs and edit payloads](../benchmarks/unified-codes-v1.toml)
+can be measured independently of authority and transport costs.
+
+```sh
+cargo test --locked --test unified_type_codes --test current_source_edits
+python -B tools/run_python_suite.py tests test_unified_type_codes.py
+python -B tools/bench_update_tokens.py --catalog benchmarks/unified-codes-v1.toml --output ../type-codes.json
+```
+
+The counter records complete source, JSON strings, Rust controls, protocol
+and validation code separately. The edit arrays contain the authored arguments
+to [body and node replacement](current-source-edits-v1.md#replace-one-node).
+The caller already holds a context in both cases. Transfer of that context,
+CLI selectors, diagnostics, retries and live agent throughput are unmeasured.
+
 ## Checked UTF-8 byte literals
 
 Use `@text r#"..."#` to write multi-line UTF-8 text without escaping quotes or backslashes. Zero to eight matching hash signs delimit the string. Line endings and whitespace inside the delimiters are part of its value. The result has type `list uint` and the same limits and execution cost as the explicit UTF-8 byte list.
@@ -331,8 +391,9 @@ fluxr 1
 pub next 1 delta uint uint ret host counter_add uint 1 uint delta
 ```
 
-The `host` form supplies the service name, result type, argument count, and each
-argument's type/expression. The shared checker validates the expression and the
+The counted `host` form supplies the service name, result type, argument count
+and each argument's type and expression. The same call can be written
+`host counter_add @uu delta`. The shared checker validates the expression and the
 runtime validates the native signature before admission. The VM validates actual
 arguments and the returned value. Callback errors become execution errors.
 Direct `structured::HostServices` adapters can return

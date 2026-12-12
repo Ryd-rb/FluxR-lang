@@ -1,0 +1,26 @@
+[measurement]
+schema = "fluxr-unified-codes-tokens-v1"
+tiktoken_version = "0.14.0"
+tokenizers = ["o200k_base", "cl100k_base"]
+protocol = "benchmarks/unified-codes-v1/protocol.txt"
+shared_validation_host = "tests/unified_type_codes.rs"
+validation = "cargo test --locked --test unified_type_codes --test current_source_edits"
+scope = "Two static checked programs with Rust controls. The service implementation, edit context and validation harness are separate from authored callers. No live agent trials."
+
+[case.mix]
+before = "benchmarks/unified-codes-v1/mix.before.fluxr"
+after = "benchmarks/unified-codes-v1/mix.after.fluxr"
+rust = "benchmarks/unified-codes-v1/mix.rs"
+
+[case.route]
+before = "benchmarks/unified-codes-v1/route.before.fluxr"
+after = "benchmarks/unified-codes-v1/route.after.fluxr"
+rust = "benchmarks/unified-codes-v1/route.rs"
+
+[edit.mix]
+body = "benchmarks/unified-codes-v1/mix.body.json"
+node = "benchmarks/unified-codes-v1/mix.node.json"
+
+[edit.route]
+body = "benchmarks/unified-codes-v1/route.body.json"
+node = "benchmarks/unified-codes-v1/route.node.json"

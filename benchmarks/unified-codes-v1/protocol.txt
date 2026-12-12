@@ -1,0 +1,1 @@
+FluxR 1 type codes replace the count and types in a binding list. Write @ followed by i int, u uint, f float, b bool, v unit, or l before an element type for a list. A function or host signature starts with the result type. Supply the names or argument expressions in the remaining type order. Use the ordinary spelling for nominal types and empty binding lists.

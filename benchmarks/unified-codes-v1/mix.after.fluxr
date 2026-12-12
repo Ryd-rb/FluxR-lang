@@ -1,0 +1,2 @@
+fluxr 1
+pub mix @uuuuuu a b c d n do @uu x y 3 set x add a b set y add c d ret rem add x y n

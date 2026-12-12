@@ -85,6 +85,14 @@ def measure(catalog_path: Path = CATALOG) -> dict:
                          "ties": sum(row["source_tokens_saved"] == 0 for row in rows),
                          "regressions": sum(row["source_tokens_saved"] < 0 for row in rows),
                          "separate_context_and_host": {key: count(encoding, value) for key, value in common.items()}})
+        # Optional paired argument arrays are already JSON. Count the exact
+        # wire payload once, independently of source and shared context.
+        if "edit" in catalog:
+            profiles[-1]["edit_arguments"] = {
+                case: {arm: {"path": path, **identity(payload),
+                             "tokens": len(encoding.encode_ordinary(payload))}
+                       for arm, path in paths.items() for payload in [text(path)]}
+                for case, paths in catalog["edit"].items()}
     return {"schema": config["schema"], "scope": config["scope"],
             "catalog": identity(catalog_text), "tiktoken_version": version("tiktoken"),
             "fixture_count": len(cases), "profiles": profiles,

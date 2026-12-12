@@ -111,7 +111,7 @@
           "name": "constant.language.fluxr"
         },
         {
-          "match": "(?<![^ \\t\\r\\n\\x0b\\x0c])(?:bool|int|uint|float|record|list)(?=[ \\t\\r\\n\\x0b\\x0c]|$)",
+          "match": "(?<![^ \\t\\r\\n\\x0b\\x0c])(?:bool|int|uint|float|record|list|@(?:l{0,31}[vbiuf]){1,257})(?=[ \\t\\r\\n\\x0b\\x0c]|$)",
           "name": "storage.type.fluxr"
         },
         {

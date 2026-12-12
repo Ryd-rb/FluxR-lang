@@ -1,5 +1,14 @@
 # Supported scope
 
+[Inline type codes](unified-runtime-v1.md#inline-type-codes) and
+[revision-bound node edits](current-source-edits-v1.md#replace-one-node) are
+available through Rust and the CLI. The checked AST, artifact codecs and
+declaration conflict rules remain unchanged. [Prepared execution](prepared-execution.md)
+admits unsigned division, remainder and Boolean negation. Tests include
+the cookbook GCD loop, generated AOT kernels, first errors and scarce budgets.
+The paired token fixtures and release probes cover finite workloads. Broader
+Rust parity, live authoring throughput and platform qualification remain open.
+
 The [live UI library](live-ui.md) ships inside the main Rust crate. Checked
 templates, transactional edits, layout, a component catalog and a loopback web
 and MCP server are implemented. The [release workloads](live-ui-measurements.md)

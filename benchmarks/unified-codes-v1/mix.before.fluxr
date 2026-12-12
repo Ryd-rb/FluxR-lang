@@ -1,0 +1,2 @@
+fluxr 1
+pub mix 5 a uint b uint c uint d uint n uint uint do 2 x uint y uint 3 set x add a b set y add c d ret rem add x y n

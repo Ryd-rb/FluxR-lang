@@ -24,6 +24,49 @@ not implement that broader operation. Unregistered declarations and reducer
 targets are also outside this adapter. Empty/native-only programs have no
 editable checked declaration.
 
+## Replace one node
+
+Call `draft.replace_node(&context, "add x y", "mul x y", &cancel)` to change
+one complete expression or statement. The selector matches exact UTF-8 text
+in the ticket's original function body, including internal whitespace. Omit
+leading and trailing whitespace. An absent or ambiguous match returns
+`source_conflict`. For repeated operands select a larger unique expression
+or use `replace_body`. Synthetic children of arithmetic updates, grouped
+calls and byte strings belong to their enclosing source node. Individual
+bytes inside a literal cannot be selected.
+
+The host splices only that node and verifies its boundary after reparsing.
+Replacement text cannot consume the next expression or introduce a second
+statement. Both original and resulting tails must fit 256 KiB. Normal body
+checking, grant checks, read pins, cancellation and draft generation rules
+apply. A node edit still writes its whole declaration for conflict detection.
+Two agents editing different nodes of a single declaration may conflict.
+
+For a small worker request, keep the full context on the host. Call
+`draft.brief_context_json(&context, budget, &cancel)` or use the CLI option
+`edit-context SOURCE DECLARATION_JSON --brief`. The output contains
+`analysis_only`, the source identity (document label and exact revision) and
+`declaration` with the original signature and body. It omits dependency and
+binding details. The host still checks them during preparation. The view
+fails if the whole declaration exceeds the output budget. Use the full
+context when the worker needs the surrounding interfaces.
+
+The CLI supports a read-only offline workflow. For example, with PowerShell
+7 and a built CLI on PATH, use the digest from the exact inspected source.
+
+```powershell
+$file = 'benchmarks/unified-codes-v1/mix.after.fluxr'
+$key = '{"receiver":null,"name":"mix"}'
+$context = fluxr-cli edit-context $file $key --brief | ConvertFrom-Json
+fluxr-cli edit-node $file $key $context.source.revision '["add x y","mul x y"]'
+```
+
+`edit-node` accepts a JSON array of two strings. It checks the lowercase
+SHA-256 of the entire input before constructing a local draft and emits the
+complete checked candidate on stdout. A stale digest fails without output.
+The input file stays unchanged. A live host must use its retained context
+and recheck authority at publication. Offline output carries no lease.
+
 ## Host and agent sequence
 
 1. The host captures its `VersionedProgram` under its publication lock and
@@ -39,7 +82,7 @@ editable checked declaration.
    compiler/draft binding, snapshot, epoch and complete behavioral read pins.
    AH1 packet truncation, omitted original body and inventory truncation are
    explicit. Omitted context is never evidence that a dependency is unchanged.
-4. `replace_body(ticket, tail, cancel)` returns a new immutable draft. Obtain
+4. `replace_body(ticket, tail, cancel)` or `replace_node(ticket, before, after, cancel)` returns a new immutable draft. Obtain
    fresh contexts after every fill because the AH1 generation changes.
    `finish(author)` refuses unresolved holes, performs full-module admission,
    and produces one atomic, deterministically identified `CheckedChange`.

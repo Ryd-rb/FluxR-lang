@@ -22,7 +22,9 @@ const MAX_WIRE: usize = 2 * 1024 * 1024;
 pub const USAGE: &str = "FluxR — one language, one injectable runtime\n\
 usage: fluxr-cli version\n\
        fluxr-cli frontend-json < REQUEST.json\n\
-       fluxr-cli edit-context SOURCE DECLARATION_JSON\n\
+       fluxr-cli type-codes SOURCE\n\
+       fluxr-cli edit-context SOURCE DECLARATION_JSON [--brief]\n\
+       fluxr-cli edit-node SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\
        fluxr-cli run SOURCE EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
        fluxr-cli test-suite CATALOG [OPTIONS]\n\
        fluxr-cli test SOURCE REPLAY\n\
@@ -65,7 +67,9 @@ pub fn accepts(args: &[String]) -> bool {
                     | "build"
                     | "internal-emit-aot"
                     | "frontend-json"
+                    | "type-codes"
                     | "edit-context"
+                    | "edit-node"
             )
         })
 }
@@ -406,7 +410,20 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     };
     let rest = &args[1..];
     match (command.as_str(), rest) {
-        ("edit-context", [path, declaration]) => {
+        ("type-codes", [path]) => {
+            let document = fluxr::structured::SourceDocument::parse_named(path, &source(path)?)?;
+            if document.has_native_items() {
+                return Err("type-codes requires checked-only source".into());
+            }
+            let text = document.compile()?.unified_text_with_type_codes()?;
+            io::stdout().lock().write_all(text.as_bytes())?;
+        }
+        ("edit-context", [path, declaration])
+        | ("edit-context", [path, declaration, _])
+        | ("edit-node", [path, declaration, _, _]) => {
+            if command == "edit-context" && rest.len() == 3 && rest[2] != "--brief" {
+                return Err("unknown edit-context option".into());
+            }
             // Offline inspection only. Persistent hosts retain the actual
             // CurrentContext ticket and use the library preparation API.
             use fluxr::collaboration::{DeclarationKey, Mode, Snapshot, Target, VersionedProgram};
@@ -423,6 +440,14 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             let key: DeclarationKey = serde_json::from_str(declaration)?;
             let text = source(path)?;
+            if command == "edit-node" {
+                if rest[2] != format!("{:x}", Sha256::digest(text.as_bytes())) {
+                    return Err("stale source digest, refresh edit-context".into());
+                }
+                if rest[3].len() > MAX_WIRE {
+                    return Err("edit JSON exceeds byte limit".into());
+                }
+            }
             let document = SourceDocument::parse_named(path, &text)?;
             document.compile()?;
             let compiler = Sha256::digest(fs::read(std::env::current_exe()?)?).into();
@@ -451,7 +476,26 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             let draft = current.begin(std::slice::from_ref(&key), &cancel)?;
             let context =
                 draft.context(draft.binding(), &key, &[], QueryLimits::default(), &cancel)?;
-            println!("{}", context.to_json_limited(MAX_REPORT_BYTES)?);
+            if command == "edit-node" {
+                let [before, after]: [String; 2] = serde_json::from_str(&rest[3])?;
+                let proposal = draft
+                    .replace_node(&context, &before, &after, &cancel)?
+                    .finish("offline", &cancel)?;
+                let prepared = current.prepare(&[proposal], &cancel)?;
+                if prepared.report().accepted.len() != 1 {
+                    return Err("node change rejected during preparation".into());
+                }
+                io::stdout()
+                    .lock()
+                    .write_all(prepared.source().as_bytes())?;
+            } else if rest.len() == 3 {
+                println!(
+                    "{}",
+                    draft.brief_context_json(&context, MAX_REPORT_BYTES, &cancel)?
+                );
+            } else {
+                println!("{}", context.to_json_limited(MAX_REPORT_BYTES)?);
+            }
         }
         ("frontend-json", []) => {
             use fluxr::structured::frontend::{MAX_REQUEST_BYTES, handle_json};

@@ -557,9 +557,38 @@ class SourceParser(Parser):
         else:
             self.fail("invalid checked type")
 
-    def checked_bindings(self):
+    def type_codes(self, signature=False):
+        self.space()
+        if self.source[self.pos:self.pos + 1] != b"@":
+            return None
+        codes = self.word()[1:]
+        count = depth = 0
+        for code in codes:
+            if code == "l":
+                depth += 1
+                if depth >= 32:
+                    self.fail("checked type depth limit")
+            elif code in "vbiuf":
+                count += 1
+                depth = 0
+                if count > 256 + signature:
+                    self.fail("too many checked type codes")
+            else:
+                self.fail("invalid checked type code")
+        if depth or not count:
+            self.fail("incomplete checked type codes")
+        return count - signature
+
+    def checked_bindings(self, signature=False):
+        count = self.type_codes(signature)
+        if count is not None:
+            for _ in range(count):
+                self.checked_name()
+            return
         for _ in range(self.checked_count(256)):
             self.checked_name()
+            self.checked_type()
+        if signature:
             self.checked_type()
 
     def checked_raw_text(self):
@@ -643,9 +672,15 @@ class SourceParser(Parser):
                 self.checked_expr(); self.checked_name()
                 for _ in range(self.checked_count()): self.checked_expr()
             elif op == "host":
-                self.checked_name(); self.checked_type()
-                for _ in range(self.checked_count(256)):
-                    self.checked_type(); self.checked_expr()
+                self.checked_name()
+                count = self.type_codes(signature=True)
+                if count is None:
+                    self.checked_type()
+                    for _ in range(self.checked_count(256)):
+                        self.checked_type(); self.checked_expr()
+                else:
+                    for _ in range(count):
+                        self.checked_expr()
             elif op not in {"unit", "true", "false"}:
                 if op.endswith('f') and op[0] in '-0123456789' and not op.startswith('0x'):
                     # word() admits ASCII, so character and byte lengths agree.
@@ -719,7 +754,7 @@ class SourceParser(Parser):
             if op == "method": self.checked_name()
             name = self.checked_name()
             if op == "pub": export = name
-            self.checked_bindings(); self.checked_type()
+            self.checked_bindings(signature=True)
             kind = self.word()
             if kind == "ret": self.checked_expr()
             elif kind == "do": self.checked_bindings(); self.checked_block()

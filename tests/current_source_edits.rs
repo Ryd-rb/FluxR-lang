@@ -772,3 +772,225 @@ fn preparation_never_calls_native_services_or_widens_capabilities() {
     call(prepared.candidate().snapshot().module());
     assert_eq!(host.0.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn parallel_node_edits_publish_once_and_preserve_running_snapshots() {
+    const WORKERS: usize = 8;
+    let mut text = String::from("fluxr 1\n");
+    for i in 0..WORKERS {
+        text.push_str(&format!("pub job{i} @i ret add 0 100\n"));
+    }
+    let (mut program, pins) = setup(&text);
+    let old = program.capture();
+    let base = source(&program, &text, &pins);
+    let cancel = Cancellation::default();
+    let mut changes = std::thread::scope(|scope| {
+        let base = &base;
+        let cancel = &cancel;
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|i| {
+                scope.spawn(move || {
+                    let name = format!("job{i}");
+                    let target = key(&name);
+                    let draft = base.begin(std::slice::from_ref(&target), cancel).unwrap();
+                    let context = draft
+                        .context(
+                            draft.binding(),
+                            &target,
+                            &[],
+                            QueryLimits::default(),
+                            cancel,
+                        )
+                        .unwrap();
+                    draft
+                        .replace_node(&context, "0", &(i + 1).to_string(), cancel)
+                        .unwrap()
+                        .finish(&name, cancel)
+                        .unwrap()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let candidate = base.prepare(&changes, &cancel).unwrap();
+    changes.reverse();
+    let reversed = base.prepare(&changes, &cancel).unwrap();
+    assert_eq!(candidate.source(), reversed.source());
+    assert_eq!(candidate.report().accepted.len(), WORKERS);
+    assert_eq!(candidate.report().accepted, reversed.report().accepted);
+    program.activate(candidate.into_parts().0, 0).unwrap();
+    assert!(program.activate(reversed.into_parts().0, 1).is_err());
+    assert_eq!(program.version().epoch, 1);
+    for i in 0..WORKERS {
+        let name = format!("job{i}");
+        assert_eq!(run(old.snapshot().module(), &name), Value::I64(100));
+        assert_eq!(
+            run(program.snapshot().module(), &name),
+            Value::I64(101 + i as i64)
+        );
+    }
+}
+
+#[test]
+fn matched_node_and_full_body_arguments_produce_the_same_change_and_source() {
+    macro_rules! edit_pair {
+        ($name:literal) => {{
+            let text = include_str!(concat!(
+                "../benchmarks/unified-codes-v1/",
+                $name,
+                ".after.fluxr"
+            ));
+            let [tail]: [String; 1] = serde_json::from_str(include_str!(concat!(
+                "../benchmarks/unified-codes-v1/",
+                $name,
+                ".body.json"
+            )))
+            .unwrap();
+            let [before, after]: [String; 2] = serde_json::from_str(include_str!(concat!(
+                "../benchmarks/unified-codes-v1/",
+                $name,
+                ".node.json"
+            )))
+            .unwrap();
+            let cancel = Cancellation::default();
+            let (program, pins) = setup(text);
+            let base = source(&program, text, &pins);
+            let draft = base.begin(&[key($name)], &cancel).unwrap();
+            let ctx = draft
+                .context(
+                    draft.binding(),
+                    &key($name),
+                    &[],
+                    QueryLimits::default(),
+                    &cancel,
+                )
+                .unwrap();
+            let compact = draft
+                .replace_node(&ctx, &before, &after, &cancel)
+                .unwrap()
+                .finish("agent", &cancel)
+                .unwrap();
+            let full = proposal(&base, $name, &tail, "agent");
+            assert_eq!(compact.id(), full.id());
+            let prepared = base.prepare(&[compact], &cancel).unwrap();
+            assert_eq!(prepared.source(), text.replacen(&before, &after, 1));
+            assert_eq!(
+                prepared.source(),
+                base.prepare(&[full], &cancel).unwrap().source()
+            );
+            assert_eq!(program.version().epoch, 0);
+        }};
+    }
+    edit_pair!("mix");
+    edit_pair!("route");
+}
+
+#[test]
+fn node_changes_are_pinned_to_a_unique_whole_node_and_preserve_unedited_bytes() {
+    let text = "fluxr 1\npub main @i do @i x 4\n set x 1  next x\n bump x 1 ret x\npub other @i ret 8\nrust 4\nitem";
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main"), key("other")], &cancel).unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &cancel,
+        )
+        .unwrap();
+    let brief = draft
+        .brief_context_json(&ctx, MAX_REPORT_BYTES, &cancel)
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_str(&brief).unwrap();
+    assert_eq!(
+        report["declaration"],
+        "pub main @i do @i x 4\n set x 1  next x\n bump x 1 ret x"
+    );
+    assert_eq!(
+        failure(draft.brief_context_json(&ctx, brief.len() - 1, &cancel)).kind,
+        FailureKind::OutputLimit
+    );
+    assert_eq!(
+        draft
+            .brief_context_json(&ctx, brief.len(), &cancel)
+            .unwrap(),
+        brief
+    );
+    for before in ["1", "8", "next", "@i", "x 4", "add x 1", "item"] {
+        assert_eq!(
+            failure(draft.replace_node(&ctx, before, "2", &cancel)).kind,
+            FailureKind::SourceConflict,
+            "{before}"
+        );
+    }
+    for after in [
+        "",
+        "prev x ",
+        "prev x next x",
+        "set x true",
+        "set x host ungranted @i",
+    ] {
+        assert!(
+            draft.replace_node(&ctx, "next x", after, &cancel).is_err(),
+            "{after}"
+        );
+    }
+    let next = fill(&draft, "other", "ret 9");
+    assert_eq!(
+        failure(next.brief_context_json(&ctx, MAX_REPORT_BYTES, &cancel)).kind,
+        FailureKind::StaleIdentity
+    );
+    assert_eq!(
+        failure(next.replace_node(&ctx, "next x", "prev x", &cancel)).kind,
+        FailureKind::StaleIdentity
+    );
+    let changed = draft
+        .replace_node(&ctx, "next x", "prev x", &cancel)
+        .unwrap();
+    let p = fill(&changed, "other", "ret 8")
+        .finish("agent", &cancel)
+        .unwrap();
+    let prepared = base.prepare(&[p], &cancel).unwrap();
+    assert_eq!(prepared.source(), text.replace("next x", "prev x"));
+    assert_eq!(
+        run(prepared.candidate().snapshot().module(), "main"),
+        Value::I64(1)
+    );
+}
+
+#[test]
+fn unicode_literals_are_whole_nodes_and_new_dependencies_still_conflict() {
+    let text = "fluxr 1\npub main @lu ret utf8 \"café\"\nfn leaf @lu ret utf8 \"b\"";
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = draft
+        .context(
+            draft.binding(),
+            &key("main"),
+            &[],
+            QueryLimits::default(),
+            &cancel,
+        )
+        .unwrap();
+    assert!(draft.replace_node(&ctx, "café", "hello", &cancel).is_err());
+    let reader = draft
+        .replace_node(&ctx, "utf8 \"café\"", "call leaf 0", &cancel)
+        .unwrap()
+        .finish("reader", &cancel)
+        .unwrap();
+    let writer = proposal(&base, "leaf", "ret utf8 \"changed\"", "writer");
+    let conflict = base.prepare(&[reader, writer], &cancel).unwrap();
+    assert_eq!(
+        conflict.report().rejected[0].failure.kind,
+        FailureKind::DependencyConflict
+    );
+    assert!(conflict.source().contains("café"));
+}

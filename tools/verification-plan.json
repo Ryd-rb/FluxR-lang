@@ -16,6 +16,7 @@
     "semantic-native",
     "wordcode-token-accounting",
     "canonical-frontend",
+    "unified-frontend",
     "standalone-exporter",
     "multicore-qualification",
     "vulkan-registry",

@@ -642,15 +642,11 @@ impl CurrentDraft {
             },
         })
     }
-    /// Replace a `ret EXPR` or `do LOCALS COUNT STMT...` tail. Parse with the
-    /// authoritative whole-document reader, then require an unchanged declaration
-    /// environment. Local declarations must be repeated exactly for a do body.
-    pub fn replace_body(
+    fn validate_context(
         &self,
         context: &CurrentContext,
-        tail: &str,
         cancel: &Cancellation,
-    ) -> EditResult<Self> {
+    ) -> EditResult<usize> {
         check(cancel)?;
         self.draft.check_binding(context.binding())?;
         if !context.capture.same_capture(&self.base.capture)
@@ -669,6 +665,128 @@ impl CurrentDraft {
                 "body already filled",
             ));
         }
+        Ok(index)
+    }
+
+    /// Bounded analysis view for a worker that needs only the target text.
+    /// Keep the full context on the host for reads and authorization. Refuse
+    /// output over budget instead of returning a partial declaration.
+    pub fn brief_context_json(
+        &self,
+        context: &CurrentContext,
+        budget: usize,
+        cancel: &Cancellation,
+    ) -> EditResult<String> {
+        let index = self.validate_context(context, cancel)?;
+        let span = self.base.document.source_map().functions()[index].span();
+        #[derive(Serialize)]
+        struct Brief<'a> {
+            analysis_only: bool,
+            source: &'a SourceIdentity,
+            declaration: &'a str,
+        }
+        let brief = Brief {
+            analysis_only: true,
+            source: &context.source,
+            declaration: &self.base.text[span.start..span.end],
+        };
+        json_limited(&brief, budget)
+    }
+
+    /// Replace a unique authored expression or statement in the pinned body.
+    /// Both strings include exactly one node, with no surrounding whitespace.
+    /// Only whole sugar constructs and their explicitly authored operands can
+    /// match. A match never grants authority outside this context's target.
+    pub fn replace_node(
+        &self,
+        context: &CurrentContext,
+        before: &str,
+        after: &str,
+        cancel: &Cancellation,
+    ) -> EditResult<Self> {
+        let index = self.validate_context(context, cancel)?;
+        let body = context.body_span;
+        if before.is_empty() || after.is_empty() {
+            return Err(EditFailure::new(
+                FailureKind::InvalidRequest,
+                "expected nonempty node text",
+            ));
+        }
+        let length = body.end - body.start;
+        if length > MAX_SOURCE_BYTES
+            || before.len() > MAX_SOURCE_BYTES
+            || after.len() > MAX_SOURCE_BYTES
+        {
+            return Err(EditFailure::new(
+                FailureKind::ResourceLimit,
+                "node or body byte limit",
+            ));
+        }
+        let function = &self.base.document.source_map().functions()[index];
+        let text = &self.base.text;
+        let mut found = None;
+        let mut previous = None;
+        for (ordinal, &span) in function.nodes().iter().enumerate() {
+            // Synthesized children share their parent's span. Select the outer
+            // authored node once and avoid rescanning long byte literals.
+            if previous.replace(span) == Some(span) {
+                continue;
+            }
+            if span.end - span.start == before.len() && &text[span.start..span.end] == before {
+                if found.is_some() {
+                    return Err(EditFailure::new(
+                        FailureKind::SourceConflict,
+                        "ambiguous node, select a larger enclosing node",
+                    ));
+                }
+                found = Some((ordinal, span));
+            }
+        }
+        let (ordinal, span) = found.ok_or_else(|| {
+            EditFailure::new(
+                FailureKind::SourceConflict,
+                "no complete node matches the pinned text",
+            )
+        })?;
+        let size = length - before.len() + after.len();
+        if size > MAX_SOURCE_BYTES {
+            return Err(EditFailure::new(
+                FailureKind::ResourceLimit,
+                "body byte limit",
+            ));
+        }
+        let mut tail = String::with_capacity(size);
+        tail.push_str(&text[body.start..span.start]);
+        tail.push_str(after);
+        tail.push_str(&text[span.end..body.end]);
+        let replacement = ByteSpan {
+            start: span.start,
+            end: span.start + after.len(),
+        };
+        self.fill_tail(context, index, &tail, Some((ordinal, replacement)), cancel)
+    }
+
+    /// Replace a `ret EXPR` or `do LOCALS COUNT STMT...` tail. Parse with the
+    /// authoritative whole-document reader, then require an unchanged declaration
+    /// environment. Local declarations must be repeated exactly for a do body.
+    pub fn replace_body(
+        &self,
+        context: &CurrentContext,
+        tail: &str,
+        cancel: &Cancellation,
+    ) -> EditResult<Self> {
+        let index = self.validate_context(context, cancel)?;
+        self.fill_tail(context, index, tail, None, cancel)
+    }
+
+    fn fill_tail(
+        &self,
+        context: &CurrentContext,
+        index: usize,
+        tail: &str,
+        node: Option<(usize, ByteSpan)>,
+        cancel: &Cancellation,
+    ) -> EditResult<Self> {
         if tail.len() > MAX_SOURCE_BYTES {
             return Err(EditFailure::new(
                 FailureKind::ResourceLimit,
@@ -692,6 +810,16 @@ impl CurrentDraft {
         let mut expected = self.base.document.source.clone();
         if parsed.source.functions.len() != expected.functions.len() {
             return Err(EditFailure::unsupported());
+        }
+        // The unchanged prefix fixes the parser position and preorder index.
+        // A new count or operator must not consume any neighboring tokens.
+        if let Some((ordinal, span)) = node
+            && parsed.source_map().functions()[index].nodes().get(ordinal) != Some(&span)
+        {
+            return Err(EditFailure::new(
+                FailureKind::InvalidRequest,
+                "replacement must be exactly one complete node",
+            ));
         }
         expected.functions[index].body = parsed.source.functions[index].body.clone();
         if parsed.source != expected || parsed.native_digest != self.base.document.native_digest {

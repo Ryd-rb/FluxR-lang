@@ -101,7 +101,7 @@ class Frontend(unittest.TestCase):
         self.assertIn(document.native_digest.encode(), n.emit(source))
 
     def test_shared_rust_python_span_corpus(self):
-        rows = json.loads((Path(__file__).parent / 'unified_tests/native_spans.json').read_text())
+        rows = json.loads((Path(__file__).parent / 'unified_tests/native_spans.json').read_text(encoding='utf-8'))
         for row in rows:
             with self.subTest(name=row['name']):
                 document = n.parse_source(row['source'].encode())

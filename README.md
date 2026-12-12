@@ -6,6 +6,16 @@ Run the website, game HUD and synthetic trading desk in a browser or a dedicated
 native window. Each sample declares its own theme in FluxR. Northstar includes nine live chart modes.
 Play [Asteroids](examples/games/asteroids/README.md), a game authored entirely in checked FluxR.
 
+For smaller agent requests, [inline type codes](docs/unified-runtime-v1.md#inline-type-codes)
+encode a signature in one whitespace-delimited token. For example,
+`pub ratio @uuu x y ret div x y` takes two unsigned arguments and returns
+their checked quotient. Use
+`fluxr-cli type-codes SOURCE` for a checked projection. Request a single
+declaration with `fluxr-cli edit-context SOURCE DECLARATION_JSON --brief`
+and use [`edit-node`](docs/current-source-edits-v1.md#replace-one-node) to
+prepare a change against the inspected revision. The [typed JIT and Rust AOT](docs/prepared-execution.md)
+support unsigned division, remainder and Boolean negation on eligible paths.
+
 FluxR is a compact, checked language for programs embedded in Rust applications. A host can load a module, call its exports, and replace checked code while it runs. The portable VM and supported native execution paths use the same checked semantics.
 
 ## Run your first program

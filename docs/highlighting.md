@@ -39,7 +39,7 @@ An editor theme chooses their visual appearance.
 | Current document | `meta.module.current.fluxr` |
 | `fluxr 1` header | `keyword.other.version.fluxr` |
 | Declaration keywords | `keyword.declaration.fluxr` |
-| Built-in types | `storage.type.fluxr` |
+| Built-in types and [type codes](unified-runtime-v1.md#inline-type-codes) | `storage.type.fluxr` |
 | Control forms | `keyword.control.fluxr` |
 | Operations and arithmetic updates | `keyword.operator.fluxr` |
 | Built-in functions | `support.function.fluxr` |

@@ -1,0 +1,2 @@
+fluxr 1
+pub route 4 ids list uint xs list float ys list float zs list float unit do 1 ack unit 3 set ack host send unit 4 list uint ids list float xs list float ys list float zs set ack host send unit 4 list uint ids list float ys list float zs list float xs ret host send unit 4 list uint ids list float zs list float xs list float ys

@@ -93,18 +93,25 @@ impl Module {
     }
 
     pub(super) fn agent_text_limited(&self, limit: usize) -> Result<String> {
-        self.prefix_text_limited(limit, false)
+        self.prefix_text_limited(limit, false, false)
     }
 
     /// The only current language header. Older projections are import codecs.
     pub fn unified_text(&self) -> Result<String> {
-        self.prefix_text_limited(256 * 1024, true)
+        self.prefix_text_limited(256 * 1024, true, false)
     }
 
-    fn prefix_text_limited(&self, limit: usize, unified: bool) -> Result<String> {
+    /// Current checked source with inline type codes wherever representable.
+    /// The ordinary printer and all compatibility codecs retain their spellings.
+    pub fn unified_text_with_type_codes(&self) -> Result<String> {
+        self.prefix_text_limited(256 * 1024, true, true)
+    }
+
+    fn prefix_text_limited(&self, limit: usize, unified: bool, type_codes: bool) -> Result<String> {
         let source = self.checked_source()?;
         let mut out = Printer::new(limit);
         out.unified = unified;
+        out.type_codes = type_codes;
         out.token(if unified { "fluxr" } else { "fa1" })?;
         out.token(if unified {
             "1"
@@ -116,13 +123,13 @@ impl Module {
         if !source.inputs.is_empty() {
             out.line()?;
             out.token("inputs")?;
-            out.bindings(&source.inputs)?;
+            out.bindings(&source.inputs, None)?;
         }
         for record in &source.records {
             out.line()?;
             out.token("rec")?;
             out.token(&record.name)?;
-            out.bindings(&record.fields)?;
+            out.bindings(&record.fields, None)?;
         }
         for enumeration in &source.enums {
             out.line()?;
@@ -147,8 +154,7 @@ impl Module {
                 out.token(if function.export { "pub" } else { "fn" })?;
             }
             out.token(&function.name)?;
-            out.bindings(&function.params)?;
-            out.ty(&function.result)?;
+            out.bindings(&function.params, Some(&function.result))?;
             if function.locals.is_empty()
                 && let [Stmt::Return { value }] = &function.body[..]
             {
@@ -156,7 +162,7 @@ impl Module {
                 out.expr(value)?;
             } else {
                 out.token("do")?;
-                out.bindings(&function.locals)?;
+                out.bindings(&function.locals, None)?;
                 out.block(&function.body)?;
             }
         }
@@ -530,7 +536,73 @@ impl<'a> Parser<'a> {
         }
         Ok(token.into())
     }
+    // Type codes are self-delimiting. Each list prefix and leaf costs one
+    // ordinary type node. Reject excessive depth before constructing a list.
+    fn type_codes(&mut self, limit: usize) -> Result<Option<Vec<Type>>> {
+        if !self.unified
+            || !self
+                .words
+                .clone()
+                .next()
+                .is_some_and(|s| s.starts_with('@'))
+        {
+            return Ok(None);
+        }
+        let codes = self.word()?;
+        let mut types = Vec::new();
+        let mut depth = 0;
+        for code in codes[1..].bytes() {
+            if types.len() == limit {
+                return Err(error("too many checked type codes"));
+            }
+            self.node(depth)?;
+            if depth >= 32 {
+                return Err(error("FA1 type nesting exceeds limit"));
+            }
+            let mut ty = match code {
+                b'l' => {
+                    depth += 1;
+                    continue;
+                }
+                b'i' => Type::I64,
+                b'u' => Type::U64,
+                b'f' => Type::F32,
+                b'b' => Type::Bool,
+                b'v' => Type::Unit,
+                _ => return Err(error("invalid checked type code")),
+            };
+            for _ in 0..depth {
+                ty = Type::List(Box::new(ty));
+            }
+            types.push(ty);
+            depth = 0;
+        }
+        if depth != 0 || types.is_empty() {
+            return Err(error("incomplete checked type codes"));
+        }
+        Ok(Some(types))
+    }
+
+    fn coded_bindings(&mut self, types: impl Iterator<Item = Type>) -> Result<Vec<Binding>> {
+        types
+            .map(|ty| {
+                self.node(0)?;
+                Ok(Binding {
+                    name: self.name()?,
+                    ty,
+                })
+            })
+            .collect()
+    }
+
     fn bindings(&mut self) -> Result<Vec<Binding>> {
+        if let Some(types) = self.type_codes(MAX_BINDINGS)? {
+            return self.coded_bindings(types.into_iter());
+        }
+        self.long_bindings()
+    }
+
+    fn long_bindings(&mut self) -> Result<Vec<Binding>> {
         let count = self.count(MAX_BINDINGS)?;
         // Never reserve an attacker-supplied count before reading its contents.
         let mut bindings = Vec::new();
@@ -594,8 +666,13 @@ impl<'a> Parser<'a> {
         receiver: Option<String>,
     ) -> Result<(Function, usize)> {
         let name = self.name()?;
-        let params = self.bindings()?;
-        let result = self.ty(0)?;
+        let (params, result) = if let Some(types) = self.type_codes(MAX_BINDINGS + 1)? {
+            let mut codes = types.into_iter();
+            let result = codes.next().expect("nonempty type codes");
+            (self.coded_bindings(codes)?, result)
+        } else {
+            (self.long_bindings()?, self.ty(0)?)
+        };
         let form = self.word()?;
         let body_start = self.last_span.start;
         let (mut locals, body) = match form {
@@ -1000,6 +1077,20 @@ impl<'a> Parser<'a> {
             },
             "host" if self.unified => {
                 let name = self.name()?;
+                if let Some(types) = self.type_codes(MAX_BINDINGS + 1)? {
+                    let mut types = types.into_iter();
+                    let result = types.next().expect("nonempty type codes");
+                    let params: Vec<_> = types.collect();
+                    let args = (0..params.len())
+                        .map(|_| self.expr(depth + 1))
+                        .collect::<Result<_>>()?;
+                    return Ok(Expr::HostCall {
+                        name,
+                        params,
+                        result,
+                        args,
+                    });
+                }
                 let result = self.ty(0)?;
                 let count = self.count(MAX_BINDINGS)?;
                 let mut params = Vec::with_capacity(count);
@@ -1251,6 +1342,7 @@ fn reserved(token: &str) -> bool {
 }
 
 struct Printer {
+    type_codes: bool,
     text: String,
     limit: usize,
     unified: bool,
@@ -1258,6 +1350,7 @@ struct Printer {
 impl Printer {
     fn new(limit: usize) -> Self {
         Self {
+            type_codes: false,
             text: String::new(),
             limit,
             unified: false,
@@ -1293,11 +1386,46 @@ impl Printer {
     fn count(&mut self, count: usize) -> Result<()> {
         self.token(&count.to_string())
     }
-    fn bindings(&mut self, bindings: &[Binding]) -> Result<()> {
+    fn codes<'a>(&mut self, types: impl Iterator<Item = &'a Type>) -> Result<bool> {
+        if !self.type_codes {
+            return Ok(false);
+        }
+        let mut codes = String::from("@");
+        for mut ty in types {
+            while let Type::List(element) = ty {
+                codes.push('l');
+                ty = element;
+            }
+            codes.push(match ty {
+                Type::Unit => 'v',
+                Type::Bool => 'b',
+                Type::I64 => 'i',
+                Type::U64 => 'u',
+                Type::F32 => 'f',
+                Type::Record(_) | Type::Enum(_) => return Ok(false),
+                Type::List(_) => unreachable!(),
+            });
+        }
+        if codes.len() == 1 {
+            return Ok(false);
+        }
+        self.token(&codes)?;
+        Ok(true)
+    }
+    fn bindings(&mut self, bindings: &[Binding], result: Option<&Type>) -> Result<()> {
+        if self.codes(result.into_iter().chain(bindings.iter().map(|b| &b.ty)))? {
+            for binding in bindings {
+                self.token(&binding.name)?;
+            }
+            return Ok(());
+        }
         self.count(bindings.len())?;
         for binding in bindings {
             self.token(&binding.name)?;
             self.ty(&binding.ty)?;
+        }
+        if let Some(ty) = result {
+            self.ty(ty)?;
         }
         Ok(())
     }
@@ -1553,6 +1681,12 @@ impl Printer {
             } => {
                 self.token("host")?;
                 self.token(name)?;
+                if self.codes(std::iter::once(result).chain(params))? {
+                    for arg in args {
+                        self.expr(arg)?;
+                    }
+                    return Ok(());
+                }
                 self.ty(result)?;
                 self.count(args.len())?;
                 for (ty, arg) in params.iter().zip(args) {
@@ -1693,6 +1827,7 @@ mod tests {
     fn unified_utf8_charges_expanded_nodes_at_identical_depths() {
         for (short, long) in [
             (r#"utf8 """#, "list uint 0"),
+            ("host send @vluu x y", "host send unit 2 list uint x uint y"),
             ("@build f 2 2 0 1 2 3 4", "call f 3 call f 3 0 1 2 3 4"),
             (r##"@text r#"AB"#"##, "list uint 2 65u 66u"),
             (r#"utf8 "\u00e9A""#, "list uint 3 195u 169u 65u"),
