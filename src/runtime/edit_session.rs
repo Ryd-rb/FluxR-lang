@@ -1,0 +1,491 @@
+//! Opt-in, local, checked-only editing. Transport owners are opaque host values.
+//! Publication changes this session's in-memory source; it never runs or saves it.
+use super::RuntimeError;
+use crate::{
+    collaboration::{DeclarationKey, Mode, Snapshot, Target, VersionedProgram},
+    structured::{
+        SourceDocument,
+        authoring::{
+            Cancellation, QueryLimits,
+            current::{
+                CompletionRequest, ContextSelection, CurrentContext, CurrentDraft, CurrentSource,
+                EditFailure, MAX_REPORT_BYTES, PreparedEdit, SourcePins,
+            },
+        },
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, hash_map::RandomState},
+    hash::BuildHasher,
+    sync::Arc,
+};
+
+mod wire;
+pub use wire::{Base, Counter, StructureEdit};
+use wire::{Command, Request};
+
+pub const PROTOCOL: &str = "fluxr-edit-session-v1";
+// Reuse the frontend's response cap. The current-edit adapter admits 256 KiB
+// sources; six-byte JSON escaping plus the envelope fits this request cap.
+pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
+pub const MAX_REQUEST_BYTES: usize = 6 * MAX_SOURCE_BYTES + 128 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = crate::structured::frontend::MAX_RESPONSE_BYTES;
+pub const MAX_CLIENTS: usize = 8;
+pub const MAX_IDLE_REQUESTS: u64 = 256;
+
+/// A transport's authority, constructed only by `connect`. JSON cannot create it.
+/// Hosts must retain it privately and disconnect it when the transport closes.
+pub struct EditClient {
+    authority: Arc<()>,
+    id: u64,
+}
+struct ClientState {
+    last_request: u64,
+    draft: Option<DraftState>,
+}
+struct DraftState {
+    id: String,
+    touched: u64,
+    current: CurrentDraft,
+    context: CurrentContext,
+    prepared: Option<PreparedEdit>,
+}
+
+/// One bounded, serial owner of the existing current-source/check/publication
+/// pipeline. At most eight clients retain one draft/context/candidate each.
+/// A publication drops every old draft, so old revisions cannot accumulate.
+pub struct EditSession {
+    authority: Arc<()>,
+    instance: String,
+    label: String,
+    compiler: [u8; 32],
+    program: VersionedProgram,
+    source: CurrentSource,
+    clients: BTreeMap<u64, ClientState>,
+    next_client: u64,
+    next_draft: u64,
+    requests: u64,
+}
+
+type Result<T> = std::result::Result<T, RuntimeError>;
+fn error(code: &str, message: impl Into<String>) -> RuntimeError {
+    RuntimeError::new(code, message)
+}
+fn checked(failure: EditFailure) -> RuntimeError {
+    // Keep the bounded existing diagnostic, including its edit category.
+    error(
+        "checked",
+        failure
+            .to_json_limited(MAX_REPORT_BYTES)
+            .unwrap_or_else(|_| "checked edit rejected".into()),
+    )
+}
+fn report(text: String) -> Result<Value> {
+    serde_json::from_str(&text).map_err(|_| error("internal", "invalid checked report"))
+}
+impl EditSession {
+    pub fn open(label: &str, text: &str, compiler: [u8; 32]) -> Result<Self> {
+        if label.is_empty() || label.len() > 256 || text.len() > MAX_SOURCE_BYTES {
+            return Err(error(
+                "resource_limit",
+                "label or source exceeds edit-session limits",
+            ));
+        }
+        let document = SourceDocument::parse_named(label, text)?;
+        if document.has_native_items() {
+            return Err(error(
+                "unsupported",
+                "edit-session requires checked-only source",
+            ));
+        }
+        document.compile()?;
+        let pins = SourcePins::from_document(&document, 0, compiler).map_err(checked)?;
+        let targets = document
+            .source
+            .functions
+            .iter()
+            .map(|f| {
+                let key = DeclarationKey {
+                    receiver: f.receiver.clone(),
+                    name: f.name.clone(),
+                };
+                Target {
+                    id: serde_json::to_string(&key).expect("declaration key"),
+                    function: f.name.clone(),
+                    receiver: f.receiver.clone(),
+                    mode: Mode::Exclusive,
+                }
+            })
+            .collect();
+        let program = VersionedProgram::new(Snapshot::new(document.source, targets)?);
+        let source = CurrentSource::open(program.capture(), text, &pins, &Cancellation::default())
+            .map_err(checked)?;
+        // Per-instance randomized names prevent accidental cross-process draft
+        // aliases. This is not authentication: the opaque client is authority.
+        let random = RandomState::new();
+        let instance = format!("{:016x}{:016x}", random.hash_one(0u8), random.hash_one(1u8));
+        Ok(Self {
+            authority: Arc::new(()),
+            instance,
+            label: label.into(),
+            compiler,
+            program,
+            source,
+            clients: BTreeMap::new(),
+            next_client: 0,
+            next_draft: 0,
+            requests: 0,
+        })
+    }
+
+    pub fn base(&self) -> Base {
+        Base {
+            source_sha256: self.source.source_identity().revision,
+            epoch: Counter(self.program.version().epoch),
+        }
+    }
+    pub fn connect(&mut self) -> Result<EditClient> {
+        if self.clients.len() >= MAX_CLIENTS {
+            return Err(error("resource_limit", "edit-session client limit reached"));
+        }
+        self.next_client = self
+            .next_client
+            .checked_add(1)
+            .ok_or_else(|| error("resource_limit", "client counter exhausted"))?;
+        self.clients.insert(
+            self.next_client,
+            ClientState {
+                last_request: 0,
+                draft: None,
+            },
+        );
+        Ok(EditClient {
+            authority: self.authority.clone(),
+            id: self.next_client,
+        })
+    }
+    fn owns(&self, client: &EditClient) -> bool {
+        Arc::ptr_eq(&self.authority, &client.authority) && self.clients.contains_key(&client.id)
+    }
+    /// Reclaims the owner's retained draft and all of its prepared state.
+    pub fn disconnect(&mut self, client: &EditClient) {
+        if self.owns(client) {
+            self.clients.remove(&client.id);
+        }
+    }
+    pub fn ready(&self) -> Vec<u8> {
+        let compiler = self
+            .compiler
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        self.encode(
+            None,
+            Ok(json!({"status":"ready", "compiler_sha256":compiler,
+            "limits":{"source_bytes":MAX_SOURCE_BYTES,"request_bytes":MAX_REQUEST_BYTES,
+                "response_bytes":MAX_RESPONSE_BYTES,"clients":MAX_CLIENTS,
+                "drafts_per_client":1,"contexts_per_draft":1,"candidates_per_draft":1,
+                "idle_requests":MAX_IDLE_REQUESTS},"publication":"in_memory"})),
+        )
+    }
+    /// Framing failures do not consume a request ID or mutate checked state.
+    pub fn framing_error(&self, message: &str) -> Vec<u8> {
+        self.encode(None, Err(error("invalid_request", message)))
+    }
+    /// Accept exactly one JSON value, without its transport newline. No I/O,
+    /// code execution, worker thread, Cargo invocation or implicit publication.
+    pub fn handle_line(&mut self, client: &EditClient, bytes: &[u8]) -> Vec<u8> {
+        if !self.owns(client) {
+            return self.encode(
+                None,
+                Err(error(
+                    "ownership",
+                    "client belongs to another or closed session",
+                )),
+            );
+        }
+        if bytes.len() > MAX_REQUEST_BYTES {
+            return self.framing_error("edit-session request exceeds byte limit");
+        }
+        let request = match serde_json::from_slice::<Request>(bytes) {
+            Ok(request) => request,
+            Err(_) => {
+                return self.framing_error("invalid JSON, fields, operation or canonical counter");
+            }
+        };
+        let id = request.id;
+        let result = self.evaluate(client.id, request);
+        self.encode(Some(id), result)
+    }
+    fn encode(&self, id: Option<Counter>, result: Result<Value>) -> Vec<u8> {
+        let (value, failure) = match result {
+            Ok(value) => (Some(value), None),
+            Err(e) => (None, Some(e)),
+        };
+        let response = json!({"protocol":PROTOCOL,"id":id,"ok":failure.is_none(),
+            "base":self.base(),"result":value,"error":failure});
+        super::bounded_json(&response, MAX_RESPONSE_BYTES).unwrap_or_else(|_| {
+            serde_json::to_vec(&json!({"protocol":PROTOCOL,"id":id,"ok":false,
+                "base":self.base(),"result":null,
+                "error":{"code":"output_limit","message":"edit-session response exceeds byte limit"}}))
+                .expect("fixed response")
+        })
+    }
+
+    fn evaluate(&mut self, owner: u64, request: Request) -> Result<Value> {
+        if request.protocol != PROTOCOL {
+            return Err(error(
+                "invalid_request",
+                "unsupported edit-session protocol",
+            ));
+        }
+        let client = self.clients.get_mut(&owner).expect("owned client");
+        if request.id.0 <= client.last_request {
+            return Err(error(
+                "duplicate_id",
+                "request IDs must increase from 1 without replay",
+            ));
+        }
+        client.last_request = request.id.0;
+        self.requests = self
+            .requests
+            .checked_add(1)
+            .ok_or_else(|| error("resource_limit", "session request counter exhausted"))?;
+        for state in self.clients.values_mut() {
+            if state
+                .draft
+                .as_ref()
+                .is_some_and(|d| self.requests - d.touched > MAX_IDLE_REQUESTS)
+            {
+                state.draft = None;
+            }
+        }
+        if request.base != self.base() {
+            return Err(error(
+                "stale_base",
+                "source digest or publication epoch changed",
+            ));
+        }
+        let cancel = Cancellation::default();
+        match request.command {
+            Command::Inspect { declaration, brief } => {
+                if let Some(key) = declaration {
+                    let draft = self
+                        .source
+                        .begin(&[key.clone()], &cancel)
+                        .map_err(checked)?;
+                    let context = draft
+                        .context(draft.binding(), &key, &[], QueryLimits::default(), &cancel)
+                        .map_err(checked)?;
+                    report(
+                        if brief {
+                            draft.brief_context_json(&context, MAX_REPORT_BYTES, &cancel)
+                        } else {
+                            context.to_json_limited(MAX_REPORT_BYTES)
+                        }
+                        .map_err(checked)?,
+                    )
+                } else {
+                    report(
+                        self.source
+                            .inspect(QueryLimits::default(), &cancel)
+                            .map_err(checked)?,
+                    )
+                }
+            }
+            Command::Draft { declaration } => {
+                if self.clients[&owner].draft.is_some() {
+                    return Err(error(
+                        "resource_limit",
+                        "drop the retained draft before opening another",
+                    ));
+                }
+                let current = self
+                    .source
+                    .begin(&[declaration.clone()], &cancel)
+                    .map_err(checked)?;
+                let context = current
+                    .context(
+                        current.binding(),
+                        &declaration,
+                        &[],
+                        QueryLimits::default(),
+                        &cancel,
+                    )
+                    .map_err(checked)?;
+                let view = report(
+                    current
+                        .brief_context_json(&context, MAX_REPORT_BYTES, &cancel)
+                        .map_err(checked)?,
+                )?;
+                self.next_draft = self
+                    .next_draft
+                    .checked_add(1)
+                    .ok_or_else(|| error("resource_limit", "draft counter exhausted"))?;
+                let id = format!("{}-{}", self.instance, self.next_draft);
+                let generation = Counter(current.binding().generation);
+                self.clients.get_mut(&owner).expect("client").draft = Some(DraftState {
+                    id: id.clone(),
+                    touched: self.requests,
+                    current,
+                    context,
+                    prepared: None,
+                });
+                Ok(json!({"draft":id,"generation":generation,"context":view}))
+            }
+            command => self.draft_operation(owner, command, &cancel),
+        }
+    }
+
+    fn draft_operation(
+        &mut self,
+        owner: u64,
+        command: Command,
+        cancel: &Cancellation,
+    ) -> Result<Value> {
+        let (id, generation) = command.draft_pin().expect("draft operation");
+        let state = self.clients.get_mut(&owner).expect("client");
+        let draft = state.draft.as_mut().filter(|d| d.id == id).ok_or_else(|| {
+            error(
+                "ownership",
+                "draft is absent, expired, foreign or already released",
+            )
+        })?;
+        if draft.current.binding().generation != generation.0 {
+            return Err(error("stale_generation", "draft generation changed"));
+        }
+        draft.touched = self.requests;
+        if draft.current.unresolved_count() == 0
+            && matches!(
+                &command,
+                Command::Context { .. }
+                    | Command::Expand { .. }
+                    | Command::Complete { .. }
+                    | Command::Suggest { .. }
+                    | Command::Edit { .. }
+            )
+        {
+            return Err(error(
+                "stale_generation",
+                "filled draft context is no longer editable",
+            ));
+        }
+        let suggest = matches!(&command, Command::Suggest { .. });
+        match command {
+            Command::Drop { .. } => {
+                state.draft = None;
+                Ok(json!({"status":"dropped"}))
+            }
+            Command::Context { brief, .. } => report(
+                if brief {
+                    draft
+                        .current
+                        .brief_context_json(&draft.context, MAX_REPORT_BYTES, cancel)
+                } else {
+                    draft.context.to_json_limited(MAX_REPORT_BYTES)
+                }
+                .map_err(checked)?,
+            ),
+            Command::Expand { selection, .. } => {
+                let (context, view) = draft
+                    .current
+                    .expand_context_json(&draft.context, &selection, QueryLimits::default(), cancel)
+                    .map_err(checked)?;
+                let view = report(view)?;
+                draft.context = context;
+                Ok(view)
+            }
+            Command::Complete { request, .. } | Command::Suggest { request, .. } => {
+                let (context, view) = if suggest {
+                    draft.current.suggest_context_json(
+                        &draft.context,
+                        &request,
+                        QueryLimits::default(),
+                        cancel,
+                    )
+                } else {
+                    draft.current.complete_context_json(
+                        &draft.context,
+                        &request,
+                        QueryLimits::default(),
+                        cancel,
+                    )
+                }
+                .map_err(checked)?;
+                let view = report(view)?;
+                draft.context = context;
+                Ok(view)
+            }
+            Command::Edit { edit, .. } => {
+                let next = edit
+                    .apply(&draft.current, &draft.context, cancel)
+                    .map_err(checked)?;
+                let generation = Counter(next.binding().generation);
+                draft.current = next;
+                draft.prepared = None;
+                Ok(
+                    json!({"status":"edited","draft":draft.id,"generation":generation,
+                    "unresolved":draft.current.unresolved_count()}),
+                )
+            }
+            Command::Check { .. } | Command::Preview { .. } => {
+                let preview = matches!(command, Command::Preview { .. });
+                if draft.prepared.is_none() {
+                    let proposal = draft
+                        .current
+                        .finish("local-edit-session", cancel)
+                        .map_err(checked)?;
+                    let prepared = self.source.prepare(&[proposal], cancel).map_err(checked)?;
+                    if prepared.report().accepted.len() != 1
+                        || !prepared.report().rejected.is_empty()
+                    {
+                        return Err(error("checked", "candidate was not accepted"));
+                    }
+                    if prepared.source().len() > MAX_SOURCE_BYTES {
+                        return Err(error(
+                            "resource_limit",
+                            "candidate source exceeds edit-session limit",
+                        ));
+                    }
+                    draft.prepared = Some(prepared);
+                }
+                let prepared = draft.prepared.as_ref().expect("prepared");
+                if preview {
+                    Ok(
+                        json!({"analysis_only":true,"publication":"none","source":prepared.source(),"report":prepared.report()}),
+                    )
+                } else {
+                    Ok(json!({"status":"checked","report":prepared.report()}))
+                }
+            }
+            Command::Publish { .. } => {
+                // Require a previously checked or previewed retained candidate.
+                let prepared = draft.prepared.take().ok_or_else(|| {
+                    error(
+                        "unchecked",
+                        "check or preview the candidate before explicit publication",
+                    )
+                })?;
+                // Admit the exact next source before activating. A failure
+                // leaves both active source and active program intact.
+                let capture = self.program.capture_candidate(prepared.candidate())?;
+                let document = SourceDocument::parse_named(&self.label, prepared.source())?;
+                let pins =
+                    SourcePins::from_document(&document, capture.version().epoch, self.compiler)
+                        .map_err(checked)?;
+                let next_source = CurrentSource::open(capture, prepared.source(), &pins, cancel)
+                    .map_err(checked)?;
+                let (candidate, _, _) = prepared.into_parts();
+                self.program.activate(candidate, self.requests)?;
+                self.source = next_source;
+                for state in self.clients.values_mut() {
+                    state.draft = None;
+                }
+                Ok(json!({"status":"published","publication":"in_memory"}))
+            }
+            Command::Inspect { .. } | Command::Draft { .. } => unreachable!(),
+        }
+    }
+}

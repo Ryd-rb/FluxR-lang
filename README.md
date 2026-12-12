@@ -18,6 +18,7 @@ prepare a change against the inspected revision. Use
 to insert statements, replace blocks or change a function's locals and body
 together. Ask for [typed completions](docs/current-source-edits-v1.md#ask-for-typed-expression-completions)
 with `edit-context --suggest` or `--complete` before filling an expression.
+For repeated edits, start [`fluxr-cli edit-session SOURCE`](docs/edit-session-v1.md).
 The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)

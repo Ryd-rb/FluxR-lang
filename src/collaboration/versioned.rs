@@ -137,6 +137,24 @@ impl VersionedProgram {
         }
     }
 
+    /// Stage source admission for an exact next activation without publishing.
+    /// The caller still passes the retained candidate to `activate`, which
+    /// rechecks both authority and epoch at the publication boundary.
+    pub(crate) fn capture_candidate(
+        &self,
+        candidate: &VersionedCandidate,
+    ) -> Result<VersionedSnapshot, Error> {
+        let epoch = self.next_epoch(candidate)?;
+        Ok(VersionedSnapshot {
+            snapshot: candidate.snapshot().clone(),
+            version: ProgramVersion {
+                snapshot: candidate.snapshot().id(),
+                epoch,
+            },
+            authority: self.authority.clone(),
+        })
+    }
+
     /// Every successful publication advances the epoch, including publication
     /// of an unchanged snapshot. Exhaustion fails without changing active code.
     pub fn activate(
@@ -144,21 +162,8 @@ impl VersionedProgram {
         candidate: VersionedCandidate,
         tick: u64,
     ) -> Result<VersionedActivation, Error> {
-        if !Arc::ptr_eq(&self.authority, &candidate.authority) {
-            return Err(Error(
-                "candidate belongs to another program instance".into(),
-            ));
-        }
+        let epoch = self.next_epoch(&candidate)?;
         let before = self.version();
-        if candidate.base != before {
-            return Err(Error(
-                "candidate was prepared against an older program epoch".into(),
-            ));
-        }
-        let epoch = self
-            .epoch
-            .checked_add(1)
-            .ok_or_else(|| Error("program epoch exhausted".into()))?;
         self.active = candidate.candidate.snapshot;
         self.epoch = epoch;
         Ok(VersionedActivation {
@@ -166,6 +171,22 @@ impl VersionedProgram {
             before,
             after: self.version(),
         })
+    }
+
+    fn next_epoch(&self, candidate: &VersionedCandidate) -> Result<u64, Error> {
+        if !Arc::ptr_eq(&self.authority, &candidate.authority) {
+            return Err(Error(
+                "candidate belongs to another program instance".into(),
+            ));
+        }
+        if candidate.base != self.version() {
+            return Err(Error(
+                "candidate was prepared against an older program epoch".into(),
+            ));
+        }
+        self.epoch
+            .checked_add(1)
+            .ok_or_else(|| Error("program epoch exhausted".into()))
     }
 }
 
@@ -187,12 +208,17 @@ mod tests {
         let captured = program.capture();
         let next = captured.prepare_replacement(snapshot(2));
         let stale = captured.prepare_replacement(old.clone());
+        let staged = program.capture_candidate(&next).unwrap();
+        assert_eq!(staged.version().epoch, 1);
+        assert_eq!(program.version().epoch, 0);
         program.activate(next, 3).unwrap();
         assert_eq!(program.version().epoch, 1);
+        assert!(program.capture_candidate(&stale).is_err());
         assert!(program.activate(stale, 4).is_err());
         let foreign = VersionedProgram::new(program.snapshot().clone())
             .capture()
             .prepare_replacement(old.clone());
+        assert!(program.capture_candidate(&foreign).is_err());
         assert!(program.activate(foreign, 5).is_err());
         let returned = program.capture().prepare_replacement(old.clone());
         program.activate(returned, 6).unwrap();
@@ -212,6 +238,7 @@ mod tests {
         program.epoch = u64::MAX;
         let before = program.version();
         let candidate = program.capture().prepare(&[]).unwrap();
+        assert!(program.capture_candidate(&candidate).is_err());
         assert!(
             program
                 .activate(candidate, 0)

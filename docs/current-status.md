@@ -1,5 +1,9 @@
 # Supported scope
 
+[Local edit sessions](edit-session-v1.md) reuse a checked program over
+stdin and stdout. Preview leaves the active revision unchanged. Explicit
+publication replaces the in-memory revision and preserves the input file.
+
 [Typed expression completions](current-source-edits-v1.md#ask-for-typed-expression-completions)
 give checked examples, prefix guidance and operand types for a pinned edit.
 The search is incomplete. Final admission remains mandatory.

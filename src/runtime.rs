@@ -1,6 +1,7 @@
 //! The process runtime shared by compiled applications, source execution and
 //! live injection. A revision is an immutable checked module; publication only
 //! swaps an Arc. No registry lock is held while executing FluxR or native code.
+pub mod edit_session;
 mod pinned;
 pub use crate::structured::SourceDocument as Document;
 use crate::structured::{

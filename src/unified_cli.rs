@@ -3,6 +3,7 @@
 use fluxr::runtime::{
     Command, ControlRequest, ControlResponse, ImportKind, ModulePin, PINNED_CONTROL_PROTOCOL,
     PinnedCall, PinnedControlRequest, PinnedControlResponse, Runtime, RuntimeError,
+    edit_session::{self, EditSession, StructureEdit},
     encode_control_line, handle_control_line, import_source,
 };
 use fluxr::structured::{Limits, Value};
@@ -31,6 +32,7 @@ usage: fluxr-cli version\n\
        fluxr-cli edit-context SOURCE DECLARATION_JSON --suggest SOURCE_SHA256 REQUEST_JSON\n\
        fluxr-cli edit-node SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\
        fluxr-cli edit-structure SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\
+       fluxr-cli edit-session SOURCE\n\
        fluxr-cli run SOURCE EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
        fluxr-cli test-suite CATALOG [OPTIONS]\n\
        fluxr-cli test SOURCE REPLAY\n\
@@ -45,6 +47,7 @@ usage: fluxr-cli version\n\
        fluxr-cli import <fa1|compact|fsm|wk1> SOURCE OUTPUT\n\
        fluxr-cli build PROJECT OUTPUT --target-dir TARGET --logs LOGS [OPTIONS]\n\n\
 Current source starts with `fluxr 1`. Compilation retains the runtime.\n\
+`edit-session` reads checked edits over stdin and publishes in memory only.\n\
 `serve` accepts bounded ControlRequest JSON lines over inherited stdin/stdout.\n\
 TCP client commands require FLUXR_CONTROL_TOKEN and a loopback ADDRESS.\n\
 Historical encoding/migration commands remain compatibility adapters.";
@@ -77,6 +80,7 @@ pub fn accepts(args: &[String]) -> bool {
                     | "edit-context"
                     | "edit-node"
                     | "edit-structure"
+                    | "edit-session"
             )
         })
 }
@@ -231,6 +235,24 @@ fn remote_pinned(address: &str, call: PinnedCall) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
+enum Frame {
+    End,
+    Invalid,
+    Request(Vec<u8>),
+}
+
+fn read_frame(input: &mut impl BufRead, limit: usize) -> io::Result<Frame> {
+    let mut line = Vec::new();
+    let count = input.take(limit as u64 + 1).read_until(b'\n', &mut line)?;
+    Ok(if count == 0 {
+        Frame::End
+    } else if count > limit || !line.ends_with(b"\n") {
+        Frame::Invalid
+    } else {
+        Frame::Request(line)
+    })
+}
+
 fn serve(
     runtime: &Runtime,
     input: impl BufRead,
@@ -239,24 +261,26 @@ fn serve(
     let token = std::env::var("FLUXR_CONTROL_TOKEN").unwrap_or_default();
     let mut input = input;
     loop {
-        let mut line = Vec::new();
-        let count = (&mut input)
-            .take(MAX_WIRE as u64 + 1)
-            .read_until(b'\n', &mut line)?;
-        if count == 0 {
-            return Ok(());
-        }
-        if count > MAX_WIRE || !line.ends_with(b"\n") {
-            write_json(
-                &mut output,
-                &failure("input_limit", "control line is oversized or incomplete"),
-            )?;
-            return Err("control input framing failed".into());
-        }
+        let line = match read_frame(&mut input, MAX_WIRE)? {
+            Frame::End => return Ok(()),
+            Frame::Invalid => {
+                write_json(
+                    &mut output,
+                    &failure("input_limit", "control line is oversized or incomplete"),
+                )?;
+                return Err("control input framing failed".into());
+            }
+            Frame::Request(line) => line,
+        };
         let response = handle_control_line(runtime, &line, &token);
         output.write_all(&encode_control_line(response)?)?;
         output.flush()?;
     }
+}
+
+fn compiler_digest() -> Result<[u8; 32], Box<dyn Error>> {
+    use sha2::{Digest, Sha256};
+    Ok(Sha256::digest(fs::read(std::env::current_exe()?)?).into())
 }
 
 /// Host-owned bootstrap, independent of released synchronous v1 requests.
@@ -410,14 +434,42 @@ fn emit_aot(path: &str, output: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum StructureEdit {
-    Insert(usize, usize, String),
-    Delete(usize, usize),
-    Block(usize, Vec<String>),
-    Body(String),
-    Implementation(String),
+fn serve_edits(
+    path: &str,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> Result<(), Box<dyn Error>> {
+    let text = String::from_utf8(read_bounded(
+        fs::File::open(path)?,
+        edit_session::MAX_SOURCE_BYTES,
+    )?)?;
+    let mut session = EditSession::open(path, &text, compiler_digest()?)?;
+    drop(text);
+    // One inherited transport owns one opaque client. No JSON field selects
+    // another client. Errors and EOF also drop all process-local state.
+    let client = session.connect()?;
+    let mut send = |response: Vec<u8>| -> io::Result<()> {
+        output.write_all(&response)?;
+        output.write_all(b"\n")?;
+        output.flush()
+    };
+    send(session.ready())?;
+    loop {
+        match read_frame(&mut input, edit_session::MAX_REQUEST_BYTES + 1)? {
+            Frame::End => {
+                session.disconnect(&client);
+                return Ok(());
+            }
+            Frame::Invalid => {
+                send(session.framing_error("oversized or incomplete edit-session frame"))?;
+                return Err("edit-session input framing failed".into());
+            }
+            Frame::Request(mut line) => {
+                line.pop(); // LF. A preceding CR is JSON whitespace.
+                send(session.handle_line(&client, &line))?;
+            }
+        }
+    }
 }
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
@@ -427,6 +479,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     };
     let rest = &args[1..];
     match (command.as_str(), rest) {
+        ("edit-session", [path]) => {
+            serve_edits(path, io::stdin().lock(), io::stdout().lock())?;
+        }
         ("type-codes", [path]) => {
             let document = fluxr::structured::SourceDocument::parse_named(path, &source(path)?)?;
             if document.has_native_items() {
@@ -524,8 +579,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 )?;
                 return Ok(());
             }
-            let compiler = Sha256::digest(fs::read(std::env::current_exe()?)?).into();
-            let pins = SourcePins::from_document(&document, 0, compiler)?;
+            let pins = SourcePins::from_document(&document, 0, compiler_digest()?)?;
             let targets = document
                 .source
                 .functions
@@ -551,27 +605,13 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             let context =
                 draft.context(draft.binding(), &key, &[], QueryLimits::default(), &cancel)?;
             if command != "edit-context" {
-                let next = if command == "edit-node" {
+                let edit = if command == "edit-node" {
                     let [before, after]: [String; 2] = serde_json::from_str(&rest[3])?;
-                    draft.replace_node(&context, &before, &after, &cancel)?
+                    StructureEdit::Node(before, after)
                 } else {
-                    match serde_json::from_str(&rest[3])? {
-                        StructureEdit::Insert(block, position, statement) => draft
-                            .insert_statement(&context, block, position, &statement, &cancel)?,
-                        StructureEdit::Delete(block, position) => {
-                            draft.delete_statement(&context, block, position, &cancel)?
-                        }
-                        StructureEdit::Block(block, statements) => {
-                            draft.replace_block(&context, block, &statements, &cancel)?
-                        }
-                        StructureEdit::Body(tail) => {
-                            draft.replace_body(&context, &tail, &cancel)?
-                        }
-                        StructureEdit::Implementation(tail) => {
-                            draft.replace_implementation(&context, &tail, &cancel)?
-                        }
-                    }
+                    serde_json::from_str(&rest[3])?
                 };
+                let next = edit.apply(&draft, &context, &cancel)?;
                 let proposal = next.finish("offline", &cancel)?;
                 let prepared = current.prepare(&[proposal], &cancel)?;
                 if prepared.report().accepted.len() != 1 {
