@@ -12,13 +12,20 @@ use std::sync::{Arc, OnceLock};
 mod query;
 pub use query::{BehaviorImpact, DeclarationDependencies, DeclarationKey, DependencyManifest};
 mod behavior;
-pub use behavior::{BehaviorCursor, BehaviorIndex, BehaviorLimits, BehaviorMatch, BehaviorPage,
-    BehaviorQuery, BehaviorRow, BehaviorVisibility, LocalWrite, UnknownEffect};
+pub use behavior::{
+    BehaviorCursor, BehaviorIndex, BehaviorLimits, BehaviorMatch, BehaviorPage, BehaviorQuery,
+    BehaviorRow, BehaviorVisibility, LocalWrite, UnknownEffect,
+};
 mod ownership;
 pub use ownership::{
     OwnershipGrant, OwnershipRejection, ResourceVersion, SemanticFootprint, SemanticResource,
 };
+mod composition;
 mod versioned;
+pub use composition::{
+    CompositionFailure, CompositionObligation, CompositionOutcome, CompositionPhase,
+    CompositionPolicy, CompositionReport, CompositionTask, CompositionWitness,
+};
 pub use versioned::{
     ProgramVersion, VersionedActivation, VersionedCandidate, VersionedProgram, VersionedSnapshot,
 };

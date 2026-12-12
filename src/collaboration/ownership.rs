@@ -182,7 +182,7 @@ impl Snapshot {
         self.ownership_footprint_with_reads(after, &BTreeSet::new())
     }
 
-    fn ownership_footprint_with_reads(
+    pub(super) fn ownership_footprint_with_reads(
         &self,
         after: &Snapshot,
         explicit: &BTreeSet<String>,

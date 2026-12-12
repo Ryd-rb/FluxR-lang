@@ -20,6 +20,8 @@ The host supplies cost estimates and drives compilation synchronously.
 source locations and unknown effects with revision-bound pagination.
 [Semantic ownership](semantic-ownership.md) permits disjoint reservations
 and rechecks opaque local grants and read versions at publication.
+[Composition validation](composition.md) binds checked edits and executable
+obligations to one publisher revision. Its conclusions cover the supplied cases.
 
 [Local edit sessions](edit-session-v1.md) reuse a checked program over
 stdin and stdout. Preview leaves the active revision unchanged. Explicit

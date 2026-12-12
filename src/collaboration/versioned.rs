@@ -27,7 +27,8 @@ pub struct VersionedActivation {
 pub struct VersionedSnapshot {
     snapshot: Snapshot,
     version: ProgramVersion,
-    authority: Arc<()>,
+    pub(super) authority: Arc<()>,
+    pub(super) composition: Option<Arc<CompositionPolicy>>,
 }
 
 impl VersionedSnapshot {
@@ -46,6 +47,7 @@ impl VersionedSnapshot {
             identity: Arc::new(()),
             base: self.version,
             authority: self.authority.clone(),
+            composition: None,
         }
     }
     pub(crate) fn same_capture(&self, other: &Self) -> bool {
@@ -67,12 +69,13 @@ impl VersionedSnapshot {
         self.bind(self.snapshot.prepare_checked(changes)?)
     }
 
-    fn bind(&self, candidate: Candidate) -> Result<VersionedCandidate, Error> {
+    pub(super) fn bind(&self, candidate: Candidate) -> Result<VersionedCandidate, Error> {
         Ok(VersionedCandidate {
             candidate,
             identity: Arc::new(()),
             base: self.version,
             authority: Arc::clone(&self.authority),
+            composition: None,
         })
     }
 }
@@ -84,6 +87,7 @@ pub struct VersionedCandidate {
     pub(super) candidate: Candidate,
     pub(super) base: ProgramVersion,
     pub(super) authority: Arc<()>,
+    pub(super) composition: Option<(Arc<CompositionPolicy>, CompositionReport)>,
 }
 
 impl VersionedCandidate {
@@ -105,13 +109,16 @@ impl VersionedCandidate {
 /// Capture under the host's publication lock, prepare and check outside it,
 /// then activate under the lock. A changed epoch rejects a stale candidate,
 /// even when the source has returned to an earlier snapshot identity (ABA).
-/// Activation does not enforce test policy; the trusted host still owns that
-/// decision and any atomic coupling to persistent or external state.
+/// By default activation does not enforce test policy. `require_composition`
+/// permanently opts this publisher into host-pinned example validation. The
+/// trusted host still owns any atomic coupling to persistent or external state.
 pub struct VersionedProgram {
     pub(super) active: Snapshot,
     pub(super) epoch: u64,
     pub(super) authority: Arc<()>,
     pub(super) ownership: ownership::OwnershipState,
+    pub(super) composition_required: bool,
+    pub(super) composition: Option<Arc<CompositionPolicy>>,
 }
 
 impl VersionedProgram {
@@ -121,6 +128,8 @@ impl VersionedProgram {
             ownership: ownership::OwnershipState::default(),
             epoch: 0,
             authority: Arc::new(()),
+            composition_required: false,
+            composition: None,
         }
     }
 
@@ -140,6 +149,7 @@ impl VersionedProgram {
             snapshot: self.active.clone(),
             version: self.version(),
             authority: Arc::clone(&self.authority),
+            composition: self.composition.clone(),
         }
     }
 
@@ -158,6 +168,8 @@ impl VersionedProgram {
                 epoch,
             },
             authority: self.authority.clone(),
+            // Staged source is a new epoch; an old policy cannot authorize it.
+            composition: None,
         })
     }
 
@@ -173,6 +185,7 @@ impl VersionedProgram {
         self.active = candidate.candidate.snapshot;
         self.epoch = epoch;
         self.ownership.invalidate_epoch();
+        self.composition = None;
         Ok(VersionedActivation {
             tick,
             before,
@@ -191,6 +204,7 @@ impl VersionedProgram {
                 "candidate was prepared against an older program epoch".into(),
             ));
         }
+        self.check_composition(candidate)?;
         self.epoch
             .checked_add(1)
             .ok_or_else(|| Error("program epoch exhausted".into()))
