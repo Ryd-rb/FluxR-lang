@@ -29,6 +29,7 @@ pub struct VersionedSnapshot {
     version: ProgramVersion,
     pub(super) authority: Arc<()>,
     pub(super) composition: Option<Arc<CompositionPolicy>>,
+    pub(super) composition_required: bool,
 }
 
 impl VersionedSnapshot {
@@ -48,6 +49,7 @@ impl VersionedSnapshot {
             base: self.version,
             authority: self.authority.clone(),
             composition: None,
+            ownership_required: false,
         }
     }
     pub(crate) fn same_capture(&self, other: &Self) -> bool {
@@ -76,6 +78,7 @@ impl VersionedSnapshot {
             base: self.version,
             authority: Arc::clone(&self.authority),
             composition: None,
+            ownership_required: false,
         })
     }
 }
@@ -88,6 +91,7 @@ pub struct VersionedCandidate {
     pub(super) base: ProgramVersion,
     pub(super) authority: Arc<()>,
     pub(super) composition: Option<(Arc<CompositionPolicy>, CompositionReport)>,
+    pub(super) ownership_required: bool,
 }
 
 impl VersionedCandidate {
@@ -150,6 +154,7 @@ impl VersionedProgram {
             version: self.version(),
             authority: Arc::clone(&self.authority),
             composition: self.composition.clone(),
+            composition_required: self.composition_required,
         }
     }
 
@@ -170,6 +175,7 @@ impl VersionedProgram {
             authority: self.authority.clone(),
             // Staged source is a new epoch; an old policy cannot authorize it.
             composition: None,
+            composition_required: self.composition_required,
         })
     }
 
@@ -180,7 +186,21 @@ impl VersionedProgram {
         candidate: VersionedCandidate,
         tick: u64,
     ) -> Result<VersionedActivation, Error> {
-        let epoch = self.next_epoch(&candidate)?;
+        self.publish(candidate, tick, false)
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        candidate: VersionedCandidate,
+        tick: u64,
+        owned: bool,
+    ) -> Result<VersionedActivation, Error> {
+        if candidate.ownership_required && !owned {
+            return Err(Error(
+                "rebased publication requires fresh ownership validation".into(),
+            ));
+        }
+        let epoch = self.next_epoch_unowned(&candidate)?;
         let before = self.version();
         self.active = candidate.candidate.snapshot;
         self.epoch = epoch;
@@ -194,6 +214,15 @@ impl VersionedProgram {
     }
 
     fn next_epoch(&self, candidate: &VersionedCandidate) -> Result<u64, Error> {
+        if candidate.ownership_required {
+            return Err(Error(
+                "rebased staging requires fresh ownership validation".into(),
+            ));
+        }
+        self.next_epoch_unowned(candidate)
+    }
+
+    fn next_epoch_unowned(&self, candidate: &VersionedCandidate) -> Result<u64, Error> {
         if !Arc::ptr_eq(&self.authority, &candidate.authority) {
             return Err(Error(
                 "candidate belongs to another program instance".into(),
@@ -246,6 +275,19 @@ mod tests {
         assert_eq!(program.version().epoch, 2);
         assert_eq!(program.snapshot().id(), old.id());
         assert_eq!(captured.snapshot().id(), old.id());
+    }
+
+    #[test]
+    fn ownership_required_candidate_cannot_stage_without_validating_a_grant() {
+        let snapshot = Snapshot::new(
+            Source::parse_compact("v1 (pub value () i64 () (ret 0))").unwrap(),
+            vec![],
+        )
+        .unwrap();
+        let program = VersionedProgram::new(snapshot);
+        let mut candidate = program.capture().prepare(&[]).unwrap();
+        candidate.ownership_required = true;
+        assert!(program.capture_candidate(&candidate).is_err());
     }
 
     #[test]

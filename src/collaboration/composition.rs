@@ -5,7 +5,7 @@ use super::*;
 use crate::structured::diagnostics::DiagnosticCode;
 
 const MAX_TASKS: usize = 16;
-const MAX_OBLIGATIONS: usize = 64;
+pub(super) const MAX_OBLIGATIONS: usize = 64;
 const MAX_VALUE_CELLS: usize = 65_536;
 const MAX_RESERVED_INSTRUCTIONS: u64 = 100_000_000;
 
@@ -111,92 +111,96 @@ impl CompositionPolicy {
         capture: &VersionedSnapshot,
         tasks: Vec<CompositionTask>,
     ) -> Result<Self, CompositionWitness> {
-        let fail = || witness(CompositionPhase::Policy, CompositionFailure::Bounds);
-        if tasks.is_empty() || tasks.len() > MAX_TASKS {
-            return Err(fail());
-        }
-        let mut ids = BTreeSet::new();
-        let mut cells = 0;
-        let mut obligations = 0;
-        let mut instructions = 0u64;
-        for task in &tasks {
-            if task.author.is_empty()
-                || task.author.len() > 256
-                || !ids.insert(task.change)
-                || task.obligations.is_empty()
-            {
-                return Err(fail());
-            }
-            for case in &task.obligations {
-                obligations += 1;
-                let limits = case.limits;
-                if obligations > MAX_OBLIGATIONS
-                    || case.export.is_empty()
-                    || case.export.len() > 256
-                    || limits.instructions > 1_000_000
-                    || limits.cells > 4096
-                    || limits.frames > 64
-                    || case.arguments.len() > 256
-                    || case.inputs.len() > 256
-                {
-                    return Err(fail());
-                }
-                instructions = instructions
-                    .checked_add(limits.instructions)
-                    .ok_or_else(fail)?;
-                let mut pending: Vec<_> = case
-                    .arguments
-                    .iter()
-                    .chain(&case.inputs)
-                    .map(|value| (value, 0usize))
-                    .collect();
-                match &case.expected {
-                    CompositionOutcome::Value(value) => pending.push((value, 0)),
-                    CompositionOutcome::Trap(text) if text.is_empty() || text.len() > 256 => {
-                        return Err(fail());
-                    }
-                    CompositionOutcome::Trap(_) => {}
-                }
-                while let Some((value, depth)) = pending.pop() {
-                    cells += 1;
-                    if cells > MAX_VALUE_CELLS || depth > 32 {
-                        return Err(fail());
-                    }
-                    let children = match value {
-                        Value::Record(values) => values.len(),
-                        Value::List(values) => values.len(),
-                        Value::Variant(_, Some(_)) => 1,
-                        _ => 0,
-                    };
-                    if pending.len().saturating_add(children).saturating_add(cells)
-                        > MAX_VALUE_CELLS
-                    {
-                        return Err(fail());
-                    }
-                    let mut add = |value| pending.push((value, depth + 1));
-                    match value {
-                        Value::Record(values) => values.iter().for_each(&mut add),
-                        Value::List(values) => values.iter().for_each(&mut add),
-                        Value::Variant(_, Some(value)) => add(value),
-                        _ => {}
-                    }
-                }
-            }
-        }
-        // Own isolate + both orders of every pair + final: 2*n executions of
-        // every obligation at most. Reserve even for later blocked orders.
-        if instructions
-            .checked_mul(2 * tasks.len() as u64)
-            .is_none_or(|work| work > MAX_RESERVED_INSTRUCTIONS)
-        {
-            return Err(fail());
-        }
+        validate_tasks(&tasks)?;
         Ok(Self {
             base: capture.version(),
             authority: capture.authority.clone(),
             tasks,
         })
     }
+}
+
+/// Reuse admission bounds without cloning or retaining unvalidated examples.
+pub(super) fn validate_tasks(tasks: &[CompositionTask]) -> Result<(), CompositionWitness> {
+    let fail = || witness(CompositionPhase::Policy, CompositionFailure::Bounds);
+    if tasks.is_empty() || tasks.len() > MAX_TASKS {
+        return Err(fail());
+    }
+    let mut ids = BTreeSet::new();
+    let mut cells = 0;
+    let mut obligations = 0;
+    let mut instructions = 0u64;
+    for task in tasks {
+        if task.author.is_empty()
+            || task.author.len() > 256
+            || !ids.insert(task.change)
+            || task.obligations.is_empty()
+        {
+            return Err(fail());
+        }
+        for case in &task.obligations {
+            obligations += 1;
+            let limits = case.limits;
+            if obligations > MAX_OBLIGATIONS
+                || case.export.is_empty()
+                || case.export.len() > 256
+                || limits.instructions > 1_000_000
+                || limits.cells > 4096
+                || limits.frames > 64
+                || case.arguments.len() > 256
+                || case.inputs.len() > 256
+            {
+                return Err(fail());
+            }
+            instructions = instructions
+                .checked_add(limits.instructions)
+                .ok_or_else(fail)?;
+            let mut pending: Vec<_> = case
+                .arguments
+                .iter()
+                .chain(&case.inputs)
+                .map(|value| (value, 0usize))
+                .collect();
+            match &case.expected {
+                CompositionOutcome::Value(value) => pending.push((value, 0)),
+                CompositionOutcome::Trap(text) if text.is_empty() || text.len() > 256 => {
+                    return Err(fail());
+                }
+                CompositionOutcome::Trap(_) => {}
+            }
+            while let Some((value, depth)) = pending.pop() {
+                cells += 1;
+                if cells > MAX_VALUE_CELLS || depth > 32 {
+                    return Err(fail());
+                }
+                let children = match value {
+                    Value::Record(values) => values.len(),
+                    Value::List(values) => values.len(),
+                    Value::Variant(_, Some(_)) => 1,
+                    _ => 0,
+                };
+                if pending.len().saturating_add(children).saturating_add(cells) > MAX_VALUE_CELLS {
+                    return Err(fail());
+                }
+                let mut add = |value| pending.push((value, depth + 1));
+                match value {
+                    Value::Record(values) => values.iter().for_each(&mut add),
+                    Value::List(values) => values.iter().for_each(&mut add),
+                    Value::Variant(_, Some(value)) => add(value),
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Own isolate + both orders of every pair + final: 2*n executions of
+    // every obligation at most. Reserve even for later blocked orders.
+    if instructions
+        .checked_mul(2 * tasks.len() as u64)
+        .is_none_or(|work| work > MAX_RESERVED_INSTRUCTIONS)
+    {
+        return Err(fail());
+    }
+    Ok(())
 }
 
 impl VersionedProgram {
@@ -431,7 +435,7 @@ fn check_effects(
     Ok(())
 }
 
-fn check_task(
+pub(super) fn check_task(
     snapshot: &Snapshot,
     task: &CompositionTask,
     index: usize,

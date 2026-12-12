@@ -491,7 +491,7 @@ impl VersionedProgram {
         tick: u64,
     ) -> Result<VersionedActivation, OwnershipRejection> {
         self.validate_ownership(grant, &candidate, now)?;
-        self.activate(candidate, tick)
+        self.publish(candidate, tick, true)
             .map_err(|error| OwnershipRejection::Invalid(error.to_string()))
     }
 
@@ -543,6 +543,21 @@ mod tests {
         );
         program.validate_ownership(&grant, &candidate, 1).unwrap();
         program.release_ownership(grant).unwrap();
+    }
+
+    #[test]
+    fn revoked_registry_entry_cannot_publish_ownership_required_candidate() {
+        let mut program = program();
+        let mut candidate = program.capture().prepare(&[]).unwrap();
+        candidate.ownership_required = true;
+        let grant = program.grant_ownership(&candidate, 0, 10).unwrap();
+        program.ownership.grants.remove(&grant.id);
+        let before = program.version();
+        assert_eq!(
+            program.activate_owned(&grant, candidate, 1, 0).unwrap_err(),
+            OwnershipRejection::InvalidGrant
+        );
+        assert_eq!(program.version(), before);
     }
 
     #[test]

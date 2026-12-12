@@ -29,6 +29,8 @@ source locations and unknown effects with revision-bound pagination.
 and rechecks opaque local grants and read versions at publication.
 [Composition validation](composition.md) binds checked edits and executable
 obligations to one publisher revision. Its conclusions cover the supplied cases.
+[Explicit statement rebase](statement-rebase.md) checks an edit across
+one publication and requires a fresh grant for activation.
 [Continuous runtime publication](continuous-runtime.md) bounds retained
 generations and physical calls. Rollback republishes retained code and
 state under a new revision. External effects persist.

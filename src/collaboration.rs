@@ -20,6 +20,8 @@ mod ownership;
 pub use ownership::{
     OwnershipGrant, OwnershipRejection, ResourceVersion, SemanticFootprint, SemanticResource,
 };
+mod rebase;
+pub use rebase::{RebaseConflict, RebasePolicy, RebaseRequest};
 mod composition;
 mod versioned;
 pub use composition::{
