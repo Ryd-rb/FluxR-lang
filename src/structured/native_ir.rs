@@ -86,6 +86,11 @@ pub(super) enum Exit {
 pub(super) struct Block {
     pub(super) fuel: u64,
     pub(super) cells: usize,
+    // Arguments occupy the first temporary indices, before emitted steps.
+    pub(super) params: Vec<Shape>,
+    // A conditional consumes its condition, leaving the same stack on either
+    // edge. Both successors therefore receive these typed temporaries.
+    pub(super) arguments: Vec<Temp>,
     pub(super) steps: Vec<Step>,
     pub(super) exit: Exit,
 }
@@ -253,6 +258,26 @@ struct Work {
 
 impl Plan {
     pub(super) fn lower(module: &Module, entry: usize) -> Option<Self> {
+        let plan = Self::lower_impl(module, entry, false)?;
+        debug_assert!(plan.functions.iter().flatten().all(|function| {
+            function
+                .blocks
+                .iter()
+                .all(|block| block.params.is_empty() && block.arguments.is_empty())
+        }));
+        Some(plan)
+    }
+
+    #[cfg(all(
+        feature = "typed-jit",
+        target_arch = "x86_64",
+        any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+    ))]
+    pub(super) fn lower_jit(module: &Module, entry: usize) -> Option<Self> {
+        Self::lower_impl(module, entry, true)
+    }
+
+    fn lower_impl(module: &Module, entry: usize, joins: bool) -> Option<Self> {
         let shape = |ty: &Type| Shape::for_type(ty, module);
         let inputs = module
             .interface
@@ -273,7 +298,7 @@ impl Plan {
         }
         let mut functions: Vec<_> = (0..module.code.len()).map(|_| None).collect();
         let mut work = vec![None; functions.len()];
-        let cost = lower_function(module, entry, &mut functions, &mut work, 1)?;
+        let cost = lower_function(module, entry, &mut functions, &mut work, 1, joins)?;
         let signed_io =
             result == Shape::I64 && inputs.iter().chain(&args).all(|&shape| shape == Shape::I64);
         let single_signed_record = inputs.is_empty() && args == [Shape::Record(1), Shape::I64];
@@ -604,6 +629,7 @@ fn lower_function(
     functions: &mut [Option<Function>],
     work: &mut [Option<Work>],
     depth: usize,
+    joins: bool,
 ) -> Option<Work> {
     if depth > MAX_NATIVE_DEPTH {
         return None;
@@ -624,7 +650,7 @@ fn lower_function(
         return None;
     }
     let result = Shape::for_type(&code.result, module)?;
-    let blocks = blocks(code, module, &slots, result)?;
+    let blocks = blocks(code, module, &slots, result, joins)?;
     let mut cost = Work {
         expanded: code.ops.len(),
         frames: 1,
@@ -633,7 +659,7 @@ fn lower_function(
     for block in &blocks {
         for step in &block.steps {
             if let Step::Call(callee, _) = step {
-                let nested = lower_function(module, *callee, functions, work, depth + 1)?;
+                let nested = lower_function(module, *callee, functions, work, depth + 1, joins)?;
                 cost.expanded += nested.expanded;
                 if cost.expanded > MAX_EXPANDED_OPS {
                     return None;
@@ -656,7 +682,13 @@ fn lower_function(
     Some(cost)
 }
 
-fn blocks(code: &Code, module: &Module, slots: &[Shape], result: Shape) -> Option<Vec<Block>> {
+fn blocks(
+    code: &Code,
+    module: &Module,
+    slots: &[Shape],
+    result: Shape,
+    joins: bool,
+) -> Option<Vec<Block>> {
     let end = code.ops.len();
     let mut starts = vec![0, end];
     for (pc, inst) in code.ops.iter().enumerate() {
@@ -679,14 +711,20 @@ fn blocks(code: &Code, module: &Module, slots: &[Shape], result: Shape) -> Optio
             .ok()
             .filter(|&i| i + 1 < starts.len())
     };
+    let mut incoming = vec![None; starts.len() - 1];
+    incoming[0] = Some(Vec::new());
     starts
         .windows(2)
         .enumerate()
         .map(|(index, pcs)| {
+            // Source short-circuit joins are forward edges. Loops may target
+            // an earlier block only with the already established stack shape.
+            // Unreachable blocks retain the old empty-stack admission.
+            let params = incoming[index].get_or_insert_with(Vec::new).clone();
             let mut builder = BlockBuilder {
                 steps: Vec::new(),
-                types: Vec::new(),
-                stack: Vec::new(),
+                types: params.clone(),
+                stack: (0..params.len()).collect(),
                 module,
                 slots,
             };
@@ -780,18 +818,31 @@ fn blocks(code: &Code, module: &Module, slots: &[Shape], result: Shape) -> Optio
                 let temp = builder.emit(shape.0, shape.1);
                 builder.stack.push(temp);
             }
-            if !builder.stack.is_empty() {
-                // Short-circuit expressions carry operands across edges. Leave
-                // those in the VM until the IR supports block arguments for them.
+            if !builder.stack.is_empty() && (!joins || matches!(exit, Some(Exit::Return(_)))) {
                 return None;
             }
             let exit = match exit {
                 Some(exit) => exit,
                 None => Exit::Jump(block_at(starts[index + 1])?),
             };
+            let outgoing: Vec<_> = builder
+                .stack
+                .iter()
+                .map(|&temp| builder.types[temp])
+                .collect();
+            match exit {
+                Exit::Jump(target) => verify_join(&mut incoming[target], &outgoing)?,
+                Exit::Branch(_, yes, no) => {
+                    verify_join(&mut incoming[yes], &outgoing)?;
+                    verify_join(&mut incoming[no], &outgoing)?;
+                }
+                Exit::Return(_) => {}
+            }
             Some(Block {
                 fuel,
                 cells,
+                params,
+                arguments: builder.stack,
                 steps: builder.steps,
                 exit,
             })
@@ -816,6 +867,8 @@ fn blocks(code: &Code, module: &Module, slots: &[Shape], result: Shape) -> Optio
                     Block {
                         fuel: 0,
                         cells: code.slots + 1,
+                        params: Vec::new(),
+                        arguments: Vec::new(),
                         steps: Vec::new(),
                         exit: Exit::Jump(1),
                     },
@@ -823,6 +876,45 @@ fn blocks(code: &Code, module: &Module, slots: &[Shape], result: Shape) -> Optio
             }
             blocks
         })
+}
+
+/// Verify every edge, including backedges and constant/dead alternatives.
+/// Shape equality distinguishes signed, unsigned and Boolean lanes. Records
+/// lack nominal identity in Shape and cannot cross an edge in this subset.
+fn verify_join(incoming: &mut Option<Vec<Shape>>, outgoing: &[Shape]) -> Option<()> {
+    if outgoing
+        .iter()
+        .any(|shape| matches!(shape, Shape::Record(_)))
+        || outgoing.iter().map(|shape| shape.lanes()).sum::<usize>() > MAX_LANES
+    {
+        return None;
+    }
+    match incoming {
+        Some(expected) if expected != outgoing => None,
+        Some(_) => Some(()),
+        None => {
+            *incoming = Some(outgoing.to_vec());
+            Some(())
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn block_arguments_require_matching_arity_types_and_bounded_lanes() {
+    let mut incoming = None;
+    let shape = [Shape::Bool, Shape::I64, Shape::U64];
+    assert_eq!(verify_join(&mut incoming, &shape), Some(()));
+    assert_eq!(verify_join(&mut incoming, &shape), Some(()));
+    assert!(verify_join(&mut incoming, &shape[..2]).is_none());
+    assert!(verify_join(&mut incoming, &[Shape::Bool, Shape::U64, Shape::U64]).is_none());
+    assert!(verify_join(&mut incoming, &[Shape::I64, Shape::I64, Shape::U64]).is_none());
+    assert!(verify_join(&mut None, &[Shape::Bool; MAX_LANES + 1]).is_none());
+    assert!(verify_join(&mut None, &[Shape::Record(4); 7]).is_none());
+    assert!(verify_join(&mut None, &[Shape::Record(1)]).is_none());
+    assert_eq!(verify_join(&mut None, &[Shape::Bool; MAX_LANES]), Some(()));
+    // A block already entered with an empty stack rejects a carrying backedge.
+    assert!(verify_join(&mut Some(Vec::new()), &[Shape::Bool]).is_none());
 }
 
 struct BlockBuilder<'a> {
@@ -835,7 +927,7 @@ struct BlockBuilder<'a> {
 
 impl BlockBuilder<'_> {
     fn emit(&mut self, step: Step, shape: Shape) -> Temp {
-        let temp = self.steps.len();
+        let temp = self.types.len();
         self.steps.push(step);
         self.types.push(shape);
         temp

@@ -6,6 +6,9 @@ Generation checks depend on the host's revision pin. Cancellation is cooperative
 [Atomic unsigned batches](prepared-execution.md#execute-an-atomic-unsigned-batch)
 use a single native crossing for eligible straight-line plans and report the
 first failing row without exposing a partial result.
+[Short-circuit joins](prepared-execution.md#short-circuit-expressions)
+preserve the selected path's instruction and cell charges. Arithmetic traps
+retain portable diagnostics.
 
 [Behavior queries](behavior-queries.md) report transitive checked dependencies,
 source locations and unknown effects with revision-bound pagination.

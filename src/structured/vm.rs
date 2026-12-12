@@ -570,6 +570,23 @@ impl BoundU64Binary<'_> {
 }
 
 impl PreparedCall<'_> {
+    /// Generated typed body bytes retained by this call's module. Portable,
+    /// precompiled scan and legacy scalar execution contribute zero bytes.
+    pub fn code_bytes(&self) -> usize {
+        #[cfg(all(
+            feature = "typed-jit",
+            target_arch = "x86_64",
+            any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+        ))]
+        return self.typed.map_or(0, |native| native.code_bytes());
+        #[cfg(not(all(
+            feature = "typed-jit",
+            target_arch = "x86_64",
+            any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+        )))]
+        0
+    }
+
     /// The pre-resolved checked export with an explicit native service table.
     /// This path never speculates into a native tier before executing effects.
     pub fn run_with_host(

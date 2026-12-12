@@ -205,9 +205,39 @@ includes loop entry edges and observes statement order; uncertain loads and
 record updates retain guards. It does not change dynamic uninitialized-read
 behavior or introduce an independent semantic IR.
 
+### Short-circuit expressions
+
+The typed JIT can carry scalar operands across a branch. For example, the
+[guarded division](../examples/cookbook/guarded_division.fluxr) evaluates
+the quotient only for nonzero denominators. Each incoming edge must supply
+the same number and types of operands in the same order. The verifier
+distinguishes Boolean, signed and unsigned lanes before lowering them to
+machine registers. A join can carry at most 32 scalar lanes. Record
+operands carried across a join retain portable evaluation because a field
+count alone cannot prove the declared record type. Eligible record locals
+and return values remain supported. AOT and batch admission stay unchanged.
+
+A plan with such joins uses dynamic metering. Only the selected path
+consumes fuel and cells. A conservative frame check can still send the call
+to the portable evaluator. A live arithmetic trap replays there for the
+original error and source location. Host-service calls use the portable host
+interface. `PreparedCall::code_bytes()` reports emitted typed JIT body bytes,
+excluding unwind data and mapping slack. Other tiers report zero.
+
+Run `cargo run --release --locked --features typed-jit --example bench_cookbook_routes -- 16 64`
+to inspect each cookbook row's route, fallback reason and native attempts.
+The benchmark validates all rows, then times complete sweeps of successes
+separately from expected errors. It alternates portable and prepared arms,
+checks each prepared route and rechecks results after each pair. Divide
+elapsed nanoseconds and allocator totals by `calls_per_sample` for per-call
+cost. Use `bench_cookbook` for the matched Rust controls and repeated cold
+preparation costs.
+
+### Resource admission
+
 The planner checks boundary shape and maximum frame depth before entry.
 Straight-line plans can use a static resource bound. The typed JIT also computes
-a conservative ceiling for reachable acyclic branch/call graphs during
+a conservative ceiling for eligible acyclic graphs without carried operands during
 preparation. It adds each block's charges and every call occurrence, memoizes
 shared successors, and takes the maximum fuel and cell totals independently
 across alternatives. Checked addition, cycle detection and the existing Plan
@@ -282,8 +312,9 @@ admission checks each declared tag before packing: Boolean lanes receive only
 canonical `0` or `1`, signed lanes accept only `Value::I64`, and unsigned lanes
 accept only `Value::U64`. The checked result type selects the returned value
 tag. Boolean identity/equality, signed and unsigned predicates, unsigned checked
-arithmetic and mixed scalar branches use this entry when their Plan is eligible;
-this does not add short-circuit or other previously unsupported Plan shapes. Signed-only calls keep their original owner and packing path.
+arithmetic and mixed scalar branches use this entry when their Plan is eligible.
+Short-circuit joins use the metered entry. Signed-only calls keep their
+original owner and packing path.
 
 Both scalar entries use the platform's System V or Win64 calling convention,
 including Win64's stack placement of the fifth argument. They are process-owned

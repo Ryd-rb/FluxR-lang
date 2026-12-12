@@ -16,6 +16,7 @@
     "header": "fluxr 1",
     "bound_unsigned_calls": "A binary unsigned export with no inputs can bind once. Each call checks generation, entry cancellation and resource limits. Native declines preserve portable errors. See docs/prepared-execution.md and tests/bound_scalar.rs.",
     "bound_unsigned_batches": "Bounded unsigned batches reserve row budgets, preserve the first failing index and publish output atomically. Eligible plans enter one native loop. See docs/prepared-execution.md and tests/bound_batch.rs.",
+    "short_circuit_joins": "The typed JIT verifies operand types at branch joins and meters only the selected Boolean path. Traps retain portable diagnostics. See docs/prepared-execution.md and tests/jit_short_circuit.rs.",
     "behavior_queries": "Bounded static queries retain source locations, exact receiver identity, host visibility and explicit unknown effects. Cursors bind to the source, epoch, query, policy and limits. See docs/behavior-queries.md and tests/behavior_session.rs.",
     "edit_sessions": "The checked edit-session transport bounds drafts, retains owner and revision pins and separates preview from explicit in-memory publication. See docs/edit-session-v1.md, tests/edit_session.rs and tests/edit_session_cli.rs.",
     "expression_completions": "CurrentDraft provides bounded, advisory examples and operand shapes for a pinned expression. The host retains reads and checks each edit. See tests/typed_completions.rs and tests/completion_cli.rs.",

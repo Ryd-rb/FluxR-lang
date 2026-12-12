@@ -30,6 +30,16 @@ pub(super) enum Native {
 }
 
 impl Native {
+    pub(super) fn code_bytes(&self) -> usize {
+        match self {
+            Self::Scalar(jit) => jit.page.code_bytes(),
+            Self::TaggedScalar(jit) => jit.page.code_bytes(),
+            Self::Small(jit) => jit.page.code_bytes(),
+            Self::Wide(jit) => jit.page.code_bytes(),
+            Self::Scan(_) => 0,
+        }
+    }
+
     pub(super) fn bind_u64_binary(&self) -> Option<BoundU64Binary<'_>> {
         let (page, admission, scalar) = match self {
             Self::TaggedScalar(jit) => (&jit.page, jit.admission.u64_binary_admission()?, true),
@@ -293,8 +303,15 @@ pub(super) struct TaggedScalarJit {
 
 impl Native {
     fn compile_jit(module: &Module, index: usize) -> Option<Self> {
-        let mut plan = Plan::lower(module, index)?;
-        if plan.boundary.fixed.is_none() {
+        let mut plan = Plan::lower_jit(module, index)?;
+        let joins = plan
+            .functions
+            .iter()
+            .flatten()
+            .any(|function| function.blocks.iter().any(|block| !block.params.is_empty()));
+        // Joined expressions retain selected-path meters, so an untaken arm
+        // cannot raise the fuel/cell admission ceiling for a successful call.
+        if plan.boundary.fixed.is_none() && !joins {
             // This stronger admission belongs to the process-owned JIT only.
             // Keep the shared Plan/AOT contract and generated AOT bytes intact.
             plan.boundary.fixed = acyclic_bound(&plan);
@@ -904,7 +921,15 @@ impl Emitter<'_, '_> {
         let blocks: Vec<_> = function
             .blocks
             .iter()
-            .map(|_| self.builder.create_block())
+            .map(|block| {
+                let label = self.builder.create_block();
+                for shape in &block.params {
+                    for _ in 0..shape.lanes() {
+                        self.builder.append_block_param(label, types::I64);
+                    }
+                }
+                label
+            })
             .collect();
         let done = self.builder.create_block();
         for _ in 0..function.result.lanes() {
@@ -913,11 +938,22 @@ impl Emitter<'_, '_> {
         self.builder.ins().jump(blocks[0], &[]);
         for (index, (block, &label)) in function.blocks.iter().zip(&blocks).enumerate() {
             self.builder.switch_to_block(label);
+            let mut offset = 0;
+            let mut temps: Vec<Vec<Register>> = block
+                .params
+                .iter()
+                .map(|shape| {
+                    let end = offset + shape.lanes();
+                    let value = self.builder.block_params(label)[offset..end].to_vec();
+                    offset = end;
+                    value
+                })
+                .collect();
             let (fuel, cells) = meters
                 .as_ref()
                 .map_or((block.fuel, block.cells), |meters| meters[index]);
             self.meter(fuel, cells);
-            let mut temps: Vec<Vec<Register>> = Vec::with_capacity(block.steps.len());
+            temps.reserve(block.steps.len());
             for step in &block.steps {
                 let value = match step {
                     Step::Const(value) => vec![self.constant(*value)],
@@ -963,6 +999,11 @@ impl Emitter<'_, '_> {
                 };
                 temps.push(value);
             }
+            let arguments: Vec<_> = block
+                .arguments
+                .iter()
+                .flat_map(|&temp| temps[temp].iter().copied().map(ir::BlockArg::Value))
+                .collect();
             match block.exit {
                 Exit::Return(value) => {
                     let args: Vec<_> = temps[value]
@@ -973,12 +1014,16 @@ impl Emitter<'_, '_> {
                     self.builder.ins().jump(done, &args);
                 }
                 Exit::Jump(target) => {
-                    self.builder.ins().jump(blocks[target], &[]);
+                    self.builder.ins().jump(blocks[target], &arguments);
                 }
                 Exit::Branch(condition, yes, no) => {
-                    self.builder
-                        .ins()
-                        .brif(temps[condition][0], blocks[yes], &[], blocks[no], &[]);
+                    self.builder.ins().brif(
+                        temps[condition][0],
+                        blocks[yes],
+                        &arguments,
+                        blocks[no],
+                        &arguments,
+                    );
                 }
             }
         }
@@ -1078,6 +1123,8 @@ mod tests {
         NativeBlock {
             fuel,
             cells,
+            params: Vec::new(),
+            arguments: Vec::new(),
             steps: Vec::new(),
             exit,
         }

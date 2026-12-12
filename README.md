@@ -27,6 +27,8 @@ Rust hosts can [bind a binary unsigned export](docs/prepared-execution.md#bind-a
 once and check the revision, cancellation flag and resource limits on each call.
 Use [atomic batches](docs/prepared-execution.md#execute-an-atomic-unsigned-batch)
 to process contiguous unsigned rows and publish output only on success.
+The typed JIT supports [short-circuit expressions](docs/prepared-execution.md#short-circuit-expressions)
+with checked scalar operands across branches.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
 with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.
 
