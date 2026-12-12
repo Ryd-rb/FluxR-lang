@@ -19,6 +19,9 @@ impl Code {
 }
 
 impl Scalar {
+    pub(super) fn code_bytes(&self) -> usize {
+        self.entry.code_bytes()
+    }
     fn compile(code: &Code, inputs: &[Binding]) -> Option<Self> {
         let count = u8::try_from(inputs.len() + code.params.len()).ok()?;
         if count > MAX_INPUTS

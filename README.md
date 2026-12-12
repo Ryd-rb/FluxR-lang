@@ -27,6 +27,8 @@ Hosts can [reserve semantic resources](docs/semantic-ownership.md)
 to prepare independent edits in one file under a common publication epoch.
 For changes that must land together, [check the combined candidate](docs/composition.md)
 against each author's requirements before publication.
+Use [continuous runtime publication](docs/continuous-runtime.md) to switch
+future calls while older calls finish against their pinned generations.
 The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
 Rust hosts can [bind a binary unsigned export](docs/prepared-execution.md#bind-a-binary-unsigned-export)

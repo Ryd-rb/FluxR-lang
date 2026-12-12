@@ -578,6 +578,17 @@ impl BoundU64Binary<'_> {
 }
 
 impl<'module> PreparedCall<'module> {
+    /// All native bodies retained at this boundary, including the legacy
+    /// scalar tier. Mapping slack and registration metadata are excluded.
+    pub(crate) fn retained_native_bytes(&self) -> usize {
+        #[allow(unused_mut)]
+        let mut bytes = self.code_bytes();
+        #[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
+        {
+            bytes += self.scalar.map_or(0, |native| native.code_bytes());
+        }
+        bytes
+    }
     #[cfg(all(
         feature = "typed-jit",
         target_arch = "x86_64",

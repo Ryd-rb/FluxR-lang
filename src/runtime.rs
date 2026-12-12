@@ -2,6 +2,7 @@
 //! live injection. A revision is an immutable checked module; publication only
 //! swaps an Arc. No registry lock is held while executing FluxR or native code.
 pub mod edit_session;
+mod handoff;
 mod pinned;
 pub use crate::structured::SourceDocument as Document;
 use crate::structured::{
@@ -9,6 +10,7 @@ use crate::structured::{
     Workspace,
 };
 pub use crate::structured::{Binding, ExecutionRoute, Limits, Type, Value};
+pub use handoff::*;
 pub use pinned::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -192,6 +194,7 @@ struct Registry {
     active_bytes: usize,
 }
 
+#[derive(Clone)]
 struct PreparedModule {
     module: Arc<Module>,
     requirements: BTreeMap<String, HostSignature>,

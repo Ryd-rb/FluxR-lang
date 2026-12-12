@@ -143,6 +143,7 @@ fn platform_error(operation: &str) -> Error {
 pub(crate) struct NativeRule {
     page: Page,
     inputs: usize,
+    code_bytes: usize,
 }
 
 pub(crate) fn compile(program: &RuleProgram) -> Result<NativeRule, Error> {
@@ -150,10 +151,14 @@ pub(crate) fn compile(program: &RuleProgram) -> Result<NativeRule, Error> {
     Ok(NativeRule {
         page: Page::publish(&code)?,
         inputs: usize::from(program.inputs),
+        code_bytes: code.len(),
     })
 }
 
 impl NativeRule {
+    pub(crate) fn code_bytes(&self) -> usize {
+        self.code_bytes
+    }
     #[inline]
     pub(crate) fn evaluate(&self, inputs: &[i64]) -> Result<i64, Error> {
         if inputs.len() != self.inputs {

@@ -104,7 +104,7 @@ pub struct PinRejection {
 
 /// Only Runtime::capture_pinned can construct this admitted, retained snapshot.
 #[derive(Clone)]
-pub struct PinnedSnapshot(ModuleSnapshot);
+pub struct PinnedSnapshot(pub(super) ModuleSnapshot);
 impl PinnedSnapshot {
     pub fn pin(&self) -> ModulePin {
         self.0.pin()
