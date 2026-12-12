@@ -9,6 +9,9 @@ first failing row without exposing a partial result.
 [Short-circuit joins](prepared-execution.md#short-circuit-expressions)
 preserve the selected path's instruction and cell charges. Arithmetic traps
 retain portable diagnostics.
+[Integer list scans](prepared-execution.md#borrowed-integer-list-scans)
+preserve reverse order, full tag validation and logical copy charges.
+Successful calls use the precompiled scan route.
 
 [Behavior queries](behavior-queries.md) report transitive checked dependencies,
 source locations and unknown effects with revision-bound pagination.

@@ -1,5 +1,5 @@
 //! Native execution for the shared typed subset on Win64 and Linux GNU x86-64.
-use super::compile::Operand;
+use super::compile::{Op, Operand};
 #[cfg(target_os = "linux")]
 use super::linux_jit::RegisteredPage;
 use super::native_ir::{
@@ -7,7 +7,7 @@ use super::native_ir::{
     U64BinaryAdmission,
 };
 use super::vm::{checked_min_f32_index, scan_effect};
-use super::{Binary, Invocation, Module, Type, Value};
+use super::{Binary, Invocation, Module, Type, Unary, Value};
 #[cfg(target_os = "windows")]
 use crate::rules::native_jit::RegisteredPage;
 use cranelift_codegen::ir::{self, Block, InstBuilder, Value as Register, condcodes::IntCC, types};
@@ -231,15 +231,22 @@ impl U64BinaryBatch {
 
 /// A precompiled kernel over an admitted list borrowed from the host.
 #[derive(Debug)]
-pub(super) struct Scan {
-    input: bool,
-    fixed_fuel: u64,
-    fixed_cells: usize,
+pub(super) enum Scan {
+    MinF32 {
+        input: bool,
+        fixed_fuel: u64,
+        fixed_cells: usize,
+    },
+    SumI64,
+    ContainsI64,
 }
 
 impl Scan {
     fn lower(module: &Module, index: usize) -> Option<Self> {
         let code = &module.code[index];
+        if let Some(scan) = Self::lower_list(module, index) {
+            return Some(scan);
+        }
         let (load, scan_fuel, return_fuel) = scan_effect(&code.ops)?;
         let (input, ty) = match (load, &module.interface.inputs[..], &code.params[..]) {
             (Operand::Input(0), [binding], []) => (true, &binding.ty),
@@ -250,7 +257,7 @@ impl Scan {
         {
             return None;
         }
-        Some(Self {
+        Some(Self::MinF32 {
             input,
             fixed_fuel: scan_fuel + return_fuel,
             fixed_cells: code.slots + 3, // List wrapper, frame and result.
@@ -259,23 +266,165 @@ impl Scan {
 
     #[inline(never)]
     fn run(&self, call: &Invocation<'_>) -> Option<Value> {
-        let list = if self.input {
-            call.inputs
-        } else {
-            call.arguments
+        let Self::MinF32 {
+            input,
+            fixed_fuel,
+            fixed_cells,
+        } = self
+        else {
+            return self.run_list(call);
         };
+        let list = if *input { call.inputs } else { call.arguments };
         let [Value::List(values)] = list else {
             return None;
         };
         // Each rejection replays the portable evaluator for exact error order.
         // Every successful call has reserved full scan fuel before evaluation.
         if call.limits.frames == 0
-            || call.limits.cells.checked_sub(self.fixed_cells)? < values.len()
-            || call.limits.instructions.checked_sub(self.fixed_fuel)? < values.len() as u64
+            || call.limits.cells.checked_sub(*fixed_cells)? < values.len()
+            || call.limits.instructions.checked_sub(*fixed_fuel)? < values.len() as u64
         {
             return None;
         }
         checked_min_f32_index(values).map(Value::U64)
+    }
+
+    fn lower_list(module: &Module, index: usize) -> Option<Self> {
+        let code = &module.code[index];
+        // Recognize only the complete checked cookbook loops. Exact slots,
+        // branches, constants and fuel exclude extra effects or changed order.
+        if code.ops.len() != 15
+            || !module.interface.inputs.is_empty()
+            || code.slots != 2
+            || !matches!(&code.slot_types[..], [Type::List(inner), Type::I64] if **inner == Type::I64)
+            || code.ops.iter().any(|instruction| instruction.fuel != 1)
+        {
+            return None;
+        }
+        let ops: [&Op; 15] = std::array::from_fn(|i| &code.ops[i].op);
+        if matches!(&code.params[..], [Type::List(inner)] if **inner == Type::I64)
+            && code.result == Type::I64
+            && matches!(
+                ops,
+                [
+                    Op::Operand(Operand::Const(Value::I64(0))),
+                    Op::Store(1),
+                    Op::EmptyLocal(0),
+                    Op::Empty,
+                    Op::Unary(Unary::Not),
+                    Op::JumpFalse(13),
+                    Op::Operand(Operand::Local(1)),
+                    Op::LastLocal(0),
+                    Op::Last,
+                    Op::Binary(Binary::Add),
+                    Op::Store(1),
+                    Op::Pop(0),
+                    Op::Jump(2),
+                    Op::Operand(Operand::Local(1)),
+                    Op::Return,
+                ]
+            )
+        {
+            return Some(Self::SumI64);
+        }
+        if matches!(&code.params[..], [Type::List(inner), Type::I64] if **inner == Type::I64)
+            && code.result == Type::Bool
+            && matches!(
+                ops,
+                [
+                    Op::EmptyLocal(0),
+                    Op::Empty,
+                    Op::Unary(Unary::Not),
+                    Op::JumpFalse(13),
+                    Op::LastLocal(0),
+                    Op::Last,
+                    Op::Operand(Operand::Local(1)),
+                    Op::Binary(Binary::Eq),
+                    Op::JumpFalse(11),
+                    Op::Operand(Operand::Const(Value::Bool(true))),
+                    Op::Return,
+                    Op::Pop(0),
+                    Op::Jump(0),
+                    Op::Operand(Operand::Const(Value::Bool(false))),
+                    Op::Return,
+                ]
+            )
+        {
+            return Some(Self::ContainsI64);
+        }
+        None
+    }
+
+    fn run_list(&self, call: &Invocation<'_>) -> Option<Value> {
+        if !call.inputs.is_empty() || call.limits.frames == 0 {
+            return None;
+        }
+        let (values, needle) = match (self, call.arguments) {
+            (Self::SumI64, [Value::List(values)]) => (values, None),
+            (Self::ContainsI64, [Value::List(values), Value::I64(needle)]) => {
+                (values, Some(*needle))
+            }
+            _ => return None,
+        };
+        let n = u64::try_from(values.len()).ok()?;
+        let (value, fuel, cells) = if let Some(needle) = needle {
+            let boundary_cells = values.len().checked_add(6)?;
+            if call.limits.cells < boundary_cells
+                || call.limits.instructions < if values.is_empty() { 6 } else { 11 }
+            {
+                return None;
+            }
+            // Validate every host element, including those before an early hit.
+            // Source execution examines the list from last to first. Continuing
+            // tag validation after the first hit performs no further comparisons.
+            let mut first_hit = None;
+            for (misses, value) in values.iter().rev().enumerate() {
+                let Value::I64(value) = value else {
+                    return None;
+                };
+                if first_hit.is_none() && *value == needle {
+                    first_hit = Some(misses);
+                } else if first_hit.is_none()
+                    && call.limits.cells.checked_sub(boundary_cells)? < values.len()
+                {
+                    // This path must pop before it can return. Its first
+                    // copy-on-write charge cannot fit, so replay immediately.
+                    return None;
+                }
+            }
+            let (fuel, copied) = match first_hit {
+                Some(k) => (
+                    u64::try_from(k).ok()?.checked_mul(11)?.checked_add(11)?,
+                    k > 0,
+                ),
+                None => (n.checked_mul(11)?.checked_add(6)?, !values.is_empty()),
+            };
+            let cells =
+                values
+                    .len()
+                    .checked_add(6)?
+                    .checked_add(if copied { values.len() } else { 0 })?;
+            (Value::Bool(first_hit.is_some()), fuel, cells)
+        } else {
+            let fuel = n.checked_mul(11)?.checked_add(8)?;
+            let cells = values.len().checked_mul(2)?.checked_add(5)?;
+            // Reserve the complete successful path before this pure loop.
+            if call.limits.instructions < fuel || call.limits.cells < cells {
+                return None;
+            }
+            let mut total = 0i64;
+            for value in values.iter().rev() {
+                let Value::I64(value) = value else {
+                    return None;
+                };
+                total = total.checked_add(*value)?;
+            }
+            (Value::I64(total), fuel, cells)
+        };
+        // Charge the copy-on-write allocation the oracle would perform, even
+        // though this borrowed kernel never clones or mutates a list. A decline
+        // replays unchanged portable validation, meters and first diagnostics.
+        (call.limits.instructions >= fuel && call.limits.cells >= cells).then_some(value)
     }
 }
 

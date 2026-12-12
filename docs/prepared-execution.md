@@ -127,7 +127,7 @@ successful native completions.
 
 Attribution belongs to each invocation, without global mutable counters.
 `TypedJit` identifies a successful generated-machine-code result;
-`PrecompiledScan` identifies the specialized binary32 list scan;
+`PrecompiledScan` identifies a borrowed binary32 or signed integer list scan.
 `NativeScalar` identifies the Windows scalar tier. A declined native invocation
 replays the portable evaluator and reports `Portable`, including its precise
 error. Feature enablement, successful preparation or `prepare_native` alone
@@ -380,6 +380,43 @@ when a raw ordering key could replace the current minimum. Every element tag is
 still checked. It executes no floating comparison on a signaling NaN and does not
 depend on the host's denormal/flush-to-zero modes. See
 [the semantic guide](current-semantics.md) for NaN, signed-zero and tie rules.
+
+### Borrowed integer list scans
+
+Preparation recognizes the exact checked loops in
+[list sum](../examples/cookbook/list_sum.fluxr) and
+[membership](../examples/cookbook/list_contains.fluxr). Both visit the
+last element first. The scan borrows the list for one invocation and keeps
+no element pointers. A hit stops the search. Every list element still needs
+a valid signed integer tag, including elements beyond a hit. Sum uses
+checked addition in that same reverse order. A decline replays the original
+evaluator to locate the first failure. Other loop layouts retain their
+ordinary evaluation paths.
+
+The following exact costs include boundary checks, one frame and the result.
+For a list of length `n`, let `k` be the misses before the first hit in reverse
+order. The logical copy charge for the first pop remains part of the limit
+even when the borrowed scan avoids allocating a copy.
+
+| Successful scan | Instructions | Cells |
+| --- | --- | --- |
+| Sum | `11*n + 8` | `2*n + 5` |
+| No match | `11*n + 6` | `2*n + 6` |
+| Immediate match | 11 | `n + 6` |
+| Match after one or more misses | `11*(k+1)` | `2*n + 6` |
+
+Use `prepared.run_with_cancel_at_entry(inputs, arguments, limits, &cancel, &mut workspace)`
+for cooperative cancellation. An already set flag rejects the call before
+evaluation, with no route and zero native attempts. Cancellation after this
+check has no effect on work already running. Existing invocations keep their
+original behavior.
+
+Run `cargo run --locked --release --features typed-jit --example bench_list_scans -- 20`
+for limits, hit positions, preparation time, allocator traffic and a separate
+cost for packing signed integers into FluxR values. Each timed arm uses
+the reported call count. The Rust kernel works on unboxed integers. The
+checked Rust adapter validates values and successful budget boundaries.
+Precompiled scans reuse Rust code and report zero generated JIT body bytes.
 
 ## Executable-memory ownership
 

@@ -694,6 +694,35 @@ impl PreparedCall<'_> {
         self.run_attributed(inputs, arguments, limits, workspace, false)
     }
 
+    /// Check cancellation with acquire ordering before validation or execution.
+    /// A flag changed after entry does not interrupt or retroactively cancel
+    /// bounded work. Existing entry points retain their unchanged behavior.
+    pub fn run_with_cancel_at_entry(
+        &self,
+        inputs: &[Value],
+        arguments: &[Value],
+        limits: Limits,
+        cancel: &std::sync::atomic::AtomicBool,
+        workspace: &mut Workspace,
+    ) -> (Result<Value, Error>, Attribution) {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return (
+                Err(Error::coded(
+                    DiagnosticCode::Check,
+                    "prepared call cancelled",
+                )),
+                Attribution {
+                    route: None,
+                    fallback: Some(FallbackReason::InvocationRejected),
+                    native_attempts: 0,
+                    native_attempt_ns: None,
+                    native_attempt_timing: AttemptTiming::Absent,
+                },
+            );
+        }
+        self.run_with_attribution(inputs, arguments, limits, workspace)
+    }
+
     /// Opt-in real-clock native attempt intervals. Attempt timing is nested in
     /// total execution duration and must not be added to it.
     pub fn run_with_observation(

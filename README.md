@@ -29,6 +29,8 @@ Use [atomic batches](docs/prepared-execution.md#execute-an-atomic-unsigned-batch
 to process contiguous unsigned rows and publish output only on success.
 The typed JIT supports [short-circuit expressions](docs/prepared-execution.md#short-circuit-expressions)
 with checked scalar operands across branches.
+[Borrowed list scans](docs/prepared-execution.md#borrowed-integer-list-scans)
+support checked sum and membership without copying the input on eligible calls.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
 with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.
 
