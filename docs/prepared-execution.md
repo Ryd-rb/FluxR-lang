@@ -123,6 +123,73 @@ arm reports the same failure index without creating a FluxR diagnostic.
 Only the batch API counts physical native crossings. Scalar counts are
 successful native completions.
 
+## Fuse two batch stages
+
+Use `Module::bind_u64_binary_pipeline(first, second, generation)` when
+the only observable result is the complete array of
+`second(first(x[i], y[i]), z[i])`. Both exports must be pure unsigned
+binary functions with no host inputs. The pipeline samples cancellation
+once for the whole operation. Keep separate calls when a host needs to
+observe the intermediate, check cancellation between stages, stop early
+or invoke an effectful callback.
+
+```rust
+use fluxr::structured::{BatchLimits, Module, PipelineWorkspace};
+use std::sync::atomic::AtomicBool;
+
+let module = Module::compile_compact(
+    "v2 (pub first (x:u64 y:u64) u64 = (+ x y)) (pub second (x:u64 y:u64) u64 = (+ x y))"
+).unwrap();
+let pipeline = module.bind_u64_binary_pipeline("first", "second", 17).unwrap();
+let mut workspace = PipelineWorkspace::default();
+let cancel = AtomicBool::new(false);
+let mut output = [0; 3];
+let result = pipeline.run_with_route(
+    &[1, 2, 3], &[4, 5, 6], &[7, 8, 9], &mut output,
+    [BatchLimits::default(); 2], 17, &cancel, &mut workspace,
+);
+result.result.unwrap();
+assert_eq!(output, [12, 15, 18]);
+```
+
+The two inputs of each stage follow the same forward row order. All
+three input slices can overlap one another. The exclusive output slice
+must be disjoint. All lengths must match. Before executing, the host
+checks generation, entry cancellation, the 65,536-row ceiling, each
+stage's reservation and the combined ceiling of 67,108,864 instructions.
+Each stage keeps its own instruction, cell and frame budgets per row.
+Empty input needs no native entry.
+
+Only two exact checked additions qualify for the fused loop. On success
+it crosses into native code once, stages final values privately and
+copies them into the output. This saves one intermediate `u64` array
+and its write and read, or 16 bytes of logical traffic per row. Actual
+memory traffic also depends on the processor and cache. Inspect
+`scratch_capacity()` and `intermediate_capacity()` in elements. An
+unfused call can leave a retained intermediate in a reused workspace.
+
+A native overflow triggers portable replay from the beginning. All rows
+of stage zero have priority over every row of stage one. For example, a
+stage-zero overflow at row 5 outranks a stage-one overflow at row 0.
+Speculation plus replay can therefore use up to twice the combined
+instruction reservation. `PipelineError` carries a zero-based stage and
+row for evaluation failures. No failure publishes partial output.
+
+Use `preparation_refusal()` to inspect static eligibility. Other pure
+binary exports use the portable path. `fusion_refusal` on a call also
+distinguishes insufficient native limits, native failure, admission
+rejection and the explicit portable control `run_unfused_with`. Inspect
+`native_crossings` separately from the route that produced the result.
+
+Run `cargo run --locked --release --features typed-jit --example bench_batch_fusion -- 24 16384`
+on a supported host. The benchmark rotates checked Rust, two existing
+native batches, portable evaluation, the fused loop and a version
+that packs interleaved triples into reusable arrays. Each measurement
+contains nanoseconds, Rust allocation count and requested bytes.
+Binding includes validation and code preparation. Divide warm totals
+by the recorded repeat count for the time per batch. The separate
+batch control has two entry checks with cancellation held false.
+
 ## Choose preparation by expected reuse
 
 `fluxr::structured::tiering::TieredCall` is an opt-in, serialized owner for

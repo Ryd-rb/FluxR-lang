@@ -8,6 +8,7 @@ mod compile;
 pub mod diagnostics;
 mod entry_modules;
 pub mod frontend;
+mod fusion;
 pub mod guarded;
 #[cfg(all(
     feature = "typed-jit",
@@ -44,6 +45,9 @@ pub use bound_batch::{
 pub(crate) use compact::parse_expression;
 pub(crate) use compile::BodyChecker;
 pub use compile::Module;
+pub use fusion::{
+    BoundU64BinaryPipeline, FusionRefusal, PipelineError, PipelineOutcome, PipelineWorkspace,
+};
 pub use native_aot::{NativeKernel, OwnedPreparedAot, PreparedAot};
 pub use unified_source::{NativeItemSpan, SourceDocument};
 pub use vm::{

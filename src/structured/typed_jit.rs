@@ -17,7 +17,9 @@ use cranelift_codegen::{Context, control::ControlPlane};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use std::sync::{Arc, OnceLock};
 
+mod fusion;
 mod guarded;
+pub(super) use fusion::U64AddPipeline;
 pub(super) use guarded::Division;
 
 pub(super) type Cache = OnceLock<Option<Native>>;
