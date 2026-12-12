@@ -279,6 +279,11 @@ impl Stmt {
     }
 }
 
+struct TypeCode {
+    leaf: Type,
+    lists: usize,
+}
+
 struct Parser<'a> {
     text: &'a str,
     words: Words<'a>,
@@ -536,9 +541,9 @@ impl<'a> Parser<'a> {
         }
         Ok(token.into())
     }
-    // Type codes are self-delimiting. Each list prefix and leaf costs one
-    // ordinary type node. Reject excessive depth before constructing a list.
-    fn type_codes(&mut self, limit: usize) -> Result<Option<Vec<Type>>> {
+    // Bound the signature first, without charging types ahead of their
+    // arguments or allocating any nested lists.
+    fn type_codes(&mut self, limit: usize) -> Result<Option<Vec<TypeCode>>> {
         if !self.unified
             || !self
                 .words
@@ -555,11 +560,10 @@ impl<'a> Parser<'a> {
             if types.len() == limit {
                 return Err(error("too many checked type codes"));
             }
-            self.node(depth)?;
             if depth >= 32 {
                 return Err(error("FA1 type nesting exceeds limit"));
             }
-            let mut ty = match code {
+            let leaf = match code {
                 b'l' => {
                     depth += 1;
                     continue;
@@ -571,10 +575,7 @@ impl<'a> Parser<'a> {
                 b'v' => Type::Unit,
                 _ => return Err(error("invalid checked type code")),
             };
-            for _ in 0..depth {
-                ty = Type::List(Box::new(ty));
-            }
-            types.push(ty);
+            types.push(TypeCode { leaf, lists: depth });
             depth = 0;
         }
         if depth != 0 || types.is_empty() {
@@ -583,13 +584,26 @@ impl<'a> Parser<'a> {
         Ok(Some(types))
     }
 
-    fn coded_bindings(&mut self, types: impl Iterator<Item = Type>) -> Result<Vec<Binding>> {
+    // Match the counted reader's node order, even when an intervening
+    // argument hits a depth or node limit.
+    fn coded_type(&mut self, code: TypeCode) -> Result<Type> {
+        for depth in 0..=code.lists {
+            self.node(depth)?;
+        }
+        let mut ty = code.leaf;
+        for _ in 0..code.lists {
+            ty = Type::List(Box::new(ty));
+        }
+        Ok(ty)
+    }
+
+    fn coded_bindings(&mut self, types: impl Iterator<Item = TypeCode>) -> Result<Vec<Binding>> {
         types
-            .map(|ty| {
+            .map(|code| {
                 self.node(0)?;
                 Ok(Binding {
                     name: self.name()?,
-                    ty,
+                    ty: self.coded_type(code)?,
                 })
             })
             .collect()
@@ -669,7 +683,7 @@ impl<'a> Parser<'a> {
         let (params, result) = if let Some(types) = self.type_codes(MAX_BINDINGS + 1)? {
             let mut codes = types.into_iter();
             let result = codes.next().expect("nonempty type codes");
-            (self.coded_bindings(codes)?, result)
+            (self.coded_bindings(codes)?, self.coded_type(result)?)
         } else {
             (self.long_bindings()?, self.ty(0)?)
         };
@@ -1079,11 +1093,13 @@ impl<'a> Parser<'a> {
                 let name = self.name()?;
                 if let Some(types) = self.type_codes(MAX_BINDINGS + 1)? {
                     let mut types = types.into_iter();
-                    let result = types.next().expect("nonempty type codes");
-                    let params: Vec<_> = types.collect();
-                    let args = (0..params.len())
-                        .map(|_| self.expr(depth + 1))
-                        .collect::<Result<_>>()?;
+                    let result = self.coded_type(types.next().expect("nonempty type codes"))?;
+                    let mut params = Vec::with_capacity(types.len());
+                    let mut args = Vec::with_capacity(types.len());
+                    for code in types {
+                        params.push(self.coded_type(code)?);
+                        args.push(self.expr(depth + 1)?);
+                    }
                     return Ok(Expr::HostCall {
                         name,
                         params,
@@ -1828,6 +1844,10 @@ mod tests {
         for (short, long) in [
             (r#"utf8 """#, "list uint 0"),
             ("host send @vluu x y", "host send unit 2 list uint x uint y"),
+            (
+                "host send @luiulb add x 1 y z",
+                "host send list uint 3 int add x 1 uint y list bool z",
+            ),
             ("@build f 2 2 0 1 2 3 4", "call f 3 call f 3 0 1 2 3 4"),
             (r##"@text r#"AB"#"##, "list uint 2 65u 66u"),
             (r#"utf8 "\u00e9A""#, "list uint 3 195u 169u 65u"),
