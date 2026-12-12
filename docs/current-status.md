@@ -7,7 +7,7 @@ measure checked events, layout, sparse rows and local HTTP snapshots. Native
 window hosting is available through `ui-native` in the same CLI and crate.
 The website, HUD and synthetic trading samples declare distinct shared semantic
 palettes; the native toolbar, F6 and MCP can switch them while retaining state.
-Both renderers support nine chart modes and share bounded chart geometry. The play2d host runs the checked [Asteroids sample](../examples/games/asteroids/README.md) with mixed-size, rotating asteroids on crossing paths, collision fractures, material pickups, and a retained, MCP-editable upgrade HUD.
+Both renderers support nine chart modes and share bounded chart geometry. The play2d host runs the checked [Asteroids sample](../examples/games/asteroids/README.md) with renewable inbound asteroid traffic, collision fractures, risk-adjusted mining rewards and a floating, MCP-editable equipment bay. Optional sub-tick drawing smooths motion between fixed simulation steps.
 The native widget scope covers these samples; the browser supports the broader
 component catalog. Manual visual and assistive-technology qualification remain open.
 

@@ -111,6 +111,7 @@ struct Layer {
     clip: Bounds,
     rect: Bounds,
     interactive: bool,
+    hint: Option<String>,
     marks: Vec<Mark>,
     data_clip: Bounds,
     data: Vec<Mark>,
@@ -254,6 +255,8 @@ impl Scene {
                 clip: item.clip,
                 rect: item.rect,
                 interactive,
+                hint: (n.kind == "button" && n.props.contains_key("icon_lines"))
+                    .then(|| n.text.clone()),
                 marks,
                 data_clip,
                 data,
@@ -333,6 +336,33 @@ impl Scene {
             }
         }
         clip(None);
+        let target = hover
+            .filter(|id| self.controls.iter().any(|c| c == id))
+            .or(focus);
+        if let Some((r, hint)) = target
+            .and_then(|id| self.layers.iter().find(|l| l.id == id))
+            .and_then(|l| {
+                l.hint
+                    .as_deref()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| (l.rect, v))
+            })
+        {
+            let size = 16.0;
+            let width =
+                (measure_text(hint, font, size as u16, 1.0).width + 20.0).min(screen_width());
+            let x = (r.x + (r.width - width) * 0.5).clamp(0.0, (screen_width() - width).max(0.0));
+            let y = if r.y > 36.0 {
+                r.y - 34.0
+            } else {
+                r.y + r.height + 2.0
+            };
+            let tip = Bounds::new(x, y, width, 29.0);
+            clip(Some(tip));
+            fill(tip, self.ink.surface, 4.0);
+            draw_string(hint, x + 10.0, y + 20.0, size, self.ink.text, font);
+            clip(None);
+        }
     }
 }
 
@@ -360,6 +390,34 @@ fn widget(m: &mut Vec<Mark>, n: &Node, r: Bounds, p: Ink, rad: f32, density: f32
             p.text,
         ),
         "button" => {
+            if let Some(lines) = n.props.get("icon_lines").and_then(Value::as_array) {
+                panel(m, r, p, rad.min(8.0));
+                let size = 24.0_f32.min(r.width).min(r.height);
+                let x = r.x + (r.width - size) * 0.5;
+                let y = r.y + (r.height - size) * 0.5;
+                for line in lines.iter().take(32) {
+                    let Some(coords) = line.as_array().filter(|a| a.len() == 4) else {
+                        continue;
+                    };
+                    let values = [0, 1, 2, 3].map(|i| {
+                        coords[i]
+                            .as_f64()
+                            .filter(|v| (0.0..=24.0).contains(v))
+                            .map(|v| v as f32 * size / 24.0)
+                    });
+                    if let [Some(a), Some(b), Some(c), Some(d)] = values {
+                        m.push(Mark::Line(
+                            x + a,
+                            y + b,
+                            x + c,
+                            y + d,
+                            2.0,
+                            if disabled { p.muted } else { p.accent },
+                        ));
+                    }
+                }
+                return;
+            }
             m.push(Mark::Box(
                 r,
                 if disabled { p.raised } else { p.accent },

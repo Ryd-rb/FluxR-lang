@@ -3,7 +3,7 @@ use super::*;
 use crate::structured::{SourceDocument, Type, Value as Vm};
 use crate::ui::language::CheckedUiProgram;
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq)]
 pub struct FrameInput {
     pub dt: f32,
     pub width: f32,
@@ -69,6 +69,7 @@ pub(super) struct GameState {
     hud: Value,
     key: Option<i64>,
     keyed: bool,
+    smooth: bool,
 }
 
 fn check_exports(program: &CheckedUiProgram) -> Result<Vec<String>> {
@@ -113,6 +114,16 @@ fn validate(source: &str, program: &CheckedUiProgram) -> Result<()> {
     }
     if let Some(s) = sig.get("game_ui_key") {
         ensure!(s == &(vec![state], I64), "invalid game_ui_key signature");
+    }
+    if let Some(signature) = sig.get("game_draw_smooth") {
+        ensure!(
+            signature
+                == &(
+                    vec![Record("State".into()), Record("Input".into()), F32],
+                    List(Box::new(Enum("Draw".into())))
+                ),
+            "invalid game_draw_smooth signature"
+        );
     }
     check_exports(program)?;
     let src = SourceDocument::parse(source)?.source;
@@ -199,6 +210,10 @@ impl LiveUi {
             hud: Value::Null,
             key: None,
             keyed,
+            smooth: binding
+                .program
+                .signatures()
+                .contains_key("game_draw_smooth"),
         };
         self.publish_game(&mut game, state)?;
         self.game = Some(game);
@@ -255,14 +270,33 @@ impl LiveUi {
         result
     }
     pub fn draw_game(&mut self, input: FrameInput) -> Result<Vm> {
+        self.draw_at(input, None)
+    }
+    /// Present between fixed ticks. The optional checked export receives elapsed
+    /// seconds since the latest authoritative tick, with no simulation mutation.
+    pub fn draw_game_at(&mut self, input: FrameInput, remainder: f32) -> Result<Vm> {
+        ensure!(
+            remainder.is_finite() && (0.0..=1.0 / 60.0).contains(&remainder),
+            "invalid presentation remainder"
+        );
+        self.draw_at(input, Some(remainder))
+    }
+    fn draw_at(&mut self, input: FrameInput, remainder: Option<f32>) -> Result<Vm> {
         let g = self.game.as_ref().context("2D app not started")?;
         let binding = self
             .bindings
             .get_mut(self.doc.root_id())
             .expect("root binding");
-        let draws = binding
-            .program
-            .run_typed("game_draw", &[g.state.clone(), input.value()])?;
+        let draws = if let Some(t) = remainder.filter(|_| g.smooth) {
+            binding.program.run_typed(
+                "game_draw_smooth",
+                &[g.state.clone(), input.value(), Vm::F32(t.to_bits())],
+            )?
+        } else {
+            binding
+                .program
+                .run_typed("game_draw", &[g.state.clone(), input.value()])?
+        };
         ensure!(
             matches!(&draws,Vm::List(list) if list.len()<=8192),
             "frame exceeds 8192 drawing commands"

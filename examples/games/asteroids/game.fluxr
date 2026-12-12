@@ -12,7 +12,7 @@ rec Drop 10 x float y float vx float vy float life float kind int amount int iro
 
 rec Spark 6 x float y float vx float vy float life float color int
 
-rec State 36 x float y float vx float vy float aim_x float aim_y float cam_x float cam_y float gx int gy int hull int shield float energy float ferrite int copper int crystal int gun int thruster int armor int score int combo int combo_time float shots list record Shot rocks list record Rock drops list record Drop sparks list record Spark shot_count int drop_count int spark_count int cooldown float invulnerable float time float ticks int paused bool message int hud_revision int
+rec State 41 x float y float vx float vy float aim_x float aim_y float cam_x float cam_y float gx int gy int hull int shield float energy float ferrite int copper int crystal int gun int thruster int armor int score int combo int combo_time float shots list record Shot rocks list record Rock drops list record Drop sparks list record Spark shot_count int drop_count int spark_count int cooldown float invulnerable float time float ticks int paused bool message int hud_revision int shop_open bool risk int feedback float influx float influx_serial int
 
 rec Line 6 x1 float y1 float x2 float y2 float width float color int
 
@@ -140,13 +140,15 @@ fn engine_cost 2 tier int kind int int do 0  4
   0
   ret mul sub tier 1 4
 
-fn purchase 2 state record State kind int record State do 4 s record State iron int copper int crystal int 19
+fn purchase 2 state record State kind int record State do 4 s record State iron int copper int crystal int 20
   set s state
   set iron 0
   set copper 0
   set crystal 0
   if eq kind 1 4
-    if le 4 field s gun 1
+    if le 4 field s gun 3
+      put s message 5
+      put s feedback 3f
       ret s
     0
     set iron call gun_cost 2 field s gun 0
@@ -154,7 +156,9 @@ fn purchase 2 state record State kind int record State do 4 s record State iron 
     set crystal call gun_cost 2 field s gun 2
   0
   if eq kind 2 4
-    if le 4 field s thruster 1
+    if le 4 field s thruster 3
+      put s message 5
+      put s feedback 3f
       ret s
     0
     set iron call engine_cost 2 field s thruster 0
@@ -162,7 +166,9 @@ fn purchase 2 state record State kind int record State do 4 s record State iron 
     set crystal call engine_cost 2 field s thruster 2
   0
   if eq kind 3 4
-    if le 3 field s armor 1
+    if le 3 field s armor 3
+      put s message 5
+      put s feedback 3f
       ret s
     0
     set iron mul add field s armor 1 18
@@ -170,7 +176,9 @@ fn purchase 2 state record State kind int record State do 4 s record State iron 
     set crystal mul field s armor 4
   0
   if eq kind 4 3
-    if le 100 field s hull 1
+    if le 100 field s hull 3
+      put s message 5
+      put s feedback 3f
       ret s
     0
     set iron 6
@@ -179,7 +187,8 @@ fn purchase 2 state record State kind int record State do 4 s record State iron 
   if or lt kind 1 lt 4 kind 1
     ret s
   0
-  if or lt field s ferrite iron or lt field s copper copper lt field s crystal crystal 2
+  if or lt field s ferrite iron or lt field s copper copper lt field s crystal crystal 3
+    put s feedback 3f
     put s message 1
     ret s
   0
@@ -196,10 +205,12 @@ fn purchase 2 state record State kind int record State do 4 s record State iron 
     put s armor add field s armor 1
     put s shield add field s shield 20f
   0
-  if eq kind 4 1
-    put s hull 100
-  0
   put s message 2
+  if eq kind 4 2
+    put s hull 100
+    put s message 7
+  0
+  put s feedback 3f
   ret s
 
 fn wave 1 turns float float do 3 t float x float xx float 7
@@ -348,7 +359,7 @@ fn stream 3 state record State dx float dy float record State do 12 s record Sta
   ret s
 
 pub game_init 0  record State do 0  1
-  ret call stream 3 new State 36 0f 0f 0f 0f 0f -1f 0f 0f 0 0 100 50f 100f 0 0 0 0 0 0 0 0 0f list record Shot 0 list record Rock 0 list record Drop 0 list record Spark 0 0 0 0 0f 0f 0f 0 false 0 0 0f 0f
+  ret call stream 3 new State 41 0f 0f 0f 0f 0f -1f 0f 0f 0 0 100 50f 100f 0 0 0 0 0 0 0 0 0f list record Shot 0 list record Rock 0 list record Drop 0 list record Spark 0 0 0 0 0f 0f 0f 0 false 0 0 false 0 0f 3f 0 0f 0f
 
 fn add_sparks 4 state record State x float y float color int record State do 4 s record State items list record Spark i int v record Vec2 6
   set s state
@@ -474,7 +485,7 @@ fn move_drops 4 state record State dt float dx float dy float record State do 6 
       put p vy mul field p vy sub 1f mul dt 2f
     put p x add field p x mul field p vx dt
     put p y add field p y mul field p vy dt
-    if lt d2 900f 8
+    if lt d2 900f 7
       if eq field p kind 0 1
         put s ferrite add field s ferrite field p amount
       0
@@ -488,7 +499,6 @@ fn move_drops 4 state record State dt float dx float dy float record State do 6 
       put s copper add field s copper field p copper
       put s crystal add field s crystal field p crystal
       put p life 0f
-      put s message 0
     0
     if lt 0f field p life 2
       push items p
@@ -573,12 +583,15 @@ fn hit_shots 2 state record State dt float record State do 11 s record State sho
             set found true
           0
         0
-      if found 5
+      if found 6
         set v call normalize 2 sub field p vx field selected vx sub field p vy field selected vy
         if eq field selected stage 0 3
           put s combo add field s combo 1
           put s combo_time 4f
           put s score add field s score mul add field selected tier 1 mul 10 field s combo
+        0
+        if eq field selected stage 0 1
+          set s call mining_bonus 2 s selected
         0
         set s call fracture 5 s selected field v x field v y field p damage
         put p damage sub field p damage 1
@@ -610,11 +623,15 @@ fn collide 2 state record State dt float record State do 6 s record State rocks 
       put s y add field r y mul field v y add field r radius 18f
       put s vx mul field v x 180f
       put s vy mul field v y 180f
-      set damage 18f
-      if lt field s shield damage 3
+      set damage add 18f mul i64tof field s risk 11f
+      if lt field s shield damage 4
         set damage sub damage field s shield
         put s shield 0f
         put s hull sub field s hull ftoi64 damage
+        if le field s hull 0 2
+          put s message 8
+          put s feedback 3f
+        0
       1
         put s shield sub field s shield damage
       put s invulnerable 0.8f
@@ -624,16 +641,21 @@ fn collide 2 state record State dt float record State do 6 s record State rocks 
   put s rocks kept
   ret s
 
-pub game_step 2 state record State controls record Input record State do 12 s record State dt float x float y float length float v record Vec2 boost float accel float speed float dx float dy float scale float 55
+pub game_step 2 state record State controls record Input record State do 12 s record State dt float x float y float length float v record Vec2 boost float accel float speed float dx float dy float scale float 61
   set s state
+  set dt call clamp 3 field controls dt 0f 0.033333334f
+  put s feedback call clamp 3 sub field s feedback dt 0f 3f
+  if and eq field s feedback 0f not eq field s message 0 1
+    put s message 0
+  0
   if le field s hull 0 2
     if field controls pad_b 1
       ret call game_init 0
     0
-    ret s
+    ret call hud_touch 2 state s
   0
   if field s paused 1
-    ret s
+    ret call hud_touch 2 state s
   0
   set dt call clamp 3 field controls dt 0f 0.033333334f
   put s time add field s time dt
@@ -719,6 +741,13 @@ pub game_step 2 state record State controls record Input record State do 12 s re
   0
   put s cam_x add field s cam_x mul sub field s x field s cam_x mul dt 5f
   put s cam_y add field s cam_y mul sub field s y field s cam_y mul dt 5f
+  put s influx sub field s influx dt
+  if and eq rem field s ticks 60 0 and lt call supply_gap 1 field s risk field s influx lt call visible_rocks 2 s controls 7 1
+    put s influx call supply_gap 1 field s risk
+  0
+  if le field s influx 0f 1
+    set s call replenish 2 s controls
+  0
   set s call move_rocks 2 s dt
   set s call move_shots 4 s dt dx dy
   set s call move_drops 4 s dt dx dy
@@ -736,11 +765,7 @@ pub game_step 2 state record State controls record Input record State do 12 s re
   set s call collide 2 s dt
   ret call hud_touch 2 state s
 
-fn screen_x 3 s record State controls record Input x float float do 0  1
-  ret add div field controls width 2f mul sub x field s cam_x call view_scale 1 controls
 
-fn screen_y 3 s record State controls record Input y float float do 0  1
-  ret add div field controls height 2f mul sub y field s cam_y call view_scale 1 controls
 
 fn material_color 1 kind int int do 0  3
   if eq kind 1 1
@@ -751,44 +776,24 @@ fn material_color 1 kind int int do 0  3
   0
   ret 10995693
 
-fn rock_draw 3 s record State controls record Input r record Rock list enum Draw do 12 draws list enum Draw i int j int v record Vec2 w record Vec2 x float y float scale float r1 float r2 float color int rotation record Vec2 14
-  set draws list enum Draw 0
-  set x call screen_x 3 s controls field r x
-  set y call screen_y 3 s controls field r y
-  set scale call view_scale 1 controls
-  if or lt x -100f or lt add field controls width 100f x or lt y -100f lt add field controls height 100f y 1
-    ret draws
-  0
-  set color call material_color 1 field r tier
-  if lt 0f field r flash 1
-    set color 16777215
-  0
-  set rotation call rock_rotation 2 field r seed field s time
-  set i 0
-  set v call turn_vector 2 call direction 1 0 rotation
-  set r1 mul mul field r radius scale add 0.65f mul i64tof call modulo 2 call hash 1 field r seed 29 0.012f
-  while lt i 8 8
-    set j call modulo 2 add i 1 8
-    set w call turn_vector 2 call direction 1 j rotation
-    set r2 mul mul field r radius scale add 0.65f mul i64tof call modulo 2 call hash 1 add field r seed mul j 1777 29 0.012f
-    push draws wrap Draw Triangle new Triangle 7 x y add x mul field v x r1 add y mul field v y r1 add x mul field w x r2 add y mul field w y r2 1385524
-    push draws wrap Draw Line new Line 6 add x mul field v x r1 add y mul field v y r1 add x mul field w x r2 add y mul field w y r2 1.5f color
-    set v w
-    set r1 r2
-    set i add i 1
-  if lt 0 field r tier 1
-    push draws wrap Draw Circle new Circle 4 add x mul field rotation x mul field r radius mul scale 0.25f add y mul field rotation y mul field r radius mul scale 0.25f mul field r radius mul scale 0.18f color
-  0
-  ret draws
+pub game_draw 2 s record State controls record Input list enum Draw ret call flight_draw 3 s controls 0f
 
-pub game_draw 2 s record State controls record Input list enum Draw do 24 draws list enum Draw more list enum Draw buffer list enum Draw rocks list record Rock r record Rock shots list record Shot p record Shot drops list record Drop d record Drop sparks list record Spark spark record Spark i int seed int x float y float scale float ax float ay float px float py float flame float color int ox float oy float 25
+pub game_draw_smooth 3 s record State controls record Input remainder float list enum Draw ret call flight_draw 3 s controls remainder
+
+fn flight_draw 3 s record State controls record Input remainder float list enum Draw do 37 draws list enum Draw rocks list record Rock r record Rock shots list record Shot p record Shot drops list record Drop d record Drop sparks list record Spark spark record Spark i int seed int x float y float scale float ax float ay float px float py float flame float color int ox float oy float sx float sy float radius float factor float x1 float y1 float x2 float y2 float dx float dy float next_x float rotation record Vec2 first_x float first_y float lead float 66
+  set lead remainder
+  if or field s paused le field s hull 0 1
+    set lead 0f
+  0
   set draws list enum Draw 1 wrap Draw Clear 527898
   set scale call view_scale 1 controls
+  set ox mul i64tof call modulo 2 field s gx 2000 768f
+  set oy mul i64tof call modulo 2 field s gy 2000 768f
+  set sx sub div field controls width 2f mul add field s cam_x mul mul lead 5f sub field s x field s cam_x scale
+  set sy sub div field controls height 2f mul add field s cam_y mul mul lead 5f sub field s y field s cam_y scale
   set i 0
-  while lt i 90 13
+  while lt i 56 11
     set seed call hash 1 add mul i 1777 919
-    set ox mul i64tof call modulo 2 field s gx 2000 768f
-    set oy mul i64tof call modulo 2 field s gy 2000 768f
     set x sub mul i64tof rem seed 1600 div field controls width 1600f mul add field s cam_x ox 0.09f
     set y sub mul i64tof rem call hash 1 seed 1000 div field controls height 1000f mul add field s cam_y oy 0.09f
     set x sub x mul i64tof ftoi64 div x field controls width field controls width
@@ -803,28 +808,59 @@ pub game_draw 2 s record State controls record Input list enum Draw do 24 draws 
     if eq rem i 7 0 1
       set color 9022921
     0
-    push draws wrap Draw Disc new Circle 4 x y add 0.7f mul i64tof rem i 3 0.35f color
+    push draws wrap Draw Line new Line 6 x y add x add 0.7f mul i64tof rem i 3 0.5f y 1.4f color
     set i add i 1
   set rocks field s rocks
   while not empty rocks 3
     set r last rocks
     pop rocks
     if lt 0 field r hp 4
-      set more call rock_draw 3 s controls r
-      set buffer list enum Draw 0
-      while not empty more 2
-        push buffer last more
-        pop more
-      while not empty buffer 2
-        push draws last buffer
-        pop buffer
+      set x add sx mul scale add field r x mul lead field r vx
+      set y add sy mul scale add field r y mul lead field r vy
+      set radius mul field r radius scale
+      if and le sub 0f radius x and le x add field controls width radius and le sub 0f radius y le y add field controls height radius 14
+        set rotation call rock_rotation 2 field r seed add field s time lead
+        set dx field rotation x
+        set dy field rotation y
+        set color call material_color 1 field r tier
+        if lt 0f field r flash 1
+          set color 16777215
+        0
+        set seed call hash 1 field r seed
+        set factor mul radius add 0.76f mul i64tof rem seed 8 0.032f
+        set first_x add x mul dx factor
+        set first_y add y mul dy factor
+        set x1 first_x
+        set y1 first_y
+        set i 0
+        while lt i 8 13
+          set next_x mul sub dx dy 0.70710678f
+          set dy mul add dx dy 0.70710678f
+          set dx next_x
+          set seed div seed 8
+          set factor mul radius add 0.76f mul i64tof rem seed 8 0.032f
+          set x2 add x mul dx factor
+          set y2 add y mul dy factor
+          if eq i 7 2
+            set x2 first_x
+            set y2 first_y
+          0
+          push draws wrap Draw Triangle new Triangle 7 x y x1 y1 x2 y2 1385524
+          push draws wrap Draw Line new Line 6 x1 y1 x2 y2 1.5f color
+          set x1 x2
+          set y1 y2
+          set i add i 1
+        if lt 0 field r tier 1
+          push draws wrap Draw Circle new Circle 4 add x mul field rotation x mul radius 0.25f add y mul field rotation y mul radius 0.25f mul radius 0.18f color
+        0
+      0
     0
   set drops field s drops
   while not empty drops 7
     set d last drops
     pop drops
-    set x call screen_x 3 s controls field d x
-    set y call screen_y 3 s controls field d y
+    set x add sx mul scale add field d x mul lead field d vx
+    set y add sy mul scale add field d y mul lead field d vy
     set color call material_color 1 field d kind
     push draws wrap Draw Circle new Circle 4 x y mul 7f scale color
     push draws wrap Draw Triangle new Triangle 7 x sub y mul 5f scale add x mul 4f scale add y mul 3f scale sub x mul 4f scale add y mul 3f scale color
@@ -833,15 +869,15 @@ pub game_draw 2 s record State controls record Input list enum Draw do 24 draws 
     set p last shots
     pop shots
     if lt 0f field p life 1
-      push draws wrap Draw Line new Line 6 call screen_x 3 s controls field p x call screen_y 3 s controls field p y call screen_x 3 s controls sub field p x mul field p vx 0.026f call screen_y 3 s controls sub field p y mul field p vy 0.026f 2.5f 11728639
+      push draws wrap Draw Line new Line 6 add sx mul scale add field p x mul lead field p vx add sy mul scale add field p y mul lead field p vy add sx mul scale sub add field p x mul lead field p vx mul field p vx 0.026f add sy mul scale sub add field p y mul lead field p vy mul field p vy 0.026f 2.5f 11728639
     0
   set sparks field s sparks
   while not empty sparks 3
     set spark last sparks
     pop sparks
-    push draws wrap Draw Line new Line 6 call screen_x 3 s controls field spark x call screen_y 3 s controls field spark y call screen_x 3 s controls sub field spark x mul field spark vx 0.04f call screen_y 3 s controls sub field spark y mul field spark vy 0.04f 1.5f field spark color
-  set x call screen_x 3 s controls field s x
-  set y call screen_y 3 s controls field s y
+    push draws wrap Draw Line new Line 6 add sx mul scale add field spark x mul lead field spark vx add sy mul scale add field spark y mul lead field spark vy add sx mul scale sub add field spark x mul lead field spark vx mul field spark vx 0.04f add sy mul scale sub add field spark y mul lead field spark vy mul field spark vy 0.04f 1.5f field spark color
+  set x add sx mul scale add field s x mul lead field s vx
+  set y add sy mul scale add field s y mul lead field s vy
   set ax mul field s aim_x scale
   set ay mul field s aim_y scale
   set px sub 0f ay
@@ -866,107 +902,104 @@ pub game_draw 2 s record State controls record Input list enum Draw do 24 draws 
       push draws wrap Draw Circle new Circle 4 x y mul 24f scale 3366524
     0
   0
-  push draws wrap Draw Text new Text 5 24f 32f 24f utf8 "DRIFTER / DEEP FIELD" 12442095
-  push draws wrap Draw Text new Text 5 24f sub field controls height 24f 16f utf8 "WASD thrust  |  mouse aim + fire / Space  |  Shift boost  |  mine, collect, upgrade" 9283517
-  if lt field s time 12f 1
-    push draws wrap Draw Text new Text 5 24f 60f 18f utf8 "Break rocks. Fly close to pull in ferrite, copper and crystal." 9369038
+  push draws wrap Draw Triangle new Triangle 7 19f 26f 32f 19f 32f 33f 10216191
+  push draws wrap Draw Line new Line 6 32f 19f 40f 26f 2f 10216191
+  push draws wrap Draw Line new Line 6 40f 26f 32f 33f 2f 10216191
+  push draws wrap Draw Line new Line 6 48f 19f 152f 19f 3f 2769227
+  if lt 0f i64tof field s hull 1
+    push draws wrap Draw Line new Line 6 48f 19f add 48f mul 104f call clamp 3 div i64tof field s hull 100f 0f 1f 19f 3f 16182756
   0
-  if field s paused 1
-    push draws wrap Draw Text new Text 5 sub div field controls width 2f 80f div field controls height 2f 38f utf8 "PAUSED" 14809343
+  push draws wrap Draw Line new Line 6 48f 26f 134f 26f 3f 2769227
+  if lt 0f field s shield 1
+    push draws wrap Draw Line new Line 6 48f 26f add 48f mul 86f call clamp 3 div field s shield add 50f mul i64tof field s armor 20f 0f 1f 26f 3f 6922239
   0
-  if le field s hull 0 1
-    push draws wrap Draw Text new Text 5 sub div field controls width 2f 180f div field controls height 2f 38f utf8 "SHIP LOST / B TO RESTART" 16756066
+  push draws wrap Draw Line new Line 6 48f 33f 116f 33f 3f 2769227
+  if lt 0f field s energy 1
+    push draws wrap Draw Line new Line 6 48f 33f add 48f mul 68f call clamp 3 div field s energy 100f 0f 1f 33f 3f 16758125
+  0
+  push draws wrap Draw Line new Line 6 21f 50f 31f 50f 1.8f 10995693
+  push draws wrap Draw Line new Line 6 20f 54f 30f 54f 1.8f 10995693
+  push draws wrap Draw Line new Line 6 38f 53f 90f 53f 2f 2769227
+  if lt 0 field s ferrite 1
+    push draws wrap Draw Line new Line 6 38f 53f add 38f mul 52f call clamp 3 div i64tof field s ferrite 24f 0f 1f 53f 2f 10995693
+  0
+  push draws wrap Draw Line new Line 6 21f 68f 26f 62f 1.8f 16760169
+  push draws wrap Draw Line new Line 6 26f 62f 31f 68f 1.8f 16760169
+  push draws wrap Draw Line new Line 6 31f 68f 21f 68f 1.8f 16760169
+  push draws wrap Draw Line new Line 6 38f 66f 90f 66f 2f 2769227
+  if lt 0 field s copper 1
+    push draws wrap Draw Line new Line 6 38f 66f add 38f mul 52f call clamp 3 div i64tof field s copper 14f 0f 1f 66f 2f 16760169
+  0
+  push draws wrap Draw Line new Line 6 22f 79f 26f 74f 1.8f 9369038
+  push draws wrap Draw Line new Line 6 26f 74f 30f 79f 1.8f 9369038
+  push draws wrap Draw Line new Line 6 30f 79f 26f 84f 1.8f 9369038
+  push draws wrap Draw Line new Line 6 26f 84f 22f 79f 1.8f 9369038
+  push draws wrap Draw Line new Line 6 38f 79f 90f 79f 2f 2769227
+  if lt 0 field s crystal 1
+    push draws wrap Draw Line new Line 6 38f 79f add 38f mul 52f call clamp 3 div i64tof field s crystal 8f 0f 1f 79f 2f 9369038
+  0
+  set i 0
+  while lt i field s risk 3
+    set x sub field controls width add 24f mul i64tof i 16f
+    push draws wrap Draw Triangle new Triangle 7 x 18f sub x 6f 29f add x 6f 29f 16751510
+    set i add i 1
+  if and not field s paused and lt 0 field s hull lt field s time 4.5f 1
+    push draws wrap Draw Text new Text 5 20f sub field controls height 20f 16f utf8 "Aim + fire   /   E or Start for equipment" 10795726
+  0
+  set x 20f
+  set y 111f
+  if eq field s message 1 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "More ore needed" 15781059
+  0
+  if eq field s message 2 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "Equipment fitted" 15781059
+  0
+  if and eq field s message 3 eq field s risk 0 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "Survey" 16758125
+  0
+  if and eq field s message 3 eq field s risk 1 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "Rich / bonus ore" 16758125
+  0
+  if and eq field s message 3 eq field s risk 2 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "Volatile / double bonus" 16758125
+  0
+  if eq field s message 5 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "Already at capacity" 15781059
+  0
+  if eq field s message 6 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "Volatile needs weapon II and shield II" 15781059
+  0
+  if eq field s message 7 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "Hull restored" 15781059
+  0
+  if eq field s message 8 1
+    push draws wrap Draw Text new Text 5 x y 17f utf8 "Hull lost  /  open the bay to repair or restart" 16748146
+  0
+  if field s paused 2
+    push draws wrap Draw Line new Line 6 sub div field controls width 2f 5f 25f sub div field controls width 2f 5f 42f 4f 16182756
+    push draws wrap Draw Line new Line 6 add div field controls width 2f 5f 25f add div field controls width 2f 5f 42f 4f 16182756
+  0
+  if le field s hull 0 2
+    push draws wrap Draw Line new Line 6 sub x 4f 94f add x 8f 106f 3f 16748146
+    push draws wrap Draw Line new Line 6 add x 8f 94f sub x 4f 106f 3f 16748146
   0
   ret draws
 
-fn hud_label 2 id uint text uint uint do 0  1
-  ret call ui_style 2 call ui_label 2 id text call ui_json 1 utf8 "{\"height\":24}"
-
-fn branch_heading 2 id uint text uint uint do 0  1
-  ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "heading" text call ui_json 1 utf8 "{\"appearance\":{\"font_size\":14}}" call ui_array 0 call ui_json 1 utf8 "{\"height\":26}"
-
-fn branch_card 2 id uint children uint uint do 0  1
-  ret call ui_style 2 call ui_node 5 id call ui_str 1 utf8 "card" call ui_str 1 utf8 "" call ui_obj 0 children call ui_json 1 utf8 "{\"padding\":10,\"gap\":4}"
-
-fn hud_touch 2 before record State after record State record State do 2 s record State changed bool 19
+fn hud_touch 2 before record State after record State record State do 1 s record State 4
+  if and eq field before shop_open field after shop_open and eq field before risk field after risk and eq field before ferrite field after ferrite and eq field before copper field after copper and eq field before crystal field after crystal and eq field before gun field after gun and eq field before thruster field after thruster and eq field before armor field after armor eq field before paused field after paused 1
+    ret after
+  0
   set s after
-  set changed false
-  if not eq field before hull field after hull 1
-    set changed true
-  0
-  if not eq field before ferrite field after ferrite 1
-    set changed true
-  0
-  if not eq field before copper field after copper 1
-    set changed true
-  0
-  if not eq field before crystal field after crystal 1
-    set changed true
-  0
-  if not eq field before gun field after gun 1
-    set changed true
-  0
-  if not eq field before thruster field after thruster 1
-    set changed true
-  0
-  if not eq field before armor field after armor 1
-    set changed true
-  0
-  if not eq field before score field after score 1
-    set changed true
-  0
-  if not eq field before combo field after combo 1
-    set changed true
-  0
-  if not eq field before gx field after gx 1
-    set changed true
-  0
-  if not eq field before gy field after gy 1
-    set changed true
-  0
-  if not eq field before paused field after paused 1
-    set changed true
-  0
-  if not eq field before message field after message 1
-    set changed true
-  0
-  if not eq ftoi64 field before shield ftoi64 field after shield 1
-    set changed true
-  0
-  if not eq ftoi64 field before energy ftoi64 field after energy 1
-    set changed true
-  0
-  if changed 1
-    put s hud_revision add field before hud_revision 1
-  0
+  put s hud_revision add field before hud_revision 1
   ret s
 
-pub game_ui_key 1 s record State int do 0  1
+pub game_ui_key 1 s record State int do 0  2
+  if not field s shop_open 1
+    ret -1
+  0
   ret field s hud_revision
 
-fn text_edit 2 id uint text uint uint do 0  1
-  ret call ui_text_edit 2 id text
 
-fn status_text 1 s record State uint do 0  5
-  if le field s hull 0 1
-    ret call ui_str 1 utf8 "Ship lost. Repair or restart to continue."
-  0
-  if field s paused 3
-    if eq field s message 1 1
-      ret call ui_str 1 utf8 "Paused / more materials needed."
-    0
-    if eq field s message 2 1
-      ret call ui_str 1 utf8 "Paused / upgrade installed."
-    0
-    ret call ui_str 1 utf8 "Paused / purchases remain available."
-  0
-  if eq field s message 1 1
-    ret call ui_str 1 utf8 "More material needed. Mine nearby rocks."
-  0
-  if eq field s message 2 1
-    ret call ui_str 1 utf8 "Upgrade installed. Keep exploring."
-  0
-  ret call ui_str 1 utf8 "Mining active / salvage magnet within 220m"
 
 fn gun_name 1 tier int uint do 0  5
   if eq tier 0 1
@@ -1001,66 +1034,118 @@ fn engine_name 1 tier int uint do 0  5
 fn cost_text 3 iron int copper int crystal int uint do 0  1
   ret call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Fe " call ui_show 1 call ui_int 1 iron call ui_str 1 utf8 "  Cu " call ui_show 1 call ui_int 1 copper call ui_str 1 utf8 "  X " call ui_show 1 call ui_int 1 crystal
 
-pub game_ui 1 s record State uint do 3 edits uint text uint props uint 20
+fn tier_icon 4 id uint lines uint current int maximum int uint do 4 marks uint i int stroke uint x int 4
+  set marks lines
+  set i 0
+  while lt i maximum 7
+    set x add 2 mul i 4
+    set stroke call ui_append 2 call ui_array 0 call ui_int 1 x
+    set stroke call ui_append 2 stroke call ui_int 1 23
+    if le i current 1
+      set x add x 2
+    1
+      set x add x 1
+    set stroke call ui_append 2 call ui_append 2 stroke call ui_int 1 x call ui_int 1 23
+    set marks call ui_append 2 marks stroke
+    set i add i 1
+  ret call ui_update 2 id call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "merge_props" call ui_put 3 call ui_obj 0 call ui_str 1 utf8 "icon_lines" marks
+
+pub game_ui 1 s record State uint do 2 edits uint tip uint 26
   set edits call ui_array 0
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "resources" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "FERRITE " call ui_show 1 call ui_int 1 field s ferrite call ui_str 1 utf8 "  /  COPPER " call ui_show 1 call ui_int 1 field s copper
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "crystal" call ui_cat 2 call ui_str 1 utf8 "CRYSTAL " call ui_show 1 call ui_int 1 field s crystal
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "vitals" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Hull " call ui_show 1 call ui_int 1 field s hull call ui_str 1 utf8 "   Shield " call ui_show 1 call ui_int 1 ftoi64 field s shield call ui_str 1 utf8 "   Fuel " call ui_show 1 call ui_int 1 ftoi64 field s energy
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "score" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "SALVAGE " call ui_show 1 call ui_int 1 field s score call ui_str 1 utf8 "   CHAIN x" call ui_show 1 call ui_int 1 field s combo
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "sector" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Sector " call ui_show 1 call ui_int 1 field s gx call ui_str 1 utf8 " : " call ui_show 1 call ui_int 1 field s gy call ui_str 1 utf8 "  /  uncharted space"
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "gun-level" call ui_cat 2 call ui_str 1 utf8 "CURRENT GUN / " call gun_name 1 field s gun
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "engine-level" call ui_cat 2 call ui_str 1 utf8 "CURRENT THRUST / " call engine_name 1 field s thruster
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "armor-level" call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "SHIELDS / tier " call ui_show 1 call ui_int 1 add field s armor 1 call ui_str 1 utf8 " of IV"
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "status" call status_text 1 s
-  set text call ui_cat 2 call ui_str 1 utf8 "Upgrade gun / " call cost_text 3 call gun_cost 2 field s gun 0 call gun_cost 2 field s gun 1 call gun_cost 2 field s gun 2
+  if not field s shop_open 4
+    set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "game-hud" call ui_json 1 utf8 "{\"merge_props\":{\"overlay_width\":46,\"overlay_height\":40}}"
+    set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "open-bay" call ui_json 1 utf8 "{\"style\":{\"height\":40,\"width\":46,\"hidden\":false}}"
+    set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "bay" call ui_json 1 utf8 "{\"style\":{\"layout\":\"column\",\"height\":126,\"padding\":6,\"gap\":4,\"hidden\":true}}"
+    ret edits
+  0
+  set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "game-hud" call ui_json 1 utf8 "{\"merge_props\":{\"overlay_width\":328,\"overlay_height\":126}}"
+  set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "open-bay" call ui_json 1 utf8 "{\"style\":{\"height\":40,\"width\":46,\"hidden\":true}}"
+  set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "bay" call ui_json 1 utf8 "{\"style\":{\"layout\":\"column\",\"height\":126,\"padding\":6,\"gap\":4,\"hidden\":false}}"
+  set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "cargo" call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Fe " call ui_show 1 call ui_int 1 field s ferrite call ui_str 1 utf8 "    Cu " call ui_show 1 call ui_int 1 field s copper call ui_str 1 utf8 "    X " call ui_show 1 call ui_int 1 field s crystal
+  set edits call ui_append 2 edits call tier_icon 4 call ui_str 1 utf8 "buy-gun" call glyph_buy_gun 0 field s gun 5
+  set edits call ui_append 2 edits call tier_icon 4 call ui_str 1 utf8 "buy-engine" call glyph_buy_engine 0 field s thruster 5
+  set edits call ui_append 2 edits call tier_icon 4 call ui_str 1 utf8 "buy-armor" call glyph_buy_armor 0 field s armor 4
+  set tip call ui_cat 2 call ui_cat 2 call gun_name 1 add field s gun 1 call ui_str 1 utf8 "  /  " call cost_text 3 call gun_cost 2 field s gun 0 call gun_cost 2 field s gun 1 call gun_cost 2 field s gun 2
   if le 4 field s gun 1
-    set text call ui_str 1 utf8 "Gun / fully upgraded"
+    set tip call ui_str 1 utf8 "Weapon fully upgraded"
   0
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "buy-gun" text
-  set text call ui_cat 2 call ui_str 1 utf8 "Upgrade thrust / " call cost_text 3 call engine_cost 2 field s thruster 0 call engine_cost 2 field s thruster 1 call engine_cost 2 field s thruster 2
+  set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "buy-gun" tip
+  set tip call ui_cat 2 call ui_cat 2 call engine_name 1 add field s thruster 1 call ui_str 1 utf8 "  /  " call cost_text 3 call engine_cost 2 field s thruster 0 call engine_cost 2 field s thruster 1 call engine_cost 2 field s thruster 2
   if le 4 field s thruster 1
-    set text call ui_str 1 utf8 "Thrusters / fully upgraded"
+    set tip call ui_str 1 utf8 "Thrusters fully upgraded"
   0
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "buy-engine" text
-  set text call ui_cat 2 call ui_str 1 utf8 "Upgrade shield / " call cost_text 3 mul add field s armor 1 18 mul add field s armor 1 8 mul field s armor 4
+  set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "buy-engine" tip
+  set tip call ui_cat 2 call ui_cat 2 call ui_cat 2 call ui_str 1 utf8 "Shield " call ui_show 1 call ui_int 1 add field s armor 2 call ui_str 1 utf8 "  /  " call cost_text 3 mul add field s armor 1 18 mul add field s armor 1 8 mul field s armor 4
   if le 3 field s armor 1
-    set text call ui_str 1 utf8 "Shields / fully upgraded"
+    set tip call ui_str 1 utf8 "Shield fully upgraded"
   0
-  set edits call ui_append 2 edits call text_edit 2 call ui_str 1 utf8 "buy-armor" text
+  set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "buy-armor" tip
+  set tip call ui_json 1 utf8 "{\"text\":\"Pause flight\",\"merge_props\":{\"icon_lines\":[[8,4,8,20],[10,4,10,20],[15,4,15,20],[17,4,17,20]]}}"
+  if field s paused 1
+    set tip call ui_json 1 utf8 "{\"text\":\"Resume flight\",\"merge_props\":{\"icon_lines\":[[7,4,20,12],[20,12,7,20],[7,20,7,4]]}}"
+  0
+  set edits call ui_append 2 edits call ui_update 2 call ui_str 1 utf8 "pause" tip
+  set tip call ui_str 1 utf8 "Survey  /  switch to Rich: bonus ore, harder impacts"
+  if eq field s risk 1 2
+    set tip call ui_str 1 utf8 "Rich  /  return to Survey / Volatile needs weapon II + shield II"
+    if and le 1 field s gun le 1 field s armor 1
+      set tip call ui_str 1 utf8 "Rich  /  enter Volatile for more ore, faster rocks"
+    0
+  0
+  if eq field s risk 2 1
+    set tip call ui_str 1 utf8 "Volatile  /  return to Survey"
+  0
+  set edits call ui_append 2 edits call ui_text_edit 2 call ui_str 1 utf8 "risk" tip
   ret edits
 
-pub render 1 ctx uint uint do 3 items uint branch uint n uint 29
-  set items call ui_array 0
-  set items call ui_append 2 items call ui_style 2 call ui_node 5 call ui_str 1 utf8 "title" call ui_str 1 utf8 "heading" call ui_str 1 utf8 "DRIFTER / RIG" call ui_json 1 utf8 "{\"appearance\":{\"font_size\":20}}" call ui_array 0 call ui_json 1 utf8 "{\"height\":40}"
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "vitals" call ui_str 1 utf8 "Hull 100   Shield 50   Fuel 100"
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "resources" call ui_str 1 utf8 "FERRITE 0 / COPPER 0"
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "score" call ui_str 1 utf8 "SALVAGE 0 / CHAIN x0"
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "sector" call ui_str 1 utf8 "Sector 0 : 0 / uncharted space"
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "status" call ui_str 1 utf8 "Mining active / salvage magnet within 220m"
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "crystal" call ui_str 1 utf8 "CRYSTAL 0"
-  set branch call ui_array 0
-  set branch call ui_append 2 branch call branch_heading 2 call ui_str 1 utf8 "gun-level" call ui_str 1 utf8 "CURRENT GUN / I Mining pulse"
-  set branch call ui_append 2 branch call hud_label 2 call ui_str 1 utf8 "gun-tree" call ui_str 1 utf8 "I Pulse > II Twin > III Scatter"
-  set branch call ui_append 2 branch call hud_label 2 call ui_str 1 utf8 "gun-tree2" call ui_str 1 utf8 "III > IV Rail prism > V Nova fan"
-  set branch call ui_append 2 branch call ui_button 3 call ui_str 1 utf8 "buy-gun" call ui_str 1 utf8 "NEXT GUN / Fe 10 Cu 4 X 0" call ui_str 1 utf8 "buy_gun"
-  set items call ui_append 2 items call branch_card 2 call ui_str 1 utf8 "gun-branch" branch
-  set branch call ui_array 0
-  set branch call ui_append 2 branch call branch_heading 2 call ui_str 1 utf8 "engine-level" call ui_str 1 utf8 "CURRENT THRUST / I Drift"
-  set branch call ui_append 2 branch call hud_label 2 call ui_str 1 utf8 "engine-tree" call ui_str 1 utf8 "I Drift > II Impulse > III Ion"
-  set branch call ui_append 2 branch call hud_label 2 call ui_str 1 utf8 "engine-tree2" call ui_str 1 utf8 "III > IV Arc > V Warp"
-  set branch call ui_append 2 branch call ui_button 3 call ui_str 1 utf8 "buy-engine" call ui_str 1 utf8 "NEXT THRUST / Fe 8 Cu 3 X 0" call ui_str 1 utf8 "buy_engine"
-  set items call ui_append 2 items call branch_card 2 call ui_str 1 utf8 "engine-branch" branch
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "armor-level" call ui_str 1 utf8 "SHIELDS / tier I of IV"
-  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "buy-armor" call ui_str 1 utf8 "Upgrade shield / Fe 18 Cu 8 X 0" call ui_str 1 utf8 "buy_armor"
-  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "repair" call ui_str 1 utf8 "Repair hull / Fe 6 Cu 2" call ui_str 1 utf8 "repair"
-  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "pause" call ui_str 1 utf8 "Pause / resume flight" call ui_str 1 utf8 "pause"
-  set items call ui_append 2 items call ui_button 3 call ui_str 1 utf8 "restart" call ui_str 1 utf8 "Restart / new flight" call ui_str 1 utf8 "restart"
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "controller" call ui_str 1 utf8 "PAD: left thrust / right aim / RT fire"
-  set items call ui_append 2 items call hud_label 2 call ui_str 1 utf8 "controller2" call ui_str 1 utf8 "B boost / LT brake / dpad+A upgrades"
-  set n call ui_style 2 call ui_column 2 call ui_str 1 utf8 "rig" items call ui_json 1 utf8 "{\"gap\":5,\"padding\":12}"
-  ret call ui_style 2 call ui_node 5 call ui_str 1 utf8 "game-hud" call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_json 1 utf8 "{\"windowTitle\":\"DRIFTER / Fracture Field\",\"theme\":\"nebula\",\"overlay_width\":300,\"appearance\":{\"font_size\":12}}" call ui_append 2 call ui_array 0 n call ui_json 1 utf8 "{\"layout\":\"column\",\"gap\":4,\"padding\":4}"
+fn glyph_open_bay 0 uint ret call ui_json 1 utf8 "[[3,8,12,3],[12,3,21,8],[21,8,21,16],[21,16,12,21],[12,21,3,16],[3,16,3,8],[6,10,12,14],[12,14,18,10],[12,14,12,18]]"
 
-pub game_action 2 state record State context uint record State do 2 s record State hook uint 9
+fn glyph_buy_gun 0 uint ret call ui_json 1 utf8 "[[4,18,10,12],[7,20,13,14],[8,11,15,4],[12,15,19,8],[15,4,19,8],[7,10,14,17],[16,3,20,7],[20,3,22,1]]"
+
+fn glyph_buy_engine 0 uint ret call ui_json 1 utf8 "[[8,7,12,2],[12,2,16,7],[16,7,17,14],[17,14,7,14],[7,14,8,7],[9,17,8,21],[12,17,12,23],[15,17,16,21]]"
+
+fn glyph_buy_armor 0 uint ret call ui_json 1 utf8 "[[12,2,20,5],[20,5,19,14],[19,14,12,21],[12,21,5,14],[5,14,4,5],[4,5,12,2],[8,11,11,14],[11,14,16,8]]"
+
+fn glyph_repair 0 uint ret call ui_json 1 utf8 "[[4,6,8,3],[8,3,8,8],[8,8,12,9],[12,9,15,6],[15,6,14,12],[14,12,20,18],[20,18,17,21],[17,21,10,14],[10,14,5,13],[5,13,4,6]]"
+
+fn glyph_close_bay 0 uint ret call ui_json 1 utf8 "[[4,12,15,12],[4,12,10,6],[4,12,10,18],[15,12,19,8],[19,8,19,4]]"
+
+fn glyph_risk 0 uint ret call ui_json 1 utf8 "[[12,2,22,20],[22,20,2,20],[2,20,12,2],[12,8,12,14],[12,16,12,17]]"
+
+fn glyph_pause 0 uint ret call ui_json 1 utf8 "[[8,4,8,20],[10,4,10,20],[15,4,15,20],[17,4,17,20]]"
+
+fn glyph_restart 0 uint ret call ui_json 1 utf8 "[[4,10,7,5],[7,5,15,4],[15,4,20,9],[20,9,20,15],[20,15,15,20],[15,20,7,19],[7,19,4,16],[3,4,3,10],[3,10,9,10]]"
+
+pub render 1 ctx uint uint do 4 items uint deck uint row uint n uint 27
+  set items call ui_array 0
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "open-bay" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Equipment bay  /  E" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#8fd7ff\",\"radius\":7},\"shortcut\":\"e\",\"gamepad_shortcut\":\"start\"}" call ui_str 1 utf8 "icon_lines" call glyph_open_bay 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "toggle_shop" call ui_json 1 utf8 "{\"height\":40,\"width\":46}"
+  set items call ui_append 2 items n
+  set deck call ui_array 0
+  set deck call ui_append 2 deck call ui_json 1 utf8 "{\"node\":{\"id\":\"cargo\",\"kind\":\"text\",\"text\":\"Cargo\",\"style\":{\"height\":22}}}"
+  set row call ui_array 0
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "buy-gun" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Upgrade weapon" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#8fd7ff\",\"radius\":7}}" call ui_str 1 utf8 "icon_lines" call glyph_buy_gun 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "buy_gun" call ui_json 1 utf8 "{\"height\":40}"
+  set row call ui_append 2 row n
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "buy-engine" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Upgrade thrusters" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#ffb16e\",\"radius\":7}}" call ui_str 1 utf8 "icon_lines" call glyph_buy_engine 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "buy_engine" call ui_json 1 utf8 "{\"height\":40}"
+  set row call ui_append 2 row n
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "buy-armor" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Upgrade shield" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#ab9bff\",\"radius\":7}}" call ui_str 1 utf8 "icon_lines" call glyph_buy_armor 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "buy_armor" call ui_json 1 utf8 "{\"height\":40}"
+  set row call ui_append 2 row n
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "repair" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Repair hull / Fe 6  Cu 2" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#8fd7ff\",\"radius\":7}}" call ui_str 1 utf8 "icon_lines" call glyph_repair 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "repair" call ui_json 1 utf8 "{\"height\":40}"
+  set row call ui_append 2 row n
+  set deck call ui_append 2 deck call ui_style 2 call ui_node 5 call ui_str 1 utf8 "equipment" call ui_str 1 utf8 "row" call ui_str 1 utf8 "" call ui_obj 0 row call ui_json 1 utf8 "{\"layout\":\"strip\",\"height\":40,\"gap\":4}"
+  set row call ui_array 0
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "close-bay" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Return to flight" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#8fd7ff\",\"radius\":7},\"shortcut\":\"e\",\"gamepad_shortcut\":\"start\"}" call ui_str 1 utf8 "icon_lines" call glyph_close_bay 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "toggle_shop" call ui_json 1 utf8 "{\"height\":40}"
+  set row call ui_append 2 row n
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "risk" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Mining intensity" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#ffb16e\",\"radius\":7}}" call ui_str 1 utf8 "icon_lines" call glyph_risk 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "risk" call ui_json 1 utf8 "{\"height\":40}"
+  set row call ui_append 2 row n
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "pause" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Pause or resume" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#8fd7ff\",\"radius\":7}}" call ui_str 1 utf8 "icon_lines" call glyph_pause 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "pause" call ui_json 1 utf8 "{\"height\":40}"
+  set row call ui_append 2 row n
+  set n call ui_style 2 call ui_on 3 call ui_node 5 call ui_str 1 utf8 "restart" call ui_str 1 utf8 "button" call ui_str 1 utf8 "Start a new flight" call ui_put 3 call ui_json 1 utf8 "{\"variant\":\"outline\",\"appearance\":{\"surface\":\"#131b30\",\"border\":\"#465270\",\"accent\":\"#8fd7ff\",\"radius\":7}}" call ui_str 1 utf8 "icon_lines" call glyph_restart 0 call ui_array 0 call ui_str 1 utf8 "click" call ui_str 1 utf8 "restart" call ui_json 1 utf8 "{\"height\":40}"
+  set row call ui_append 2 row n
+  set deck call ui_append 2 deck call ui_style 2 call ui_node 5 call ui_str 1 utf8 "flight" call ui_str 1 utf8 "row" call ui_str 1 utf8 "" call ui_obj 0 row call ui_json 1 utf8 "{\"layout\":\"strip\",\"height\":40,\"gap\":4}"
+  set items call ui_append 2 items call ui_style 2 call ui_node 5 call ui_str 1 utf8 "bay" call ui_str 1 utf8 "column" call ui_str 1 utf8 "" call ui_json 1 utf8 "{\"appearance\":{\"surface\":\"#101626\",\"foreground\":\"#d0ddee\",\"font_size\":14}}" deck call ui_json 1 utf8 "{\"layout\":\"column\",\"height\":126,\"padding\":6,\"gap\":4,\"hidden\":true}"
+  ret call ui_style 2 call ui_node 5 call ui_str 1 utf8 "game-hud" call ui_str 1 utf8 "container" call ui_str 1 utf8 "" call ui_json 1 utf8 "{\"windowTitle\":\"DRIFTER / Fracture Field\",\"theme\":\"nebula\",\"overlay_mode\":\"floating\",\"overlay_width\":46,\"overlay_height\":40}" items call ui_json 1 utf8 "{\"layout\":\"column\"}"
+
+pub game_action 2 state record State context uint record State do 2 s record State hook uint 11
   set s state
   set hook call ui_get 2 context call ui_str 1 utf8 "hook"
   if call ui_same 2 hook call ui_str 1 utf8 "buy_gun" 1
@@ -1077,6 +1162,12 @@ pub game_action 2 state record State context uint record State do 2 s record Sta
   0
   if call ui_same 2 hook call ui_str 1 utf8 "pause" 1
     put s paused not field s paused
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "toggle_shop" 1
+    put s shop_open not field s shop_open
+  0
+  if call ui_same 2 hook call ui_str 1 utf8 "risk" 1
+    ret call hud_touch 2 state call change_risk 1 s
   0
   if call ui_same 2 hook call ui_str 1 utf8 "restart" 1
     ret call game_init 0
@@ -2135,3 +2226,480 @@ pub game_test_peak_pools 0 bool do 8 s record State old list record Rock kept li
   put s invulnerable 1f
   set s call game_step 2 s controls
   ret and eq call live_count 1 s 72 and eq field s shot_count 72 and eq field s drop_count 96 eq field s spark_count 64
+
+fn change_risk 1 state record State record State do 1 s record State 6
+  set s state
+  if and eq field s risk 1 or lt field s gun 1 lt field s armor 1 4
+    put s risk 0
+    put s message 6
+    put s feedback 3f
+    ret s
+  0
+  put s risk call modulo 2 add field s risk 1 3
+  put s message 3
+  put s feedback 3f
+  ret s
+
+fn mining_bonus 2 state record State target record Rock record State do 1 s record State 5
+  set s state
+  if le field s risk 0 1
+    ret s
+  0
+  set s call add_drop 5 s field target x field target y 0 mul field s risk 2
+  set s call add_drop 5 s field target x field target y 1 field s risk
+  ret call add_drop 5 s field target x field target y 2 field s risk
+
+fn influx_interval 1 risk int float do 0  1
+  ret sub 6f mul i64tof risk 1.25f
+
+fn rock_in_view 4 state record State controls record Input r record Rock margin float bool do 1 scale float 2
+  set scale call view_scale 1 controls
+  ret and le abs sub field r x field state cam_x add div field controls width mul 2f scale add field r radius margin le abs sub field r y field state cam_y add div field controls height mul 2f scale add field r radius margin
+
+fn tree_candidate 5 state record State controls record Input gx int gy int tree int bool do 3 old list record Rock r record Rock seen int 4
+  set old field state rocks
+  set seen 0
+  while not empty old 3
+    set r last old
+    pop old
+    if and eq field r gx gx and eq field r gy gy eq div field r slot 7 tree 3
+      set seen add seen 1
+      if and lt 0 field r hp or call rock_in_view 4 state controls r 180f call arriving_rock 3 state controls r 1
+        ret false
+      0
+      if lt field r hp 0 1
+        ret false
+      0
+    0
+  ret eq seen 7
+
+fn inbound_tree 6 state record State controls record Input gx int gy int tree int serial int record State do 19 s record State old list record Rock kept list record Rock r record Rock seed int base int side int branch int mode int stage int active bool scale float half_w float half_h float offset float speed float target_x float target_y float v record Vec2 14
+  set s state
+  set base call hash 1 add add mul call modulo 2 gx 100003 9176 mul call modulo 2 gy 100019 6271 mul add serial 1 3547
+  set scale call view_scale 1 controls
+  set half_w div field controls width mul 2f scale
+  set half_h div field controls height mul 2f scale
+  set side call modulo 2 base 4
+  if lt 900f half_w 1
+    set side add 2 rem side 2
+  0
+  if lt 900f half_h 1
+    set side rem side 2
+  0
+  set mode call modulo 2 serial 3
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 4
+    set r last old
+    pop old
+    if and eq field r gx gx and eq field r gy gy eq div field r slot 7 tree 19
+      set branch rem field r slot 7
+      set seed call hash 1 add base mul add branch 1 3719
+      set stage 2
+      set active eq branch 0
+      set offset 0f
+      if eq mode 1 4
+        set stage 1
+        set active or eq branch 1 eq branch 2
+        set offset -60f
+        if eq branch 2 1
+          set offset 60f
+        0
+      0
+      if eq mode 2 3
+        set stage 0
+        set active le 3 branch
+        set offset sub mul i64tof sub branch 3 64f 96f
+      0
+      set r new Rock 14 0f 0f add 46f i64tof call modulo 2 seed 15 0 call modulo 2 call hash 1 seed 3 gx gy seed 0f 0f 0f stage field r slot 0.8f
+      if eq stage 1 1
+        put r radius mul field r radius 0.6f
+      0
+      if eq stage 0 1
+        put r radius mul field r radius 0.36f
+      0
+      put r x add field s cam_x offset
+      put r y add field s cam_y offset
+      if lt side 2 3
+        put r x sub field s cam_x add half_w 180f
+        if eq side 1 1
+          put r x add field s cam_x add half_w 180f
+        0
+        put r y add field s cam_y add offset sub i64tof call modulo 2 base 241 120f
+      3
+        put r y sub field s cam_y add half_h 180f
+        if eq side 3 1
+          put r y add field s cam_y add half_h 180f
+        0
+        put r x add field s cam_x add offset sub i64tof call modulo 2 base 241 120f
+      if lt call distance2 2 sub field r x field s x sub field r y field s y 102400f 2
+        put r x add field r x mul sub field r x field s cam_x 0.6f
+        put r y add field r y mul sub field r y field s cam_y 0.6f
+      0
+      set target_x add field s cam_x div sub i64tof call modulo 2 seed 321 160f add 1f i64tof field s risk
+      set target_y add field s cam_y div sub i64tof call modulo 2 call hash 1 seed 321 160f add 1f i64tof field s risk
+      set v call normalize 2 sub target_x field r x sub target_y field r y
+      set speed add add 55f mul i64tof field s risk 20f i64tof call modulo 2 seed 26
+      if active 3
+        put r hp 1
+        put r vx mul field v x speed
+        put r vy mul field v y speed
+      0
+    0
+    push kept r
+  put s rocks kept
+  ret s
+
+fn replenish 2 state record State controls record Input record State do 6 s record State attempt int group int gx int gy int tree int 5
+  set s state
+  set attempt 0
+  while lt attempt 18 6
+    set group call modulo 2 add field s influx_serial attempt 18
+    set gx add field s gx sub rem div group 2 3 1
+    set gy add field s gy sub div group 6 1
+    set tree rem group 2
+    if call tree_candidate 5 s controls gx gy tree 5
+      set s call inbound_tree 6 s controls gx gy tree field s influx_serial
+      put s influx_serial add field s influx_serial 1
+      put s influx call influx_interval 1 field s risk
+      if lt call visible_rocks 2 s controls 7 1
+        put s influx call supply_gap 1 field s risk
+      0
+      ret s
+    0
+    set attempt add attempt 1
+  put s influx 0.5f
+  ret s
+
+fn depleted_field 1 state record State record State do 4 s record State old list record Rock kept list record Rock r record Rock 6
+  set s state
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 4
+    set r last old
+    pop old
+    put r hp 0
+    push kept r
+  put s rocks kept
+  ret s
+
+fn rock_slots 1 state record State int do 2 old list record Rock count int 4
+  set old field state rocks
+  set count 0
+  while not empty old 2
+    pop old
+    set count add count 1
+  ret count
+
+fn inbound_cycles 2 width float height float bool do 7 s record State controls record Input old list record Rock r record Rock cycle int seen int expected int 5
+  set s call depleted_field 1 call game_init 0
+  set controls new Input 21 0.016666668f width height 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  set cycle 0
+  while lt cycle 9 16
+    put s influx 0f
+    set s call game_step 2 s controls
+    if or not eq field s influx_serial add cycle 1 not eq call rock_slots 1 s 126 1
+      ret false
+    0
+    set expected 1
+    if eq rem cycle 3 1 1
+      set expected 2
+    0
+    if eq rem cycle 3 2 1
+      set expected 4
+    0
+    if not eq call live_count 1 s expected 1
+      ret false
+    0
+    set old field s rocks
+    while not empty old 3
+      set r last old
+      pop old
+      if lt 0 field r hp 3
+        if call rock_in_view 4 s controls r 0f 1
+          ret false
+        0
+        if le sub 0f add mul sub field r x field s cam_x field r vx mul sub field r y field s cam_y field r vy 0f 1
+          ret false
+        0
+        if lt call distance2 2 sub field r x field s x sub field r y field s y 102400f 1
+          ret false
+        0
+      0
+    set s call move_rocks 2 s 4f
+    set old field s rocks
+    set seen 0
+    while not empty old 3
+      set r last old
+      pop old
+      if and lt 0 field r hp call rock_in_view 4 s controls r 0f 1
+        set seen add seen 1
+      0
+    if not eq seen expected 1
+      ret false
+    0
+    set s call depleted_field 1 s
+    set cycle add cycle 1
+  ret and eq field s score 0 and eq field s ferrite 0 and eq field s copper 0 eq field s crystal 0
+
+pub game_test_inbound_landscape 0 bool do 0 1
+  ret call inbound_cycles 2 1400f 900f
+
+pub game_test_inbound_portrait 0 bool do 0 1
+  ret call inbound_cycles 2 900f 1400f
+
+pub game_test_inbound_ultrawide 0 bool do 0 1
+  ret call inbound_cycles 2 3440f 1440f
+
+pub game_test_inbound_small 0 bool do 0 1
+  ret call inbound_cycles 2 640f 360f
+
+pub game_test_inbound_orphan_recycling 0 bool do 6 s record State t record State old list record Rock kept list record Rock r record Rock controls record Input 10
+  set s call game_init 0
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 5
+    set r last old
+    pop old
+    put r hp 0
+    if eq rem field r slot 7 3 6
+      put r hp 1
+      put r x 1300f
+      put r y 1300f
+      put r stage 0
+      put r vx 40f
+      put r vy 40f
+    0
+    push kept r
+  put s rocks kept
+  set controls new Input 21 0.016666668f 1400f 900f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  set t call replenish 2 s controls
+  if or not eq field t influx_serial 1 not eq call live_count 1 t 18 1
+    ret false
+  0
+  set s call replenish 2 s controls
+  ret and eq call rock_slots 1 t 126 and eq field t influx_serial field s influx_serial eq call live_count 1 t call live_count 1 s
+
+pub game_test_inbound_visible_guard 0 bool do 5 s record State old list record Rock kept list record Rock r record Rock controls record Input 8
+  set s call game_init 0
+  set old field s rocks
+  set kept list record Rock 0
+  while not empty old 5
+    set r last old
+    pop old
+    put r hp 0
+    if eq rem field r slot 7 3 4
+      put r hp 1
+      put r x 0f
+      put r y 0f
+      put r stage 0
+    0
+    push kept r
+  put s rocks kept
+  set controls new Input 21 0.016666668f 1400f 900f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  set s call replenish 2 s controls
+  ret and eq field s influx_serial 0 and eq field s influx 0.5f eq call live_count 1 s 18
+
+pub game_test_risk_reward_and_autonomy 0 bool do 4 s record State c record Cargo risk int expected int 3
+  set risk 0
+  while le risk 2 14
+    set s call pair_fixture 2 0 0f
+    put s risk risk
+    put s shots list record Shot 1 new Shot 6 200f 0f 24000f 0f 1f 1
+    put s shot_count 1
+    set s call hit_shots 2 s 0.016666668f
+    set c call loot_totals 1 s
+    if or not eq field c iron add 5 mul risk 2 or not eq field c copper add 3 risk not eq field c crystal add 2 risk 1
+      ret false
+    0
+    if not eq field s score 30 1
+      ret false
+    0
+    set s call pair_fixture 2 0 0f
+    put s risk risk
+    set s call collide_rocks 1 s
+    set c call loot_totals 1 s
+    if or not eq field c iron 10 or not eq field c copper 6 or not eq field c crystal 4 not eq field s score 0 1
+      ret false
+    0
+    set risk add risk 1
+  ret true
+
+pub game_test_risk_damage 0 bool do 5 s record State r record Rock controls record Input risk int expected int 3
+  set risk 0
+  while le risk 2 14
+    set s call depleted_field 1 call game_init 0
+    set r last field s rocks
+    put r hp 1
+    put r radius 10f
+    put r x 0f
+    put r y 0f
+    put r grace 0f
+    put s rocks list record Rock 1 r
+    put s shield 0f
+    put s risk risk
+    set s call collide 2 s 0f
+    set expected sub 82 mul risk 11
+    if not eq field s hull expected 1
+      ret false
+    0
+    set risk add risk 1
+  ret true
+
+pub game_test_risk_gate_and_progression 0 bool do 2 s record State t record State 16
+  set s call game_init 0
+  set s call change_risk 1 s
+  if not eq field s risk 1 1
+    ret false
+  0
+  set s call change_risk 1 s
+  if or not eq field s risk 0 not eq field s message 6 1
+    ret false
+  0
+  put s ferrite 28
+  put s copper 12
+  set s call purchase 2 s 1
+  set s call purchase 2 s 3
+  if or not eq field s gun 1 or not eq field s armor 1 or not eq field s ferrite 0 not eq field s copper 0 1
+    ret false
+  0
+  if not eq field s shield 70f 1
+    ret false
+  0
+  set s call change_risk 1 s
+  set t call change_risk 1 s
+  if or not eq field t risk 2 not eq field t message 3 1
+    ret false
+  0
+  set t call change_risk 1 t
+  ret and eq field t risk 0 and lt call influx_interval 1 2 call influx_interval 1 1 lt call influx_interval 1 1 call influx_interval 1 0
+
+pub game_test_feedback_lifecycle 0 bool do 4 s record State t record State controls record Input context uint 14
+  set s call game_init 0
+  set s call purchase 2 s 1
+  if or not eq field s message 1 not eq field s feedback 3f 1
+    ret false
+  0
+  put s paused true
+  put s feedback 0.01f
+  set controls new Input 21 0.016666668f 1400f 900f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  set t call game_step 2 s controls
+  if or not eq field t message 0 or not eq field t feedback 0f not eq field t time field s time 1
+    ret false
+  0
+  set context call ui_json 1 utf8 "{\"hook\":\"toggle_shop\"}"
+  set t call game_action 2 t context
+  if not field t shop_open 1
+    ret false
+  0
+  set t call game_action 2 t context
+  if field t shop_open 1
+    ret false
+  0
+  ret true
+
+fn arriving_rock 3 state record State controls record Input r record Rock bool do 1 scale float 2
+  set scale call view_scale 1 controls
+  ret and lt add mul sub field r x field state cam_x field r vx mul sub field r y field state cam_y field r vy 0f and le abs sub field r x field state cam_x add div field controls width mul 2f scale add add field r radius 180f mul abs field r vx 6f le abs sub field r y field state cam_y add div field controls height mul 2f scale add add field r radius 180f mul abs field r vy 6f
+
+fn supply_gap 1 risk int float do 0 1
+  ret sub 2.5f mul i64tof risk 0.5f
+
+fn visible_rocks 2 state record State controls record Input int do 3 old list record Rock r record Rock count int 4
+  set old field state rocks
+  set count 0
+  while not empty old 3
+    set r last old
+    pop old
+    if and lt 0 field r hp call rock_in_view 4 state controls r 0f 1
+      set count add count 1
+    0
+  ret count
+
+pub game_test_inbound_determinism 0 bool do 7 s record State t record State old list record Rock other list record Rock r record Rock q record Rock controls record Input 11
+  set s call depleted_field 1 call game_init 0
+  set t call depleted_field 1 call game_init 0
+  set controls new Input 21 0.016666668f 1400f 900f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  set s call replenish 2 s controls
+  set t call replenish 2 t controls
+  set s call move_rocks 2 s 4f
+  set t call move_rocks 2 t 4f
+  set old field s rocks
+  set other field t rocks
+  while not empty old 6
+    set r last old
+    set q last other
+    pop old
+    pop other
+    if or not call same_rock 2 r q or not eq field r seed field q seed or not eq field r hp field q hp or not eq field r x field q x not eq field r y field q y 1
+      ret false
+    0
+    if or not eq field r vx field q vx or not eq field r vy field q vy or not eq field r radius field q radius not eq field r stage field q stage 1
+      ret false
+    0
+  ret and eq field s influx_serial field t influx_serial empty other
+
+pub game_test_arrival_recycling_guard 0 bool do 5 s record State old list record Rock r record Rock controls record Input candidate bool 19
+  set s call depleted_field 1 call game_init 0
+  set old field s rocks
+  set r last old
+  pop old
+  put r hp 1
+  put r radius 20f
+  put r x 1200f
+  put r y 0f
+  put r vx -80f
+  put r vy 0f
+  push old r
+  put s rocks old
+  set controls new Input 21 0.016666668f 1400f 900f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  if call tree_candidate 5 s controls field r gx field r gy div field r slot 7 1
+    ret false
+  0
+  pop old
+  put r vx 80f
+  push old r
+  put s rocks old
+  ret call tree_candidate 5 s controls field r gx field r gy div field r slot 7
+
+pub game_test_supply_pacing 0 bool do 3 s record State t record State controls record Input 9
+  set s call depleted_field 1 call game_init 0
+  put s ticks 59
+  put s influx 6f
+  set controls new Input 21 0.016666668f 1400f 900f 0f 0f 0f 0f 0f 0f false false false false false false false false false false false false
+  set t call game_step 2 s controls
+  if or not eq field t influx call supply_gap 1 0 not eq field t influx_serial 0 1
+    ret false
+  0
+  put t influx 0.01f
+  set s call game_step 2 t controls
+  ret and eq field s influx_serial 1 and eq call rock_slots 1 s 126 eq field s influx call supply_gap 1 0
+
+pub game_test_risk_bonus_full_cargo 0 bool do 3 s record State c record Cargo i int 9
+  set s call pair_fixture 2 0 0f
+  put s risk 2
+  set i 0
+  while lt i 96 2
+    set s call add_drop 5 s 500f 300f 0 1
+    set i add i 1
+  put s shots list record Shot 1 new Shot 6 200f 0f 24000f 0f 1f 1
+  put s shot_count 1
+  set s call hit_shots 2 s 0.016666668f
+  set c call loot_totals 1 s
+  ret and eq field s drop_count 96 and eq field c iron 105 and eq field c copper 5 eq field c crystal 4
+
+pub game_test_bay_projection 0 bool do 2 before record State after record State 12
+  set before call game_init 0
+  put before shop_open true
+  set after before
+  put after shield 4f
+  put after energy 1f
+  put after gx 1
+  put after message 1
+  set after call hud_touch 2 before after
+  if not eq call game_ui_key 1 before call game_ui_key 1 after 1
+    ret false
+  0
+  put after ferrite 10
+  set after call hud_touch 2 before after
+  ret not eq call game_ui_key 1 before call game_ui_key 1 after

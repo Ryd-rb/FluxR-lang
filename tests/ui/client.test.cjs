@@ -332,6 +332,20 @@ async function harness(initial) {
   };
 }
 
+test("icon-only controls retain their accessible name, hint and activation", async () => {
+  const h = await harness(frame({ bay: node("bay", "button", "Equipment", {
+    icon_lines: [[2, 2, 18, 18]]
+  }, {click: "open"}) }));
+  const control = h.control("bay");
+  assert.equal(control.getAttribute("aria-label"), "Equipment");
+  assert.equal(control.title, "Equipment");
+  assert.equal(control.textContent, "");
+  control.click();
+  await flush();
+  await flush();
+  assert.equal(h.posts[0].id, "bay");
+});
+
 test("native labelled button and checkbox activation carry retained revision, ID, event and value", async () => {
   const h = await harness(frame({
     save: node("save", "button", "Save", {}, {

@@ -22,10 +22,13 @@ cargo run --release --features ui-native --bin fluxr-cli -- play2d examples/game
 
 The running application prints its local browser HUD and MCP endpoint. Those
 surfaces share the native game's authoritative inventory and purchase rules.
-Use the sidebar buttons to buy upgrades, repair, pause or restart. Small windows
-can scroll the sidebar. Each gun and thruster card shows the full progression,
-current equipment and the next upgrade's material cost. Earlier tiers are the
-prerequisites for later ones; a click purchases exactly one tier.
+Fly in the full native window. Three upper-left gauges show hull, shield and
+boost. The bars beside the three mineral shapes indicate the first 24 ferrite,
+14 copper and 8 crystal in the hold. Open the equipment bay for exact totals.
+The bottom-center hexagon, **E**, or controller **Start** opens and closes it.
+The top row buys a weapon, thrusters, shield or hull repair. The lower row
+returns to flight, changes mining intensity, pauses or restarts. Hover or focus
+an icon for the next tier and its price. The bay stays live while you fly.
 
 ## Play
 
@@ -42,8 +45,7 @@ Only player-shot small-rock explosions advance score and chain; autonomous
 collisions still create loot.
 
 The starting sector contains one large asteroid, one medium asteroid, and two
-small ones. Fly into neighboring sectors without firing to watch other rocks
-collide. Each sector's seed sets its mix of sizes and its crossing paths.
+small ones. Watch for crossing paths as fresh traffic enters the current sector. Each sector's seed sets its mix of sizes and its crossing paths.
 Some rocks drift past the group. Others approach from different directions
 and reach the same part of the field at different times. Their actual positions
 and radii decide whether they hit.
@@ -63,16 +65,35 @@ fresh flight with no inventory or upgrades.
 | --- | --- | --- |
 | Thrust | WASD or arrow keys | Left stick |
 | Aim | Move mouse over the play area | Right stick |
-| Fire | Left mouse or Space | Right trigger; A when sidebar has no focus |
+| Fire | Left mouse or Space | Right trigger or A when the bay has no focus |
 | Boost | Shift while thrusting | B while thrusting |
 | Brake | Release thrust and coast | Left trigger |
-| Select sidebar controls | Mouse; Tab then Enter | D-pad up/down, A to activate |
-| Restart after ship loss | Sidebar Restart | B or sidebar Restart |
+| Open or close equipment | E or click the bay icon | Start |
+| Select equipment | Hover or Tab, then click or Enter | D-pad up/down, A |
+| Restart after ship loss | Restart in the bay | B or Restart in the bay |
 
 Mouse movement and right-stick input select the active aiming device. Diagonal
 thrust is normalized. The source checks controller input through the same
 typed input record as keyboard/mouse; no physical controller qualification is
 claimed by the headless checks.
+
+## Mining intensity
+
+Select the triangle in the bay to cycle mining intensity. Extra materials come
+from shooting a smallest fragment and collecting its cargo. Natural collisions
+release ordinary cargo. Stronger incoming traffic and harder impacts put the
+ship and the cost of repairs at risk.
+
+| Setting | Bonus per player-mined fragment (Fe / Cu / crystal) | Impact before shielding |
+| --- | --- | ---: |
+| Survey | 0 / 0 / 0 | 18 |
+| Rich | 2 / 1 / 1 | 29 |
+| Volatile | 4 / 2 / 2 | 40 |
+
+Rich is available on a fresh ship. Buy the twin pulse and the first shield upgrade
+to unlock Volatile, for a combined 28 ferrite and 12 copper. Cycling from Rich
+before unlocking Volatile returns to Survey. Orange triangles at the upper right
+indicate the active risk level.
 
 ## Upgrade branches
 
@@ -116,9 +137,13 @@ two sets of seven slots. Each set can start with one large rock or with smaller
 rocks occupying some of its descendant slots. The nine loaded sectors share a
 fixed total of 126 slots and can have at most 72 live rocks. Every active large
 or medium rock already has room for its fragments. There
-are at most 72 shots, 96 material drops and 64 sparks. Destroyed parents and
-leaves remain tombstones while their source sector stays loaded, so mining
-does not immediately respawn them.
+are at most 72 shots, 96 material drops and 64 sparks. Fully mined trees free
+their slots for new inbound traffic. A replacement spawns beyond the camera
+edge on an inward trajectory. The supply also reuses whole trees that have
+drifted away, preserving visible rocks and approaching traffic. The same
+sector can support continued mining and collisions for a stationary ship.
+Existing cargo keeps its position and lifetime when the slots are reused.
+
 Crossing a sector boundary rebases the ship, camera and active objects into
 nearby coordinates. Integer sector coordinates identify the surrounding world;
 there is no growing visited-sector cache. Rocks drift straight across interior
@@ -156,6 +181,7 @@ edits. Named checked test helpers cover:
 - The zero-input opening, autonomous contacts away from the origin, the mix
   of sizes and drift speeds, and deterministic clockwise and counterclockwise
   rotation.
+- Stationary replenishment, viewport entry, slot reuse, risk selection, exact yields and damage.
 - Keyboard thrust, stick and mouse aim, boost fuel, pause, and checked UI hooks.
 - The HUD revision changing only when its displayed state changes.
 

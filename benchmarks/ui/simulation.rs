@@ -24,7 +24,8 @@ fn measure(label: &str, source: &str, frames: usize, active: bool) -> Result<(),
         app.step_game(input)?;
         let step = start.elapsed().as_nanos();
         let start = Instant::now();
-        let commands = app.draw_game(input)?;
+        // Present halfway between ticks, as on a 120 Hz display.
+        let commands = app.draw_game_at(input, 0.5 / 60.0)?;
         black_box(&commands);
         let draw = start.elapsed().as_nanos();
         if i >= warmup {

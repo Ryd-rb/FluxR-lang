@@ -197,11 +197,16 @@ impl Shape {
         }
     }
 }
-fn shapes(value: &Vm) -> Result<Vec<Shape>> {
+fn decode_shapes(value: &Vm, out: &mut Vec<Shape>) -> Result<()> {
     let Vm::List(list) = value else {
         bail!("game_draw must return a draw list")
     };
-    list.iter().map(Shape::decode).collect()
+    out.clear();
+    out.reserve(list.len());
+    for value in list.iter() {
+        out.push(Shape::decode(value)?);
+    }
+    Ok(())
 }
 
 pub fn check(args: &[String]) -> Result<()> {
@@ -219,7 +224,8 @@ pub fn check(args: &[String]) -> Result<()> {
         ..Default::default()
     };
     ui.step_game(input)?;
-    let cmds = shapes(&ui.draw_game(input)?)?;
+    let mut cmds = Vec::new();
+    decode_shapes(&ui.draw_game(input)?, &mut cmds)?;
     println!(
         "Checked 2D application: {checks} checked tests; {} draw commands; HUD revision {}",
         cmds.len(),
@@ -264,6 +270,38 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// A floating HUD keeps the full world viewport and anchors its retained tree
+/// above the lower edge. Unoccupied space passes pointer input to the world.
+fn viewports(
+    props: &serde_json::Map<String, Value>,
+    width: f32,
+    height: f32,
+) -> (Bounds, Bounds, bool) {
+    let (width, height) = (width.max(1.0), height.max(1.0));
+    let dimension = |name: &str, fallback: f32| {
+        props
+            .get(name)
+            .and_then(Value::as_f64)
+            .map_or(fallback, |v| v as f32)
+    };
+    if props.get("overlay_mode").and_then(Value::as_str) == Some("floating") {
+        let w = dimension("overlay_width", 320.0).clamp(0.0, width);
+        let h = dimension("overlay_height", 48.0).clamp(0.0, height);
+        let margin = 14.0_f32.min(height - h);
+        return (
+            Bounds::new(0.0, 0.0, width, height),
+            Bounds::new((width - w) * 0.5, height - h - margin, w, h),
+            true,
+        );
+    }
+    let w = (width - dimension("overlay_width", 280.0).clamp(0.0, width * 0.48)).max(1.0);
+    (
+        Bounds::new(0.0, 0.0, w, height),
+        Bounds::new(w, 0.0, width - w, height),
+        false,
+    )
+}
+
 async fn show(ui: server::SharedUi) -> Result<()> {
     let mut scene = None::<Scene>;
     let mut focus = Input::default();
@@ -272,6 +310,8 @@ async fn show(ui: server::SharedUi) -> Result<()> {
     let mut last_mouse = mouse_position();
     let mut use_mouse = true;
     let mut elapsed = 0.0f32;
+    let mut commands = Vec::new();
+    let mut inactive_frame = None;
     let subscriber = macroquad::input::utils::register_input_subscriber();
     loop {
         let active = device::foreground();
@@ -292,17 +332,14 @@ async fn show(ui: server::SharedUi) -> Result<()> {
         old_buttons = pad.buttons;
         let mut wheel = super::Wheel::default();
         macroquad::input::utils::repeat_all_miniquad_input(&mut wheel, subscriber);
-        let (world, commands) = {
+        let world = {
             let mut app = ui.lock().expect("game lock");
-            let sidebar = app
+            let root = app
                 .document()
                 .node(app.document().root_id())
-                .and_then(|n| n.props.get("overlay_width"))
-                .and_then(Value::as_f64)
-                .unwrap_or(280.0) as f32;
-            let w = (screen_width() - sidebar.clamp(0.0, screen_width() * 0.48)).max(1.0);
-            let h = screen_height().max(1.0);
-            let bounds = Bounds::new(w, 0.0, (screen_width() - w).max(0.0), h);
+                .expect("HUD root");
+            let (world, bounds, floating) = viewports(&root.props, screen_width(), screen_height());
+            let (w, h) = (world.width, world.height);
             if scene.as_ref().is_none_or(|s| {
                 s.layout.revision != app.document().revision() || s.layout.viewport != bounds
             }) {
@@ -310,7 +347,22 @@ async fn show(ui: server::SharedUi) -> Result<()> {
                 scene = Some(Scene::render(&app, layout));
             }
             let s = scene.as_ref().expect("HUD");
-            let on_hud = bounds.contains(pointer.0, pointer.1);
+            if focus
+                .focus
+                .as_ref()
+                .is_some_and(|id| !s.controls.contains(id))
+            {
+                focus.focus = None;
+            }
+            if active && is_key_pressed(KeyCode::Escape) {
+                focus.focus = None;
+            }
+            let pointer_hit = s.layout.hit_test(pointer.0, pointer.1);
+            let on_hud = if floating {
+                pointer_hit.is_some_and(|id| s.controls.iter().any(|key| key == id))
+            } else {
+                bounds.contains(pointer.0, pointer.1)
+            };
             let forward = pressed & 2 != 0 || is_key_pressed(KeyCode::Tab);
             let back = pressed & 1 != 0;
             if active && (forward || back) {
@@ -355,8 +407,33 @@ async fn show(ui: server::SharedUi) -> Result<()> {
                 )?;
             }
             let click = active && is_mouse_button_pressed(MouseButton::Left);
+            if click {
+                focus.focus = None;
+            }
+            let key = active
+                .then(get_last_key_pressed)
+                .flatten()
+                .map(|k| format!("{k:?}").to_ascii_lowercase());
+            let shortcut = if key.is_some() || pressed & 0x10 != 0 {
+                s.controls
+                    .iter()
+                    .find(|id| {
+                        app.document().node(id).is_some_and(|node| {
+                            let shortcut = node.props.get("shortcut").and_then(Value::as_str);
+                            (key.is_some() && key.as_deref() == shortcut)
+                                || (pressed & 0x10 != 0
+                                    && node.props.get("gamepad_shortcut").and_then(Value::as_str)
+                                        == Some("start"))
+                        })
+                    })
+                    .map(String::as_str)
+            } else {
+                None
+            };
             let hit = if s.layout.revision != app.document().revision() {
                 None
+            } else if shortcut.is_some() {
+                shortcut
             } else if click && on_hud {
                 s.layout.hit_test(pointer.0, pointer.1)
             } else if active && (pressed & 0x1000 != 0 || is_key_pressed(KeyCode::Enter)) {
@@ -407,21 +484,100 @@ async fn show(ui: server::SharedUi) -> Result<()> {
                 app.step_game(input)?;
                 elapsed -= 1.0 / 60.0;
             }
-            let commands = shapes(&app.draw_game(input)?)?;
+            // Background windows have frozen simulation. Input, viewport and
+            // live HUD actions can still invalidate their last presentation.
+            let frozen = (!active).then_some((app.document().revision(), input));
+            if frozen.is_none() || frozen != inactive_frame {
+                decode_shapes(&app.draw_game_at(input, elapsed)?, &mut commands)?;
+                inactive_frame = frozen;
+            }
             if app.document().revision() != s.layout.revision {
-                let frame = app.frame_layout(bounds)?;
+                let root = app
+                    .document()
+                    .node(app.document().root_id())
+                    .expect("HUD root");
+                let (_, updated, _) = viewports(&root.props, screen_width(), screen_height());
+                let frame = app.frame_layout(updated)?;
                 scene = Some(Scene::render(&app, frame));
             }
-            (Bounds::new(0.0, 0.0, w, h), commands)
+            world
         };
         let hud = scene.as_ref().expect("HUD");
         clear_background(hud.background());
         super::paint::clip(Some(world));
-        for cmd in commands {
+        for cmd in &commands {
             cmd.paint(world.width, world.height);
         }
         super::paint::clip(None);
         hud.draw_layers(None, Some(pointer), focus.focus.as_deref());
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{
+        layout,
+        live::{LiveUi, UiEvent},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn full_window_flight_and_reconfigurable_equipment_controls() {
+        let mut app =
+            LiveUi::from_source(include_str!("../../../examples/games/asteroids/game.fluxr"))
+                .unwrap();
+        app.start_game().unwrap();
+        for width in [190.0, 900.0] {
+            for opened in [false, true] {
+                let root = app.document().node(app.document().root_id()).unwrap();
+                let (world, bounds, floating) = viewports(&root.props, width, 460.0);
+                assert!(floating && world.width == width && world.height == 460.0);
+                assert_eq!(bounds.intersection(world), bounds);
+                let scene = Scene::render(&app, layout(app.document(), bounds).unwrap());
+                assert_eq!(scene.controls.len(), if opened { 8 } else { 1 });
+                for id in &scene.controls {
+                    let r = scene.layout.item(id).unwrap().rect;
+                    assert!(r.width > 0.0 && r.height > 0.0);
+                    assert_eq!(r.intersection(bounds), r);
+                    assert_eq!(
+                        scene
+                            .layout
+                            .hit_test(r.x + r.width / 2.0, r.y + r.height / 2.0),
+                        Some(id.as_str())
+                    );
+                }
+                let id = if opened { "close-bay" } else { "open-bay" };
+                app.event(UiEvent {
+                    expected_revision: app.document().revision(),
+                    id: id.into(),
+                    event: "click".into(),
+                    value: Value::Null,
+                })
+                .unwrap();
+            }
+        }
+        let (world, side, floating) = viewports(
+            json!({"overlay_width":300}).as_object().unwrap(),
+            900.0,
+            460.0,
+        );
+        assert!(!floating);
+        assert_eq!((world.width, side.x, side.width), (600.0, 600.0, 300.0));
+        let input = FrameInput {
+            dt: 1.0 / 60.0,
+            width: 900.0,
+            height: 460.0,
+            ..Default::default()
+        };
+        app.step_game(input).unwrap();
+        let revision = app.document().revision();
+        for remainder in [0.0, 0.008, 1.0 / 60.0] {
+            let frame = app.draw_game_at(input, remainder).unwrap();
+            assert!(matches!(frame, Vm::List(list) if !list.is_empty() && list.len() <= 8192));
+        }
+        assert_eq!(app.document().revision(), revision);
+        assert!(app.draw_game_at(input, f32::NAN).is_err());
     }
 }

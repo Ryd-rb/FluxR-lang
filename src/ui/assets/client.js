@@ -19,6 +19,7 @@
     pendingInputs = new Map(),
     sortState = new Map();
   const continuous = new Map();
+  const shortcuts = new Map();
   let queueDepth = 0;
   const el = (tag, text, cls) => {
     const n = document.createElement(tag);
@@ -246,7 +247,28 @@
 
   function button(n, text, action, variant) {
     const b = control(n, "button", n.kind === "button" && prop(n, "type", "button") === "submit" ? "submit" : "button");
-    b.textContent = text;
+    const lines = prop(n, "icon_lines", null);
+    if (n.kind === "button" && Array.isArray(lines)) {
+      const ns = "http://www.w3.org/2000/svg";
+      const icon = document.createElementNS(ns, "svg");
+      icon.setAttribute("viewBox", "0 0 24 24");
+      icon.setAttribute("width", "24");
+      icon.setAttribute("height", "24");
+      icon.setAttribute("aria-hidden", "true");
+      for (const q of lines.slice(0, 32)) {
+        if (!Array.isArray(q) || q.length !== 4 || !q.every(v => Number.isFinite(v) && v >= 0 && v <= 24)) continue;
+        const line = document.createElementNS(ns, "line");
+        ["x1", "y1", "x2", "y2"].forEach((key, i) => line.setAttribute(key, q[i]));
+        line.setAttribute("stroke", "currentColor");
+        line.setAttribute("stroke-width", "2");
+        line.setAttribute("stroke-linecap", "round");
+        icon.append(line);
+      }
+      b.append(icon);
+      b.title = text;
+    } else {
+      b.textContent = text;
+    }
     b.dataset.variant = variant || prop(n, "variant", "default");
     b.addEventListener("click", action);
     return b;
@@ -971,11 +993,17 @@
     ranges = new Map(state.layout.virtual_ranges.map(r => [r.id, r]));
     regions = new Map((state.layout.scroll_regions || []).map(r => [r.id, r]));
     const seen = new Set();
+    shortcuts.clear();
     const build = (id, parentRect) => {
       const n = state.nodes[id],
         item = items.get(id);
       if (!n || !item) return null;
       seen.add(id);
+      const shortcut = n.props?.shortcut;
+      if (n.kind === "button" && n.events?.click && typeof shortcut === "string" && shortcut.length) {
+        if (!shortcuts.has(shortcut)) shortcuts.set(shortcut, []);
+        shortcuts.get(shortcut).push(id);
+      }
       let entry = keyed.get(id);
       if (!entry || entry.kind !== n.kind) {
         if (entry) entry.wrap.remove();
@@ -1188,6 +1216,20 @@
   window.addEventListener("resize", () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => refresh(true), 80);
+  });
+  document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.repeat || composing || event.altKey || event.ctrlKey || event.metaKey ||
+        event.target?.isContentEditable || ["INPUT","TEXTAREA","SELECT"].includes(event.target?.tagName)) return;
+    if (!state || typeof event.key !== "string") return;
+    const key = event.key.toLowerCase();
+    for (const id of shortcuts.get(key) || []) {
+      const button = document.getElementById("control-" + id);
+      if (button && !button.disabled) {
+        event.preventDefault();
+        button.click();
+        return;
+      }
+    }
   });
   document.addEventListener("compositionstart", () => {
     composing = true;

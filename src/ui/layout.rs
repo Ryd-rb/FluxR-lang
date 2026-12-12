@@ -183,7 +183,7 @@ impl Measurements {
                         children.extent = cursor + h as f64;
                         cursor = children.extent + n.style.gap as f64;
                     }
-                    LayoutMode::Row => {
+                    LayoutMode::Row | LayoutMode::Strip => {
                         children.extent = children.extent.max(h as f64);
                         cursor += w as f64 + n.style.gap as f64;
                     }
@@ -345,7 +345,7 @@ impl Measurements {
                     });
                     &slots[start.min(end)..end]
                 }
-                LayoutMode::Row => {
+                LayoutMode::Row | LayoutMode::Strip => {
                     let x = |s: &ChildSlot| (content.x as f64 + s.start) as f32;
                     let start = slots
                         .partition_point(|s| x(s) as f64 + s.width as f64 <= content_clip.x as f64);
@@ -365,7 +365,7 @@ impl Measurements {
                         content.width,
                         s.height,
                     ),
-                    LayoutMode::Row => Rect::new(
+                    LayoutMode::Row | LayoutMode::Strip => Rect::new(
                         (content.x as f64 + s.start) as f32,
                         (content.y as f64 - effective_scroll) as f32,
                         s.width,
@@ -388,7 +388,9 @@ impl Measurements {
 }
 
 fn responsive_mode(mode: LayoutMode, width: f32) -> LayoutMode {
-    if mode == LayoutMode::Row && width < 480.0 {
+    if mode == LayoutMode::Strip {
+        LayoutMode::Row
+    } else if mode == LayoutMode::Row && width < 480.0 {
         LayoutMode::Column
     } else {
         mode

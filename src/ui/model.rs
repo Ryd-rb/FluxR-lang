@@ -20,6 +20,8 @@ pub const MAX_CACHED_ROWS: usize = 16_384;
 #[serde(rename_all = "snake_case")]
 pub enum LayoutMode {
     Row,
+    /// A horizontal control strip at every viewport width.
+    Strip,
     #[default]
     Column,
     Overlay,
