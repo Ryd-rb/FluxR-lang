@@ -9,6 +9,12 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
+mod impact;
+pub use impact::{
+    ImpactCatalog, ImpactCause, ImpactChangeKind, ImpactCheck, ImpactCheckKey, ImpactCheckKind,
+    ImpactFallback, ImpactIndex, ImpactInvalidation, ImpactReceipt, ImpactRefusal, ImpactSelection,
+    ImpactUnknown,
+};
 mod query;
 pub use query::{BehaviorImpact, DeclarationDependencies, DeclarationKey, DependencyManifest};
 mod behavior;

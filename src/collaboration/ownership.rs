@@ -122,7 +122,7 @@ impl OwnershipState {
 }
 
 impl Snapshot {
-    fn semantic_versions(&self) -> Result<BTreeMap<SemanticResource, Revision>, Error> {
+    pub(super) fn semantic_versions(&self) -> Result<BTreeMap<SemanticResource, Revision>, Error> {
         let mut versions = BTreeMap::new();
         versions.insert(SemanticResource::Environment, self.environment);
         versions.insert(

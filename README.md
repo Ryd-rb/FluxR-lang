@@ -31,6 +31,8 @@ For changes that must land together, [check the combined candidate](docs/composi
 against each author's requirements before publication.
 To recover a stale statement after a sibling edit,
 [request a checked rebase](docs/statement-rebase.md).
+[Trace affected checks](docs/structured-impact.md) across two snapshots
+while keeping the full suite mandatory.
 Use [continuous runtime publication](docs/continuous-runtime.md) to switch
 future calls while older calls finish against their pinned generations.
 For local failure analysis, [record and replay task schedules](docs/task-replay.md)

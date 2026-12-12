@@ -31,6 +31,8 @@ and rechecks opaque local grants and read versions at publication.
 obligations to one publisher revision. Its conclusions cover the supplied cases.
 [Explicit statement rebase](statement-rebase.md) checks an edit across
 one publication and requires a fresh grant for activation.
+[Structured impact](structured-impact.md) reports affected checks and
+preparations in shadow mode. All applicable checks remain required.
 [Continuous runtime publication](continuous-runtime.md) bounds retained
 generations and physical calls. Rollback republishes retained code and
 state under a new revision. External effects persist.
