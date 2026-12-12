@@ -24,6 +24,9 @@ and rechecks opaque local grants and read versions at publication.
 [Local edit sessions](edit-session-v1.md) reuse a checked program over
 stdin and stdout. Preview leaves the active revision unchanged. Explicit
 publication replaces the in-memory revision and preserves the input file.
+[Speculative sessions](edit-session-v1.md#fork-a-speculative-session)
+share the checked source while isolating draft work. Promotion requires
+the connected owner, the original revision and a live reservation.
 
 [Typed expression completions](current-source-edits-v1.md#ask-for-typed-expression-completions)
 give checked examples, prefix guidance and operand types for a pinned edit.

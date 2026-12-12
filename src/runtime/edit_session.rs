@@ -25,6 +25,10 @@ use std::{
     sync::Arc,
 };
 
+mod speculative;
+pub use speculative::{
+    MAX_SPECULATIVE_SESSIONS, MAX_SPECULATIVE_TICKS, SpeculativeReader, SpeculativeSession,
+};
 mod wire;
 pub use wire::{Base, Counter, StructureEdit};
 use wire::{Command, Request};
@@ -58,14 +62,18 @@ struct DraftState {
 
 /// One bounded, serial owner of the existing current-source/check/publication
 /// pipeline. At most eight clients retain one draft/context/candidate each.
-/// A publication drops every old draft, so old revisions cannot accumulate.
+/// Publication drops parent drafts. Up to eight detached speculative branches
+/// can retain older immutable source pins until cancellation or disposal.
 pub struct EditSession {
     authority: Arc<()>,
     instance: String,
     label: String,
     compiler: [u8; 32],
     program: VersionedProgram,
-    source: CurrentSource,
+    source: Arc<CurrentSource>,
+    base: Base,
+    speculative: Vec<std::sync::Weak<speculative::Lease>>,
+    speculative_tick: u64,
     behavior: Option<(BehaviorIndex, BehaviorVisibility)>,
     clients: BTreeMap<u64, ClientState>,
     next_client: u64,
@@ -89,7 +97,58 @@ fn checked(failure: EditFailure) -> RuntimeError {
 fn report(text: String) -> Result<Value> {
     serde_json::from_str(&text).map_err(|_| error("internal", "invalid checked report"))
 }
+fn prepare_draft(
+    source: &CurrentSource,
+    draft: &CurrentDraft,
+    cancel: &Cancellation,
+) -> Result<PreparedEdit> {
+    let proposal = draft
+        .finish("local-edit-session", cancel)
+        .map_err(checked)?;
+    let prepared = source.prepare(&[proposal], cancel).map_err(checked)?;
+    if prepared.report().accepted.len() != 1 || !prepared.report().rejected.is_empty() {
+        return Err(error("checked", "candidate was not accepted"));
+    }
+    if prepared.source().len() > MAX_SOURCE_BYTES {
+        return Err(error(
+            "resource_limit",
+            "candidate source exceeds edit-session limit",
+        ));
+    }
+    Ok(prepared)
+}
 impl EditSession {
+    fn publish_prepared(
+        &mut self,
+        prepared: PreparedEdit,
+        tick: u64,
+        cancel: &Cancellation,
+    ) -> Result<()> {
+        // Admit the exact next source before activating. A failure leaves both
+        // active source and active program intact. Activation rechecks the epoch.
+        let capture = self.program.capture_candidate(prepared.candidate())?;
+        let document = SourceDocument::parse_named(&self.label, prepared.source())?;
+        let pins = SourcePins::from_document(&document, capture.version().epoch, self.compiler)
+            .map_err(checked)?;
+        let next_source =
+            CurrentSource::open(capture, prepared.source(), &pins, cancel).map_err(checked)?;
+        let next_base = Base {
+            source_sha256: next_source.source_identity().revision,
+            epoch: Counter(next_source.version().epoch),
+        };
+        if cancel.is_cancelled() {
+            return Err(error("cancelled", "publication cancelled"));
+        }
+        let (candidate, _, _) = prepared.into_parts();
+        self.program.activate(candidate, tick)?;
+        self.source = Arc::new(next_source);
+        self.base = next_base;
+        self.behavior = None;
+        for state in self.clients.values_mut() {
+            state.draft = None;
+        }
+        Ok(())
+    }
     pub fn open(label: &str, text: &str, compiler: [u8; 32]) -> Result<Self> {
         if label.is_empty() || label.len() > 256 || text.len() > MAX_SOURCE_BYTES {
             return Err(error(
@@ -136,7 +195,13 @@ impl EditSession {
             label: label.into(),
             compiler,
             program,
-            source,
+            base: Base {
+                source_sha256: source.source_identity().revision,
+                epoch: Counter(0),
+            },
+            source: Arc::new(source),
+            speculative: Vec::new(),
+            speculative_tick: 0,
             behavior: None,
             clients: BTreeMap::new(),
             next_client: 0,
@@ -146,10 +211,7 @@ impl EditSession {
     }
 
     pub fn base(&self) -> Base {
-        Base {
-            source_sha256: self.source.source_identity().revision,
-            epoch: Counter(self.program.version().epoch),
-        }
+        self.base.clone()
     }
     pub fn connect(&mut self) -> Result<EditClient> {
         if self.clients.len() >= MAX_CLIENTS {
@@ -178,6 +240,11 @@ impl EditSession {
     pub fn disconnect(&mut self, client: &EditClient) {
         if self.owns(client) {
             self.clients.remove(&client.id);
+            for lease in self.speculative.iter().filter_map(std::sync::Weak::upgrade) {
+                if lease.owner == client.id {
+                    lease.cancel.cancel();
+                }
+            }
         }
     }
     pub fn ready(&self) -> Vec<u8> {
@@ -499,22 +566,7 @@ impl EditSession {
             Command::Check { .. } | Command::Preview { .. } => {
                 let preview = matches!(command, Command::Preview { .. });
                 if draft.prepared.is_none() {
-                    let proposal = draft
-                        .current
-                        .finish("local-edit-session", cancel)
-                        .map_err(checked)?;
-                    let prepared = self.source.prepare(&[proposal], cancel).map_err(checked)?;
-                    if prepared.report().accepted.len() != 1
-                        || !prepared.report().rejected.is_empty()
-                    {
-                        return Err(error("checked", "candidate was not accepted"));
-                    }
-                    if prepared.source().len() > MAX_SOURCE_BYTES {
-                        return Err(error(
-                            "resource_limit",
-                            "candidate source exceeds edit-session limit",
-                        ));
-                    }
+                    let prepared = prepare_draft(&self.source, &draft.current, cancel)?;
                     draft.prepared = Some(prepared);
                 }
                 let prepared = draft.prepared.as_ref().expect("prepared");
@@ -534,22 +586,7 @@ impl EditSession {
                         "check or preview the candidate before explicit publication",
                     )
                 })?;
-                // Admit the exact next source before activating. A failure
-                // leaves both active source and active program intact.
-                let capture = self.program.capture_candidate(prepared.candidate())?;
-                let document = SourceDocument::parse_named(&self.label, prepared.source())?;
-                let pins =
-                    SourcePins::from_document(&document, capture.version().epoch, self.compiler)
-                        .map_err(checked)?;
-                let next_source = CurrentSource::open(capture, prepared.source(), &pins, cancel)
-                    .map_err(checked)?;
-                let (candidate, _, _) = prepared.into_parts();
-                self.program.activate(candidate, self.requests)?;
-                self.source = next_source;
-                self.behavior = None;
-                for state in self.clients.values_mut() {
-                    state.draft = None;
-                }
+                self.publish_prepared(prepared, self.requests, cancel)?;
                 Ok(json!({"status":"published","publication":"in_memory"}))
             }
             Command::Inspect { .. } | Command::Draft { .. } | Command::Behavior { .. } => {

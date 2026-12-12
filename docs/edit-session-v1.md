@@ -98,3 +98,80 @@ at 256 KiB. JSON request and reply byte limits exclude the terminating LF.
 The CLI closes on an oversized or unterminated frame. Invalid JSON within
 a complete frame returns a bounded error and the connection stays open.
 There is no durable request replay or reconnect protocol.
+
+## Fork a speculative session
+
+A Rust host can prepare edits outside the parent session's serialized
+request path. Each branch shares the admitted immutable source, with its
+own working draft, context, cancellation and checked candidate. It starts
+without a draft, behavior query cache or ownership grants. The existing
+JSON commands and transport limits are unchanged.
+
+```rust
+use fluxr::collaboration::DeclarationKey;
+use fluxr::runtime::edit_session::{EditSession, StructureEdit};
+
+let text = "fluxr 1\npub score 1 x int int ret add x 1\n";
+// Supply the actual compiler digest in a host.
+let mut host = EditSession::open("example.fluxr", text, [37; 32]).unwrap();
+let owner = host.connect().unwrap();
+let before = host.pin_source();
+let mut work = host.fork(&owner, 10, 40).unwrap();
+let key = DeclarationKey { receiver: None, name: "score".into() };
+let hole = work.begin(&key).unwrap();
+let edit = StructureEdit::Node("add x 1".into(), "mul x 2".into());
+let filled = work.edit(hole, &edit).unwrap();
+work.check(filled).unwrap();
+let proposal = work.preview().unwrap();
+assert_eq!(host.pin_source().source(), text);
+let next = host.promote(&owner, &mut work, before.base(), 11).unwrap();
+assert_eq!(next.epoch.0, 1);
+assert_eq!(before.source(), text);
+assert_eq!(host.pin_source().source(), proposal);
+host.disconnect(&owner);
+```
+
+A parent admits eight detached sessions in total, independently of its
+eight client slots. The host can move a branch to another thread. Only
+the connected owner can promote it, under exclusive access to the parent.
+Verify any application-specific obligations before promotion. It rechecks
+the exact source digest, epoch and checked candidate. A concurrent winner
+makes older branches stale, even if identical source later returns.
+Publication replaces the in-memory source and clears the old parent drafts.
+A pinned reader retains its original source. Limit reader retention in the
+host because an external reader can outlive every branch and the parent.
+
+Use a trusted monotone host tick for `fork`, `promote` and
+`speculative_reservations`. The last argument of `fork` is a lifetime
+from 1 through 256 ticks. Expiration starts at the exclusive deadline.
+The host advances this clock by calling these methods. Neither wire traffic
+nor wall time advances it. The parent signals expired work on observation.
+The same cooperative cancellation applies when the owner disconnects, the
+parent is dropped or the host calls `work.cancellation().cancel()`.
+
+A signal alone retains the reservation. A branch releases its working state
+when an operation observes cancellation, on explicit `work.cancel()`,
+on successful promotion or on drop. Use `speculative_reservations(now)`
+to reap released slots and obtain the count still held. Dispose stale
+branches explicitly. No call terminates a thread, forks a process,
+persists source or isolates external effects.
+
+### Measure detached editing
+
+Run `cargo run --locked --release --example bench_speculative -- 12`.
+The example rotates three local paths for an identical checked edit.
+The fresh path opens a full parent. The resident and fork paths start
+with an admitted parent. All three include connecting a new owner.
+The fresh and resident paths use the JSON protocol in process. The fork
+uses the Rust API directly. Timing differences include serialization.
+The example verifies the proposed and published source on every path.
+
+The churn comparison opens eight independent parents or forks eight
+branches from one connected owner. It alternates cancellation, expiry
+and abandonment, and verifies all slots return after disposal. The counting
+allocator reports the net requested live heap bytes at each boundary.
+It excludes stack storage, preallocated measurement vectors, allocator
+metadata and operating system caches. Timings include the counters.
+The single-edit measurements report retained bytes after creation
+and after preparation, including the host's base and any draft ID.
+The eight-way comparison covers empty branches.
