@@ -42,6 +42,8 @@ For recurring power-of-two divisors, hosts can measure
 against the generic binding.
 Use [atomic batches](docs/prepared-execution.md#execute-an-atomic-unsigned-batch)
 to process contiguous unsigned rows and publish output only on success.
+[Vector batches](docs/prepared-execution.md#vectorize-checked-unsigned-addition)
+offer opt-in AVX2 for checked unsigned addition.
 [Two-stage batch fusion](docs/prepared-execution.md#fuse-two-batch-stages)
 can eliminate an intermediate buffer for compatible additions.
 The typed JIT supports [short-circuit expressions](docs/prepared-execution.md#short-circuit-expressions)

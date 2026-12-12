@@ -123,6 +123,57 @@ arm reports the same failure index without creating a FluxR diagnostic.
 Only the batch API counts physical native crossings. Scalar counts are
 successful native completions.
 
+## Vectorize checked unsigned addition
+
+On the same batch binding, use `run_simd_with_route` to opt in to four
+checked additions at a time. This requires an exact unsigned `x + y`,
+at least four rows, a prepared batch plan with sufficient limits and
+runtime AVX2 support. The supported targets are x86-64 Windows and
+x86-64 GNU/Linux with `typed-jit`. The inputs can overlap and need no
+alignment beyond that of `u64`. A final one to three rows execute
+individually.
+
+```rust
+use fluxr::structured::{BatchLimits, BatchWorkspace, Module};
+use std::sync::atomic::AtomicBool;
+
+let module = Module::compile_compact("v2 (pub add (x:u64 y:u64) u64 = (+ x y))").unwrap();
+let add = module.bind_u64_binary_batch("add", 17).unwrap();
+let mut ws = BatchWorkspace::default();
+let mut output = [0; 5];
+let call = add.run_simd_with_route(
+    &[1, 2, 3, 4, 5], &[7; 5], &mut output, BatchLimits::default(),
+    17, &AtomicBool::new(false), &mut ws,
+);
+call.batch.result.unwrap();
+assert_eq!(output, [8, 9, 10, 11, 12]);
+```
+
+The same entry checks, per-row limits and total reservation apply.
+Within a group, up to three later additions may be computed privately
+before the earliest overflow is selected. Only that row needs portable
+replay for its checked diagnostic. Every failure leaves output unchanged.
+
+Inspect `simd_crossings` for precompiled vector entries and `simd_refusal`
+for the reason a call declined or replayed. A vector success reports
+`batch.route == ExecutionRoute::PrecompiledScan`. Only generated code
+counts toward `batch.native_crossings`. If vector execution is unavailable,
+the ordinary scalar batch route remains available. Use `run_with_route`
+to skip vector dispatch or `run_portable_with` to skip both native paths.
+
+Run `cargo run --locked --release --features typed-jit --example bench_batch_simd -- 24 16384`.
+The example rotates scalar and vector batches and checked Rust equivalents
+at 17 lengths, including short inputs and tails. Both packed arms split
+pairs into reusable input buffers on each invocation. Only the two
+`rust_kernel` controls omit admission and final publication. Divide warm
+nanoseconds by `repeat` for time per batch. For first use add compilation,
+binding and first invocation. Binding retains the same scalar code page
+regardless of dispatch. The AVX2 routine is compiled into the binary.
+The development checks ran on Windows x86-64 on an AMD Ryzen AI Z2
+Extreme with AVX2 detected. The portable build exercised the disabled
+path. Other CPUs and operating systems need separate qualification.
+Measure with the intended lengths and input layout before opting in.
+
 ## Fuse two batch stages
 
 Use `Module::bind_u64_binary_pipeline(first, second, generation)` when

@@ -110,21 +110,8 @@ impl Module {
                 "bound pipeline requires pure exports",
             ));
         }
-        let exact = |index: usize| {
-            let code = &self.code[index];
-            // These are the compiler's compact two-operand instructions, with
-            // source fuel preserved. No calls, extra statements or branches.
-            code.slots == 2
-                && code.ops.len() == 2
-                && matches!(
-                    &code.ops[0].op,
-                    Op::BinaryOperands(Binary::Add, Operand::Local(0), Operand::Local(1))
-                )
-                && code.ops[0].fuel == 3
-                && matches!(code.ops[1].op, Op::Return)
-                && code.ops[1].fuel == 1
-        };
-        let eligible = exact(a.prepared.function) && exact(b.prepared.function);
+        let eligible = exact_unsigned_add(self, a.prepared.function)
+            && exact_unsigned_add(self, b.prepared.function);
         #[allow(unused_mut)]
         let mut refusal = if !eligible {
             Some(FusionRefusal::NotExactUnsignedAdd)
@@ -412,4 +399,19 @@ fn allocation_error() -> Error {
         DiagnosticCode::ResourceExhaustion,
         "bound pipeline scratch allocation failed",
     )
+}
+
+/// Shared conservative source rule for exact, checked binary unsigned addition.
+/// Callers have already checked the pure two-u64 signature.
+pub(super) fn exact_unsigned_add(module: &Module, index: usize) -> bool {
+    let code = &module.code[index];
+    code.slots == 2
+        && code.ops.len() == 2
+        && matches!(
+            &code.ops[0].op,
+            Op::BinaryOperands(Binary::Add, Operand::Local(0), Operand::Local(1))
+        )
+        && code.ops[0].fuel == 3
+        && matches!(code.ops[1].op, Op::Return)
+        && code.ops[1].fuel == 1
 }

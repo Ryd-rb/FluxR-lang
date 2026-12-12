@@ -9,6 +9,8 @@ Hosts choose whether to pay the preparation cost.
 [Atomic unsigned batches](prepared-execution.md#execute-an-atomic-unsigned-batch)
 use a single native crossing for eligible straight-line plans and report the
 first failing row without exposing a partial result.
+[Checked AVX2 addition](prepared-execution.md#vectorize-checked-unsigned-addition)
+preserves the first overflow row on eligible unsigned batches.
 [Two-stage fusion](prepared-execution.md#fuse-two-batch-stages) preserves
 stage order for checked addition failures and publishes only final output.
 [Short-circuit joins](prepared-execution.md#short-circuit-expressions)

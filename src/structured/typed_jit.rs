@@ -210,6 +210,10 @@ impl U64BinaryBatch {
         self.page.code_bytes()
     }
 
+    pub(super) fn admits(&self, limits: super::Limits) -> bool {
+        self.admission.admit(limits).is_some()
+    }
+
     pub(super) fn run(
         &self,
         x: &[u64],

@@ -39,8 +39,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub use bound_batch::{
-    BatchError, BatchLimits, BatchOutcome, BatchWorkspace, BoundU64BinaryBatch,
-    MAX_BATCH_INSTRUCTIONS, MAX_BATCH_ROWS,
+    BatchError, BatchLimits, BatchOutcome, BatchSimdOutcome, BatchSimdRefusal, BatchWorkspace,
+    BoundU64BinaryBatch, MAX_BATCH_INSTRUCTIONS, MAX_BATCH_ROWS,
 };
 pub(crate) use compact::parse_expression;
 pub(crate) use compile::BodyChecker;
