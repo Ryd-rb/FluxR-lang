@@ -4,6 +4,7 @@ use super::compile::Operand;
 use super::linux_jit::RegisteredPage;
 use super::native_ir::{
     Boundary, Exit, Function, MAX_LANES, Plan, ScalarAdmission, Shape, Step, TaggedScalarAdmission,
+    U64BinaryAdmission,
 };
 use super::vm::{checked_min_f32_index, scan_effect};
 use super::{Binary, Invocation, Module, Type, Value};
@@ -29,6 +30,33 @@ pub(super) enum Native {
 }
 
 impl Native {
+    pub(super) fn bind_u64_binary(&self) -> Option<BoundU64Binary<'_>> {
+        let (page, admission, scalar) = match self {
+            Self::TaggedScalar(jit) => (&jit.page, jit.admission.u64_binary_admission()?, true),
+            Self::Small(jit) => (&jit.page, jit.boundary.u64_binary_admission()?, false),
+            _ => return None,
+        };
+        // SAFETY: Each enum arm owns code emitted with exactly this ABI. The
+        // checked admission proves zero inputs, two unsigned args and result.
+        // Keep the RX/unwind owner borrowed alongside the typed entry pointer.
+        let entry = unsafe {
+            if scalar {
+                BinaryEntry::Scalar(std::mem::transmute::<*const std::ffi::c_void, ScalarEntry>(
+                    page.entry(),
+                ))
+            } else {
+                BinaryEntry::Metered(
+                    std::mem::transmute::<*const std::ffi::c_void, MeteredEntry>(page.entry()),
+                )
+            }
+        };
+        Some(BoundU64Binary {
+            page,
+            admission,
+            entry,
+        })
+    }
+
     pub(super) fn compile(module: &Module, index: usize) -> Option<Self> {
         if let Some(scan) = Scan::lower(module, index) {
             return Some(Self::Scan(scan));
@@ -54,6 +82,51 @@ impl Native {
             }
             Self::Scan(_) => super::ExecutionRoute::PrecompiledScan,
         }
+    }
+}
+
+type ScalarEntry = unsafe extern "system" fn(i64, i64, i64, i64, *mut i64) -> u32;
+type MeteredEntry = unsafe extern "system" fn(*const i64, *mut i64, u64, u64) -> u32;
+
+enum BinaryEntry {
+    Scalar(ScalarEntry),
+    Metered(MeteredEntry),
+}
+
+/// Borrows the existing publication owner; binding allocates no new code page.
+pub(super) struct BoundU64Binary<'module> {
+    page: &'module RegisteredPage,
+    admission: U64BinaryAdmission,
+    entry: BinaryEntry,
+}
+
+impl BoundU64Binary<'_> {
+    pub(super) fn code_bytes(&self) -> usize {
+        self.page.code_bytes()
+    }
+
+    #[inline]
+    pub(super) fn run(&self, x: u64, y: u64, limits: super::Limits) -> Option<u64> {
+        let (fuel, cells) = self.admission.admit(limits)?;
+        let mut result = 0i64;
+        // SAFETY: The typed entry and resource admission were bound together.
+        // The borrowed page keeps code and registered unwind metadata alive.
+        // Both ABIs receive all initialized lanes and a live aligned result;
+        // the metered ABI reads four lanes and writes at most four. The entry
+        // retains no pointers, guards arithmetic and reports declines by status.
+        let status = unsafe {
+            match self.entry {
+                BinaryEntry::Scalar(entry) => entry(x as i64, y as i64, 0, 0, &mut result),
+                BinaryEntry::Metered(entry) => {
+                    let input = [x as i64, y as i64, 0, 0];
+                    let mut output = [0i64; SMALL_LANES];
+                    let status = entry(input.as_ptr(), output.as_mut_ptr(), fuel, cells);
+                    result = output[0];
+                    status
+                }
+            }
+        };
+        (status == 0).then_some(result as u64)
     }
 }
 

@@ -1,5 +1,9 @@
 # Supported scope
 
+[Bound unsigned calls](prepared-execution.md#bind-a-binary-unsigned-export)
+reuse a checked two-argument signature and preserve portable trap diagnostics.
+Generation checks depend on the host's revision pin. Cancellation is cooperative at entry.
+
 [Behavior queries](behavior-queries.md) report transitive checked dependencies,
 source locations and unknown effects with revision-bound pagination.
 

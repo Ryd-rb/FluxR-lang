@@ -186,6 +186,20 @@ pub(super) struct TaggedScalarAdmission {
     any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
 ))]
 impl TaggedScalarAdmission {
+    pub(super) fn u64_binary_admission(&self) -> Option<U64BinaryAdmission> {
+        (self.inputs == 0
+            && self.args == 2
+            && self.boolean_lanes == 0
+            && self.unsigned_lanes == 3
+            && !self.boolean_result
+            && self.unsigned_result)
+            .then_some(U64BinaryAdmission {
+                boundary_cells: 0,
+                frames: self.frames,
+                fixed: Some((self.fuel, self.cells)),
+            })
+    }
+
     #[inline]
     pub(super) fn pack(&self, call: &Invocation<'_>) -> Option<[i64; 4]> {
         if call.inputs.len() != self.inputs
@@ -290,6 +304,22 @@ impl Plan {
 }
 
 impl Boundary {
+    #[cfg(all(
+        feature = "typed-jit",
+        target_arch = "x86_64",
+        any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+    ))]
+    pub(super) fn u64_binary_admission(&self) -> Option<U64BinaryAdmission> {
+        (self.inputs.is_empty()
+            && self.args == [Shape::U64, Shape::U64]
+            && self.result == Shape::U64)
+            .then_some(U64BinaryAdmission {
+                boundary_cells: self.boundary_cells,
+                frames: self.frames,
+                fixed: self.fixed,
+            })
+    }
+
     #[cfg(all(
         feature = "typed-jit",
         target_arch = "x86_64",
@@ -423,6 +453,41 @@ impl Boundary {
                 Value::Record(Arc::clone(fields))
             }
         })
+    }
+}
+
+/// Resource admission copied from an already checked binary unsigned boundary.
+/// Fixed scalar ceilings include boundary cells; metered entries subtract the
+/// boundary cells before passing the remaining budget to generated code.
+#[cfg(all(
+    feature = "typed-jit",
+    target_arch = "x86_64",
+    any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+))]
+pub(super) struct U64BinaryAdmission {
+    boundary_cells: usize,
+    frames: usize,
+    fixed: Option<(u64, usize)>,
+}
+
+#[cfg(all(
+    feature = "typed-jit",
+    target_arch = "x86_64",
+    any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+))]
+impl U64BinaryAdmission {
+    #[inline]
+    pub(super) fn admit(&self, limits: Limits) -> Option<(u64, u64)> {
+        if limits.frames < self.frames {
+            return None;
+        }
+        let cells = limits.cells.checked_sub(self.boundary_cells)?;
+        if let Some((fuel, needed_cells)) = self.fixed
+            && (limits.instructions < fuel || cells < needed_cells)
+        {
+            return None;
+        }
+        Some((limits.instructions, cells as u64))
     }
 }
 

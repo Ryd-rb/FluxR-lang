@@ -41,6 +41,38 @@ allocation-free or real-time guarantee. The runtime's revision-owning snapshots
 provide a separate live-publication interface; see
 [the runtime guide](unified-runtime-v1.md).
 
+## Bind a binary unsigned export
+
+For repeated calls without snapshot inputs, use
+`let call = module.bind_u64_binary("run", generation)?;` on an export taking
+two `u64` arguments and returning one `u64`. A missing export or signature
+mismatch fails at bind time. The handle borrows the immutable module and
+any eligible compiled body. It shares code across callers. Give each
+concurrent or nested call its own workspace.
+
+`call.run_with_route(x, y, limits, current_generation, &cancel, &mut workspace)`
+returns a checked result and route. The host serializes revision publication
+and supplies the current generation. A stale generation takes precedence
+over cancellation. The call checks the `AtomicBool` once at entry with
+acquire ordering. Cancellation during evaluation takes effect on the next
+entry. Both rejections return `FLX-CHECK` and the convenience route
+`Portable` without executing either tier. A native decline, including a
+tight budget or trap, replays the original portable call to preserve exact
+errors. Use `run_portable_with` with the same arguments for a portable
+control. `code_bytes()` counts the borrowed native body only, excluding
+mapping slack and unwind data.
+
+Run `cargo run --locked --release --features typed-jit --example bench_bound_scalar -- 50000 18`
+to compare prepared, bound, portable and Rust paths for division, remainder
+and GCD. Each batch checks routes and checksums, rotating all six arms.
+The Rust controls model successful calls and check budget thresholds. They
+omit FluxR error construction. The prepared arm receives prepacked values.
+First binding includes any lazy compilation for a new module in the same
+process. Measurement triples record elapsed nanoseconds, Rust allocator
+requests and requested bytes. They exclude direct OS mappings. Divide batch
+times by iterations for amortized cost. Separate single-call samples include
+timer overhead and can fall below the clock resolution.
+
 ## Route attribution and fallback
 
 Attribution belongs to each invocation, without global mutable counters.

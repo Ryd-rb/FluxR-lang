@@ -3,6 +3,43 @@ use super::diagnostics::{CheckedFrame, DiagnosticCode, MAX_FRAMES};
 use super::*;
 
 impl Module {
+    /// Opt in to a checked `(u64, u64) -> u64` callable with no snapshot inputs.
+    /// The immutable module and existing native publication stay borrowed for
+    /// the handle's lifetime. `generation` is the trusted host's revision pin.
+    pub fn bind_u64_binary(
+        &self,
+        export: &str,
+        generation: u64,
+    ) -> Result<BoundU64Binary<'_>, Error> {
+        let &function = self.exports.get(export).ok_or_else(|| {
+            Error::coded(
+                DiagnosticCode::UnknownSymbol,
+                format!("unknown export {export}"),
+            )
+        })?;
+        let code = &self.code[function];
+        if !self.interface.inputs.is_empty()
+            || code.params != [Type::U64, Type::U64]
+            || code.result != Type::U64
+        {
+            return Err(Error::coded(
+                DiagnosticCode::TypeMismatch,
+                "bound scalar requires no inputs and (u64, u64) -> u64",
+            ));
+        }
+        let prepared = self.prepare_call(export)?;
+        Ok(BoundU64Binary {
+            generation,
+            #[cfg(all(
+                feature = "typed-jit",
+                target_arch = "x86_64",
+                any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+            ))]
+            native: prepared.typed.and_then(|native| native.bind_u64_binary()),
+            prepared,
+        })
+    }
+
     /// Resolve one export and prepare its available native tier once. The
     /// returned handle borrows this exact immutable module revision; it cannot
     /// be rebound to a replacement module or to a caller-supplied export index.
@@ -360,6 +397,145 @@ pub struct PreparedCall<'module> {
         any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
     ))]
     typed: Option<&'module super::typed_jit::Native>,
+}
+
+/// An opt-in binary unsigned call with its signature validated at binding.
+///
+/// Each call checks the host-supplied current generation, then the cancellation
+/// flag with acquire ordering. Cancellation is cooperative at entry only: a
+/// change after entry does not interrupt or retroactively cancel bounded work.
+/// Hosts must serialize revision publication and supply the authoritative pin;
+/// this handle cannot discover replacement of a different module on its own.
+/// Native declines replay the original portable evaluator for exact errors.
+/// Calls share immutable code only and require disjoint caller workspaces.
+pub struct BoundU64Binary<'module> {
+    prepared: PreparedCall<'module>,
+    generation: u64,
+    #[cfg(all(
+        feature = "typed-jit",
+        target_arch = "x86_64",
+        any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+    ))]
+    native: Option<super::typed_jit::BoundU64Binary<'module>>,
+}
+
+impl BoundU64Binary<'_> {
+    /// Exact emitted machine-code body bytes held by the borrowed kernel.
+    /// Excludes mapping slack and unwind metadata; zero for portable bindings.
+    pub fn code_bytes(&self) -> usize {
+        #[cfg(all(
+            feature = "typed-jit",
+            target_arch = "x86_64",
+            any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+        ))]
+        return self.native.as_ref().map_or(0, |native| native.code_bytes());
+        #[cfg(not(all(
+            feature = "typed-jit",
+            target_arch = "x86_64",
+            any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+        )))]
+        0
+    }
+
+    #[inline]
+    fn check_controls(
+        &self,
+        current_generation: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), Error> {
+        if self.generation != current_generation {
+            return Err(Error::coded(
+                DiagnosticCode::Check,
+                "bound scalar generation changed",
+            ));
+        }
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::coded(
+                DiagnosticCode::Check,
+                "bound scalar call cancelled",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Returns the actual completed route. Rejection before entry reports
+    /// `Portable` without entering either evaluator, as with `PreparedCall`.
+    #[inline]
+    pub fn run_with_route(
+        &self,
+        x: u64,
+        y: u64,
+        limits: Limits,
+        current_generation: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+        workspace: &mut Workspace,
+    ) -> (Result<u64, Error>, ExecutionRoute) {
+        if let Err(error) = self.check_controls(current_generation, cancel) {
+            return (Err(error), ExecutionRoute::Portable);
+        }
+        #[cfg(all(
+            feature = "typed-jit",
+            target_arch = "x86_64",
+            any(target_os = "windows", all(target_os = "linux", target_env = "gnu"))
+        ))]
+        if let Some(value) = self
+            .native
+            .as_ref()
+            .and_then(|native| native.run(x, y, limits))
+        {
+            return (Ok(value), ExecutionRoute::TypedJit);
+        }
+        (
+            self.run_portable(x, y, limits, workspace),
+            ExecutionRoute::Portable,
+        )
+    }
+
+    /// Execute with identical generation/cancellation checks and the portable
+    /// oracle, without entering or preparing native code on this call.
+    #[inline]
+    pub fn run_portable_with(
+        &self,
+        x: u64,
+        y: u64,
+        limits: Limits,
+        current_generation: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+        workspace: &mut Workspace,
+    ) -> Result<u64, Error> {
+        self.check_controls(current_generation, cancel)?;
+        self.run_portable(x, y, limits, workspace)
+    }
+
+    #[inline(never)]
+    fn run_portable(
+        &self,
+        x: u64,
+        y: u64,
+        limits: Limits,
+        workspace: &mut Workspace,
+    ) -> Result<u64, Error> {
+        let arguments = [Value::U64(x), Value::U64(y)];
+        let result = self.prepared.module.run_portable_function(
+            Invocation {
+                export: self.prepared.export,
+                inputs: &[],
+                arguments: &arguments,
+                limits,
+            },
+            workspace,
+            self.prepared.function,
+            self.prepared.code,
+            false,
+        )?;
+        let Value::U64(result) = result else {
+            return Err(Error::coded(
+                DiagnosticCode::TypeMismatch,
+                "bound scalar result differs from u64",
+            ));
+        };
+        Ok(result)
+    }
 }
 
 impl PreparedCall<'_> {

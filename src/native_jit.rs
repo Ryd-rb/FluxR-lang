@@ -73,6 +73,10 @@ impl RegisteredPage {
     pub(crate) fn entry(&self) -> *const c_void {
         self.page.0.as_ptr()
     }
+
+    pub(crate) fn code_bytes(&self) -> usize {
+        self.table.end as usize
+    }
 }
 
 #[cfg(feature = "typed-jit")]

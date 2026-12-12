@@ -23,6 +23,8 @@ Use [behavior queries](docs/behavior-queries.md) to locate callers, input
 reads, local writes and service dependencies.
 The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
+Rust hosts can [bind a binary unsigned export](docs/prepared-execution.md#bind-a-binary-unsigned-export)
+once and check the revision, cancellation flag and resource limits on each call.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
 with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.
 

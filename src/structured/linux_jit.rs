@@ -53,6 +53,7 @@ impl Drop for Mapping {
 pub(super) struct RegisteredPage {
     mapping: Mapping,
     unwind_offset: usize,
+    code_bytes: usize,
 }
 
 // SAFETY: Publication removes write permission before returning this object.
@@ -152,6 +153,7 @@ impl RegisteredPage {
         let page = Self {
             mapping,
             unwind_offset,
+            code_bytes: code.len(),
         };
         // SAFETY: Gimli emitted complete, zero-terminated .eh_frame records for
         // this exact code address. Both code and CFI remain live until Drop.
@@ -161,6 +163,10 @@ impl RegisteredPage {
 
     pub(super) fn entry(&self) -> *const c_void {
         self.mapping.0.as_ptr()
+    }
+
+    pub(super) fn code_bytes(&self) -> usize {
+        self.code_bytes
     }
 
     fn unwind(&self) -> *const c_void {
