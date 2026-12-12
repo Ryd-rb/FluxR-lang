@@ -29,6 +29,7 @@ pub struct Migration {
     pub from: Schema,
     pub to: Schema,
     limits: Limits,
+    source: String,
 }
 impl Migration {
     pub fn reserved_instructions(&self) -> u64 {
@@ -88,7 +89,34 @@ impl Migration {
             from,
             to,
             limits,
+            source: source.into(),
         })
+    }
+    pub(crate) fn preflight(&self) -> Result<()> {
+        let info = self.snapshot.snapshot().info().map_err(Fault::runtime)?;
+        let (inputs, output) = &info.exports[&self.export];
+        let [input] = inputs.as_slice() else {
+            return Err(Fault::new(
+                "state_schema",
+                "migration",
+                "migration requires one state argument",
+            ));
+        };
+        let doc = SourceDocument::parse(&self.source).map_err(Fault::checked)?;
+        self.from.matches_type(&doc, input)?;
+        self.to.matches_type(&doc, output)
+    }
+    pub(crate) fn retained_bytes(&self) -> Result<usize> {
+        self.from.fingerprint()?;
+        self.to.fingerprint()?;
+        Ok(self
+            .source
+            .len()
+            .saturating_mul(2)
+            .saturating_add(self.snapshot.snapshot().module().encode().len())
+            .saturating_add(
+                serde_json::to_vec(&(&self.from, &self.to)).map_or(usize::MAX, |v| v.len()),
+            ))
     }
     pub fn run(&self, value: &Value, cancellation: &Cancellation) -> Result<Value> {
         cancellation.check()?;
@@ -105,6 +133,73 @@ impl Migration {
         cancellation.check()?;
         self.to.validate(&result)?;
         Ok(result)
+    }
+}
+
+/// A bounded contiguous sequence of pure checked state transformations.
+/// Intermediate values remain private; publication belongs to the coordinator.
+pub struct MigrationChain {
+    steps: Vec<Migration>,
+}
+impl MigrationChain {
+    pub const MAX_STEPS: usize = 16;
+    pub fn prepare(steps: Vec<Migration>) -> Result<Self> {
+        if steps.is_empty() || steps.len() > Self::MAX_STEPS {
+            return Err(Fault::new(
+                "migration_budget",
+                "migration",
+                "chain requires 1..=16 steps",
+            ));
+        }
+        steps[0].from.fingerprint()?;
+        let mut ids = std::collections::BTreeSet::new();
+        ids.insert(steps[0].from.id.clone());
+        for (i, step) in steps.iter().enumerate() {
+            step.preflight()?;
+            if (i > 0 && steps[i - 1].to != step.from) || !ids.insert(step.to.id.clone()) {
+                return Err(Fault::new(
+                    "state_schema",
+                    "migration",
+                    "chain schemas must be contiguous and use distinct IDs",
+                ));
+            }
+        }
+        Ok(Self { steps })
+    }
+    pub(crate) fn single(step: Migration) -> Self {
+        Self { steps: vec![step] }
+    }
+    pub fn from(&self) -> &Schema {
+        &self.steps[0].from
+    }
+    pub fn to(&self) -> &Schema {
+        &self.steps[self.steps.len() - 1].to
+    }
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+    pub fn reserved_instructions(&self) -> u64 {
+        self.steps
+            .iter()
+            .fold(0u64, |n, s| n.saturating_add(s.reserved_instructions()))
+    }
+    pub(crate) fn steps(&self) -> &[Migration] {
+        &self.steps
+    }
+    pub fn run(&self, value: &Value, cancellation: &Cancellation) -> Result<Value> {
+        let mut steps = self.steps.iter();
+        let mut staged = steps
+            .next()
+            .expect("nonempty admitted chain")
+            .run(value, cancellation)?;
+        for step in steps {
+            staged = step.run(&staged, cancellation)?;
+        }
+        cancellation.check()?;
+        Ok(staged)
     }
 }
 

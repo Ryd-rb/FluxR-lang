@@ -1,0 +1,4 @@
+fluxr 1
+rec Old 3 score int roll uint bonus int
+rec New 4 score int roll uint bonus int level int
+pub migrate 1 state record Old record New ret new New 4 field state score field state roll field state bonus 3

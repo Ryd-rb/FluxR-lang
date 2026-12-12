@@ -33,6 +33,9 @@ obligations to one publisher revision. Its conclusions cover the supplied cases.
 one publication and requires a fresh grant for activation.
 [Structured impact](structured-impact.md) reports affected checks and
 preparations in shadow mode. All applicable checks remain required.
+[Game migration chains](../crates/fluxr-game-host/STATE.md#publish-a-migration-chain)
+validate intermediate versions privately and publish the final code and state
+together. Recovery uses a retained checkpoint and a fresh publication epoch.
 [Muted game trials](../crates/fluxr-game-host/EXPERIMENTS.md#replay-a-muted-trial)
 resume pinned inputs on isolated forks and require fresh live publication.
 [Continuous runtime publication](continuous-runtime.md) bounds retained

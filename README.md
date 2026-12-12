@@ -35,6 +35,8 @@ To recover a stale statement after a sibling edit,
 while keeping the full suite mandatory.
 [Replay muted trials](crates/fluxr-game-host/EXPERIMENTS.md#replay-a-muted-trial)
 to compare game changes from the same checkpoint.
+[Upgrade game and task state](crates/fluxr-game-host/STATE.md#publish-a-migration-chain)
+through multiple schemas in a single publication.
 Use [continuous runtime publication](docs/continuous-runtime.md) to switch
 future calls while older calls finish against their pinned generations.
 For local failure analysis, [record and replay task schedules](docs/task-replay.md)

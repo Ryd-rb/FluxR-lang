@@ -36,6 +36,59 @@ retains at most 256 game/task-export schema bindings; reusing an ID with another
 descriptor rejects, and filling that ledger reports `schema_identity_pressure`.
 F32 state is finite and preserves its bit representation, including signed zero.
 
+## Publish a migration chain
+
+Use `TransitionCapture::prepare_chain` to skip publishing an intermediate
+version. For example, the counter fixtures move from `old.fluxr` through the
+schema of `new.fluxr` to `v3.fluxr`. The two checked migrations rename the
+progress field to score, preserve the random roll and add bonus and level.
+Only the final game source is installed. No intermediate game tick, task
+command or provider effect runs.
+
+1. Configure checkpoint schemas and retain a checkpoint if recovery is needed.
+   Capture a transition. Use `Migration::prepare` for each edge and
+   `MigrationChain::prepare` for the ordered game edges. Supply 1–16 pure
+   checked transformations with distinct version IDs and identical descriptors
+   on both sides of each join. Every export takes one matching state value
+   and returns the next.
+2. Call `capture.prepare_chain(final_source, game_chain, tasks)`, where
+   `tasks` maps every captured task ID to a vector of `TaskMigration` values
+   following the same versions. Preparation checks the initial schemas and
+   retained identities, task descriptors, final entry type and native service
+   closure. Across all versions the cap is 64 tasks and 4,000,000 reserved
+   instructions, allowing a second transformation for each terminal result.
+   Admitted migration modules have an aggregate 8 MiB logical byte limit.
+   These charges and the coordinator's reservation are separate from physical
+   process memory. Callers must bound the inputs they construct before admission.
+3. Use `Coordinator::migrate` with cancellation and progress. It checks the
+   captured publication at the boundary, then transforms the actual live state
+   in private storage. Each step validates game and task state together before
+   the next step starts. Intermediate handle values undergo structural checks
+   only. The final generation must pass provider remapping before publication.
+   A failed or interrupted chain releases the preparation reservation. Progress
+   can include completed private transformations even when nothing went live.
+4. On success a single authority check publishes final code, state, task
+   continuations and schema bindings, including intermediate schema identities.
+   Existing readers keep their pinned generations. A generation captured before
+   publication cannot commit a stale result afterward.
+
+There is no automatic inverse. An explicitly authored reverse transformation
+can publish an earlier schema under a new epoch if its original identity and
+all the same checks hold. Discarded fields stay discarded. To recover an
+earlier value, restore its retained checkpoint through `rollback` under a
+fresh publication epoch. Use `RequireReversible` to
+refuse a restore across irreversible effects. `LogicalState` preserves emitted
+effects and reports their IDs. Neither mode rewinds external systems.
+
+From the repository root, run the matched example with
+`cargo run --locked --release --manifest-path crates/fluxr-game-host/Cargo.toml --example bench_migration_chains -- 24`.
+It alternates a pair of separately published upgrades with the single chain.
+Times cover preparation, the entire paused migration through publication,
+standalone checked calls and checkpoint restore. Peak heap deltas measure
+requested Rust bytes above the start of each preparation and pause.
+The benchmark holds an old reader and uses a game without active tasks.
+Task and failure cases are in `tests/migration_chains.rs`.
+
 ## Checkpoint data and compatibility
 
 `checkpoint::Data` and `fluxr-world-checkpoint-v1` are independent of source,

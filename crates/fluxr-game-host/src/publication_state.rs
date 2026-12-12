@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     checkpoint::{self, Data, RestoreReceipt, RollbackMode, WorldImage},
-    migration::{Cancellation, Migration, Progress},
+    migration::{Cancellation, Migration, MigrationChain, Progress},
     retention::{Entry, Pressure, Retention},
     state_schema::Schema,
 };
@@ -96,6 +96,9 @@ impl RetainedCheckpoint {
 pub struct TransitionCapture {
     capture: Capture,
     _reservation: Arc<()>,
+    schema: Option<Schema>,
+    task_schemas: BTreeMap<String, (String, Schema)>,
+    bindings: BTreeMap<String, String>,
 }
 pub struct TaskMigration {
     pub migration: Migration,
@@ -105,8 +108,9 @@ pub struct Transition {
     candidate: VersionedCandidate,
     code: Arc<CodeGeneration>,
     base: WorldPin,
-    game: Migration,
-    tasks: BTreeMap<String, TaskMigration>,
+    game: MigrationChain,
+    tasks: BTreeMap<String, Vec<TaskMigration>>,
+    bindings: BTreeMap<String, String>,
     exact_state: Option<String>,
     _reservation: Arc<()>,
 }
@@ -124,12 +128,40 @@ impl TransitionCapture {
         game: Migration,
         tasks: BTreeMap<String, TaskMigration>,
     ) -> Result<Transition> {
+        self.prepare_inner(
+            source,
+            MigrationChain::single(game),
+            tasks.into_iter().map(|(id, m)| (id, vec![m])).collect(),
+            false,
+        )
+    }
+    /// Preflight every version and publish only the final source/state pair.
+    /// Task chains must follow the same schema IDs and number of steps as game.
+    pub fn prepare_chain(
+        self,
+        source: &str,
+        game: MigrationChain,
+        tasks: BTreeMap<String, Vec<TaskMigration>>,
+    ) -> Result<Transition> {
+        self.prepare_inner(source, game, tasks, true)
+    }
+    fn prepare_inner(
+        self,
+        source: &str,
+        game: MigrationChain,
+        tasks: BTreeMap<String, Vec<TaskMigration>>,
+        preflight: bool,
+    ) -> Result<Transition> {
         let c = &self.capture;
-        if source.len() > MAX_TRANSITION_BYTES || tasks.len() > 64 {
+        if source.len() > MAX_TRANSITION_BYTES
+            || tasks.len() > 64
+            || tasks.values().any(|steps| steps.len() != game.len())
+        {
             return Err(fault("resource_limit", "transition preparation bound"));
         }
         let fuel = tasks
             .values()
+            .flatten()
             .try_fold(game.reserved_instructions(), |n, t| {
                 t.migration
                     .reserved_instructions()
@@ -139,6 +171,79 @@ impl TransitionCapture {
             .ok_or_else(|| fault("migration_budget", "aggregate fuel overflow"))?;
         if fuel > MAX_TRANSITION_FUEL {
             return Err(fault("migration_budget", "aggregate paused fuel policy"));
+        }
+        let mut bindings = self.bindings.clone();
+        if preflight {
+            game.steps()
+                .iter()
+                .chain(tasks.values().flatten().map(|t| &t.migration))
+                .try_fold(0usize, |n, m| -> Result<usize> {
+                    let bytes = n.saturating_add(m.retained_bytes()?);
+                    if bytes > MAX_TRANSITION_BYTES {
+                        return Err(fault(
+                            "migration_budget",
+                            "aggregate retained migration bytes",
+                        ));
+                    }
+                    Ok(bytes)
+                })?;
+            if self.schema.as_ref() != Some(game.from()) || tasks.len() != self.task_schemas.len() {
+                return Err(fault(
+                    "state_schema",
+                    "complete captured game/task schemas required",
+                ));
+            }
+            for step in game.steps() {
+                bind_schema(
+                    &mut bindings,
+                    format!("game/{}", step.to.id),
+                    step.to.fingerprint()?,
+                )?;
+            }
+            for (id, steps) in &tasks {
+                let (export, shape) = self
+                    .task_schemas
+                    .get(id)
+                    .ok_or_else(|| fault("state_schema", "unknown task migration"))?;
+                if steps.len() != game.len() {
+                    return Err(fault(
+                        "state_schema",
+                        "task chain must follow every game version",
+                    ));
+                }
+                let mut from = shape;
+                for (m, g) in steps.iter().zip(game.steps()) {
+                    m.migration.preflight()?;
+                    m.schema
+                        .validate()
+                        .map_err(|_| fault("state_schema", "invalid task descriptor"))?;
+                    if !matches!(&m.migration.to.shape, crate::state_schema::Shape::Record(fields)
+                        if fields.len() == m.schema.cells && fields.iter().all(|f|
+                            matches!(f.shape, crate::state_schema::Shape::I64 | crate::state_schema::Shape::Handle(_))))
+                    {
+                        return Err(fault(
+                            "state_schema",
+                            "task migration requires matching signed-cell record",
+                        ));
+                    }
+                    if &m.migration.from != from
+                        || m.migration.from.id != g.from.id
+                        || m.migration.to.id != g.to.id
+                        || m.schema.id != g.to.id
+                    {
+                        return Err(fault("state_schema", "noncontiguous task chain"));
+                    }
+                    bind_schema(
+                        &mut bindings,
+                        format!("task/{export}/{}", m.schema.id),
+                        task_binding(&m.migration.to, &m.schema)?,
+                    )?;
+                    from = &m.migration.to;
+                }
+            }
+        } else {
+            // Legacy single-step preparation retains its boundary validation.
+            bindings.clear();
         }
         let doc = SourceDocument::parse(source).map_err(Fault::checked)?;
         if doc.has_native_items() {
@@ -165,8 +270,8 @@ impl TransitionCapture {
                 "migration cannot change native service closure",
             ));
         }
-        game.to.matches_type(&doc, &info.exports["game_init"].1)?;
-        if game.from.id != c.base.state_schema_id || game.to.id == game.from.id {
+        game.to().matches_type(&doc, &info.exports["game_init"].1)?;
+        if game.from().id != c.base.state_schema_id || game.to().id == game.from().id {
             return Err(fault(
                 "state_schema",
                 "explicit schema transition requires a new schema ID",
@@ -204,6 +309,7 @@ impl TransitionCapture {
             base: c.base.clone(),
             game,
             tasks,
+            bindings,
             exact_state: None,
             _reservation: self._reservation,
         })
@@ -248,6 +354,18 @@ impl Coordinator {
         Ok(TransitionCapture {
             capture: self.capture(),
             _reservation: reservation,
+            schema: self.checkpoints.schema.clone(),
+            task_schemas: self
+                .checkpoints
+                .task_shapes
+                .iter()
+                .filter_map(|(id, shape)| {
+                    self.tasks
+                        .get(id)
+                        .map(|t| (id.clone(), (t.export().to_string(), shape.clone())))
+                })
+                .collect(),
+            bindings: self.checkpoints.schema_bindings.clone(),
         })
     }
     pub fn checkpoint_pressure(&self) -> Pressure {
@@ -585,8 +703,17 @@ impl Coordinator {
         cancellation: &Cancellation,
         progress: &Progress,
     ) -> Result<RestoreReceipt> {
+        self.migrate_observed(transition, cancellation, progress, || {})
+    }
+    fn migrate_observed(
+        &mut self,
+        transition: Transition,
+        cancellation: &Cancellation,
+        progress: &Progress,
+        mut version_staged: impl FnMut(),
+    ) -> Result<RestoreReceipt> {
         progress.phase(1);
-        let result = self.migrate_paused(transition, cancellation, progress);
+        let result = self.migrate_paused(transition, cancellation, progress, &mut version_staged);
         progress.phase(if result.is_ok() { 3 } else { 4 });
         result
     }
@@ -595,6 +722,7 @@ impl Coordinator {
         t: Transition,
         cancel: &Cancellation,
         progress: &Progress,
+        version_staged: &mut impl FnMut(),
     ) -> Result<RestoreReceipt> {
         self.reserve()?;
         cancel.check()?;
@@ -618,41 +746,49 @@ impl Coordinator {
         }
         // Capture ACTUAL current old-schema progress under the exclusive fence.
         let mut data = self.checkpoint_data()?;
-        if data.schema != t.game.from || t.tasks.len() != data.tasks.len() {
+        if &data.schema != t.game.from() || t.tasks.len() != data.tasks.len() {
             return Err(fault(
                 "state_schema",
                 "complete game/task migration required",
             ));
         }
         progress.phase(2);
-        data.world.state = t.game.run(&data.world.state, cancel)?;
-        data.schema = t.game.to.clone();
-        data.schema_sha256 = data.schema.fingerprint()?;
-        data.world.pin.state_schema_id = data.schema.id.clone();
-        progress.advance();
-        for (id, image) in &mut data.tasks {
-            let m = t
-                .tasks
-                .get(id)
-                .ok_or_else(|| fault("state_schema", "task migration missing"))?;
-            if data.task_shapes.get(id) != Some(&m.migration.from)
-                || m.migration.to.id != data.schema.id
-                || m.schema.id != data.schema.id
-            {
-                return Err(fault("state_schema", "task migration schema"));
-            }
-            image.cells = checkpoint::task_cells(
-                m.migration
-                    .run(&checkpoint::task_value(&image.cells), cancel)?,
-            )?;
-            if let Some(cells) = &image.terminal {
-                image.terminal = Some(checkpoint::task_cells(
-                    m.migration.run(&checkpoint::task_value(cells), cancel)?,
-                )?);
-            }
-            image.schema = m.schema.clone();
-            data.task_shapes.insert(id.clone(), m.migration.to.clone());
+        for (index, game) in t.game.steps().iter().enumerate() {
+            data.world.state = game.run(&data.world.state, cancel)?;
+            data.schema = game.to.clone();
+            data.schema_sha256 = data.schema.fingerprint()?;
+            data.world.pin.state_schema_id = data.schema.id.clone();
             progress.advance();
+            for (id, image) in &mut data.tasks {
+                let m = t
+                    .tasks
+                    .get(id)
+                    .and_then(|steps| steps.get(index))
+                    .ok_or_else(|| fault("state_schema", "task migration missing"))?;
+                if data.task_shapes.get(id) != Some(&m.migration.from)
+                    || m.schema.id != m.migration.to.id
+                    || m.schema.id != game.to.id
+                {
+                    return Err(fault("state_schema", "task migration schema"));
+                }
+                image.cells = checkpoint::task_cells(
+                    m.migration
+                        .run(&checkpoint::task_value(&image.cells), cancel)?,
+                )?;
+                if let Some(cells) = &image.terminal {
+                    image.terminal = Some(checkpoint::task_cells(
+                        m.migration.run(&checkpoint::task_value(cells), cancel)?,
+                    )?);
+                }
+                image.schema = m.schema.clone();
+                data.task_shapes.insert(id.clone(), m.migration.to.clone());
+                progress.advance();
+            }
+            // Validate the coherent intermediate version, including task cell
+            // counts and marked references, before a later step can discard it.
+            data.validate()?;
+            version_staged();
+            cancel.check()?;
         }
         data.world.pin.code_revision = task_world(&WorldPin {
             code_revision: t.code.revision.clone(),
@@ -661,7 +797,7 @@ impl Coordinator {
         .code_revision;
         data.validate()?;
         cancel.check()?;
-        self.restore_data(
+        self.restore_data_bound(
             data,
             t.code,
             t.candidate,
@@ -670,6 +806,7 @@ impl Coordinator {
             self.game.world.state_entities.clone(),
             RollbackMode::LogicalState,
             cancel,
+            t.bindings,
         )
     }
     pub fn rollback(
@@ -714,7 +851,7 @@ impl Coordinator {
     }
     fn restore_data(
         &mut self,
-        mut data: Data,
+        data: Data,
         code: Arc<CodeGeneration>,
         candidate: VersionedCandidate,
         retained: Option<Arc<Generation>>,
@@ -723,9 +860,36 @@ impl Coordinator {
         mode: RollbackMode,
         cancel: &Cancellation,
     ) -> Result<RestoreReceipt> {
+        self.restore_data_bound(
+            data,
+            code,
+            candidate,
+            retained,
+            asset_capture,
+            entity_paths,
+            mode,
+            cancel,
+            BTreeMap::new(),
+        )
+    }
+    fn restore_data_bound(
+        &mut self,
+        mut data: Data,
+        code: Arc<CodeGeneration>,
+        candidate: VersionedCandidate,
+        retained: Option<Arc<Generation>>,
+        asset_capture: Option<AssetCapture>,
+        entity_paths: Arc<Vec<Vec<usize>>>,
+        mode: RollbackMode,
+        cancel: &Cancellation,
+        extra_bindings: BTreeMap<String, String>,
+    ) -> Result<RestoreReceipt> {
         data.validate()?;
         self.checkpoint_capabilities()?;
         let mut bindings = self.checkpoints.schema_bindings.clone();
+        for (key, fingerprint) in extra_bindings {
+            bind_schema(&mut bindings, key, fingerprint)?;
+        }
         bind_schema(
             &mut bindings,
             format!("game/{}", data.schema.id),
@@ -1170,6 +1334,83 @@ mod tests {
                     .collect(),
             ),
         }
+    }
+    #[test]
+    fn cancellation_between_versions_preserves_checkpoint_and_reservation() {
+        let mut host = crate::Host::new();
+        let game = host
+            .load(std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/examples/state-migration/game.json"
+            )))
+            .unwrap();
+        let mut c = Coordinator::new(game, Default::default()).unwrap();
+        let old = schema(
+            "counter@v1",
+            vec![("progress", Shape::I64), ("roll", Shape::U64)],
+        );
+        let mid = schema(
+            "counter@v2",
+            vec![
+                ("score", Shape::I64),
+                ("roll", Shape::U64),
+                ("bonus", Shape::I64),
+            ],
+        );
+        let new = schema(
+            "counter@v3",
+            vec![
+                ("score", Shape::I64),
+                ("roll", Shape::U64),
+                ("bonus", Shape::I64),
+                ("level", Shape::I64),
+            ],
+        );
+        c.configure_checkpoints(old.clone(), BTreeMap::new())
+            .unwrap();
+        assert_eq!(c.note_irreversible_effect().unwrap(), 1);
+        let before = c.checkpoint().unwrap();
+        // The second step traps if reached. A deterministic operator schedule
+        // cancels immediately after the first coherent private version.
+        let trap = include_str!("../examples/state-migration/game-migration-v3.fluxr")
+            .replace("field state score", "div 1 0");
+        let chain = MigrationChain::prepare(vec![
+            Migration::prepare(
+                include_str!("../examples/state-migration/game-migration.fluxr"),
+                "migrate",
+                old,
+                mid.clone(),
+                Default::default(),
+            )
+            .unwrap(),
+            Migration::prepare(&trap, "migrate", mid, new, Default::default()).unwrap(),
+        ])
+        .unwrap();
+        let transition = c
+            .transition_capture()
+            .unwrap()
+            .prepare_chain(
+                include_str!("../examples/state-migration/v3.fluxr"),
+                chain,
+                BTreeMap::new(),
+            )
+            .unwrap();
+        let cancellation = Cancellation::default();
+        let progress = Progress::default();
+        let mut staged = 0;
+        let error = c
+            .migrate_observed(transition, &cancellation, &progress, || {
+                staged += 1;
+                cancellation.cancel();
+            })
+            .unwrap_err();
+        assert_eq!(staged, 1);
+        assert_eq!(error.code, "cancelled");
+        assert_eq!(progress.inspect(), ("failed", 1));
+        assert_eq!(c.checkpoint().unwrap().value.bytes(), before.value.bytes());
+        assert_eq!(c.inspect().prepared_state_reservation_bytes, 0);
+        assert_eq!(c.inspect().prepared_code_reservations, 0);
+        assert_eq!(c.note_irreversible_effect().unwrap(), 2);
     }
     #[test]
     fn last_authority_failure_preserves_state_and_original_running_attempt() {
