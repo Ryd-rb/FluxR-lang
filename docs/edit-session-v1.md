@@ -65,6 +65,7 @@ and `error`. The initial ready reply and framing failures use a null ID.
 | Operation | Fields in the command in addition to `op` | Effect |
 | --- | --- | --- |
 | `inspect` | Optional `declaration` and `brief` | Inventory or a declaration view. Brief defaults to true. |
+| `behavior` | `query` and optional `cursor`, `limits` and `brief` | [Search checked dependencies](behavior-queries.md) at the active base. |
 | `draft` | `declaration` | Open one editable declaration and return the draft pin and brief context. |
 | `context` | Pin and optional `brief` | Read the declaration before filling the hole. |
 | `expand` | Pin and `selection` | Retrieve chosen signatures or source and retain dependency reads. |

@@ -11,6 +11,9 @@ use std::sync::{Arc, OnceLock};
 
 mod query;
 pub use query::{BehaviorImpact, DeclarationDependencies, DeclarationKey, DependencyManifest};
+mod behavior;
+pub use behavior::{BehaviorCursor, BehaviorIndex, BehaviorLimits, BehaviorMatch, BehaviorPage,
+    BehaviorQuery, BehaviorRow, BehaviorVisibility, LocalWrite, UnknownEffect};
 mod versioned;
 pub use versioned::{
     ProgramVersion, VersionedActivation, VersionedCandidate, VersionedProgram, VersionedSnapshot,

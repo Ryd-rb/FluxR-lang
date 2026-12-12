@@ -421,6 +421,8 @@ impl FunctionSource {
 /// At most 65536 source nodes per document; linked input is bounded to 8 MiB.
 #[derive(Clone, Debug)]
 pub struct SourceMap {
+    // Immutable parser provenance; public SourceDocument metadata is mutable.
+    pub(crate) native_metadata: Option<(Vec<super::NativeItemSpan>, String)>,
     pub(crate) origin: Option<Arc<SourceIdentity>>,
     pub(crate) fingerprint: [u8; 32],
     pub(crate) functions: Vec<FunctionSource>,
@@ -449,6 +451,7 @@ impl SourceMap {
     }
     pub(crate) fn bind(source: &Source, functions: Vec<FunctionSource>) -> Self {
         Self {
+            native_metadata: None,
             origin: None,
             fingerprint: super::compile::source_fingerprint(source),
             functions,

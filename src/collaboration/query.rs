@@ -59,7 +59,7 @@ pub struct BehaviorImpact {
 }
 
 impl Snapshot {
-    fn declaration_key(&self, index: usize) -> DeclarationKey {
+    pub(super) fn declaration_key(&self, index: usize) -> DeclarationKey {
         let function = &self.source.functions[index];
         DeclarationKey {
             receiver: function.receiver.clone(),

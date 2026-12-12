@@ -1,0 +1,14 @@
+fluxr 1
+inputs 1 tax int
+rec Net 1 amount int
+rec Gross 1 amount int
+method Net quote 1 self record Net int ret add field self amount input tax
+method Gross quote 1 self record Gross int ret field self amount
+fn adjust @ii x do @i total 2 set total m new Net 1 x quote 0 ret total
+fn bracket @ii x do 0 1 if lt x 1 1 ret call adjust 1 x 1 ret call band 1 sub x 1
+fn band @ii x ret call bracket 1 x
+fn notify @ii x ret host audit @ii x
+fn unused @ii x ret sub x input tax
+pub invoice @ii x ret call bracket 1 x
+pub booked @ii x ret call notify 1 call adjust 1 x
+pub saved @ii x ret m new Gross 1 x quote 0

@@ -260,6 +260,9 @@ impl CurrentSource {
     pub fn original_source(&self) -> &str {
         &self.text
     }
+    pub(crate) fn checked_document(&self) -> &SourceDocument {
+        &self.document
+    }
     pub fn version(&self) -> ProgramVersion {
         self.capture.version()
     }

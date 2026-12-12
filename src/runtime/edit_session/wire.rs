@@ -48,6 +48,15 @@ fn brief_default() -> bool {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
+    Behavior {
+        query: BehaviorQuery,
+        #[serde(default)]
+        brief: bool,
+        #[serde(default)]
+        cursor: Option<BehaviorCursor>,
+        #[serde(default)]
+        limits: BehaviorLimits,
+    },
     Inspect {
         #[serde(default)]
         declaration: Option<DeclarationKey>,
@@ -103,7 +112,7 @@ pub(super) enum Command {
 impl Command {
     pub fn draft_pin(&self) -> Option<(&str, Counter)> {
         match self {
-            Self::Inspect { .. } | Self::Draft { .. } => None,
+            Self::Inspect { .. } | Self::Draft { .. } | Self::Behavior { .. } => None,
             Self::Context {
                 draft, generation, ..
             }

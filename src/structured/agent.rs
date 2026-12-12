@@ -270,6 +270,8 @@ pub(super) fn parse_unified_completion(
         hash.update(bytes);
     }
     let mut source_map = SourceMap::bind(&source, parser.function_sources);
+    let native_digest = format!("{:x}", hash.finalize());
+    source_map.native_metadata = Some((parser.native_spans.clone(), native_digest.clone()));
     source_map.origin = parser.identity;
     source_map.inputs = parser.input_sources;
     source_map.records = parser.record_sources;
@@ -287,7 +289,7 @@ pub(super) fn parse_unified_completion(
             source,
             checked_text,
             native_spans: parser.native_spans,
-            native_digest: format!("{:x}", hash.finalize()),
+            native_digest,
         },
         budget,
     ))

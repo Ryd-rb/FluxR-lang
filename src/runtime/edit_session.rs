@@ -2,7 +2,10 @@
 //! Publication changes this session's in-memory source; it never runs or saves it.
 use super::RuntimeError;
 use crate::{
-    collaboration::{DeclarationKey, Mode, Snapshot, Target, VersionedProgram},
+    collaboration::{
+        BehaviorCursor, BehaviorIndex, BehaviorLimits, BehaviorQuery, BehaviorVisibility,
+        DeclarationKey, Mode, Snapshot, Target, VersionedProgram,
+    },
     structured::{
         SourceDocument,
         authoring::{
@@ -63,6 +66,7 @@ pub struct EditSession {
     compiler: [u8; 32],
     program: VersionedProgram,
     source: CurrentSource,
+    behavior: Option<(BehaviorIndex, BehaviorVisibility)>,
     clients: BTreeMap<u64, ClientState>,
     next_client: u64,
     next_draft: u64,
@@ -133,6 +137,7 @@ impl EditSession {
             compiler,
             program,
             source,
+            behavior: None,
             clients: BTreeMap::new(),
             next_client: 0,
             next_draft: 0,
@@ -270,6 +275,12 @@ impl EditSession {
         }
         let cancel = Cancellation::default();
         match request.command {
+            Command::Behavior {
+                query,
+                cursor,
+                limits,
+                brief,
+            } => self.behavior_page(&query, cursor.as_ref(), limits, brief),
             Command::Inspect { declaration, brief } => {
                 if let Some(key) = declaration {
                     let draft = self
@@ -337,6 +348,61 @@ impl EditSession {
             }
             command => self.draft_operation(owner, command, &cancel),
         }
+    }
+
+    fn behavior_page(
+        &mut self,
+        query: &BehaviorQuery,
+        cursor: Option<&BehaviorCursor>,
+        limits: BehaviorLimits,
+        brief: bool,
+    ) -> Result<Value> {
+        // The local session already exposes every checked declaration through
+        // inspect. Service visibility follows the admitted edit contracts.
+        // Neither the request nor its cursor can define the host's policy.
+        if self.behavior.is_none() {
+            let snapshot = self.program.snapshot();
+            let document = self.source.checked_document();
+            let index =
+                BehaviorIndex::new_at_epoch(snapshot, document, self.program.version().epoch)?;
+            let visibility = BehaviorVisibility {
+                declarations: document
+                    .source
+                    .functions
+                    .iter()
+                    .map(|f| DeclarationKey {
+                        receiver: f.receiver.clone(),
+                        name: f.name.clone(),
+                    })
+                    .collect(),
+                service_names: snapshot.module().host_requirements()?.into_keys().collect(),
+            };
+            self.behavior = Some((index, visibility));
+        }
+        let (index, visibility) = self.behavior.as_ref().expect("index built above");
+        let page = index
+            .query(query, visibility, cursor, limits)
+            .map_err(|e| error("invalid_query", e.to_string()))?;
+        if brief {
+            // The session envelope already identifies the exact source and
+            // epoch. Preserve membership, uncertainty and pagination verbatim.
+            let rows: Vec<_> = page
+                .rows
+                .iter()
+                .map(|r| {
+                    json!({
+                        "declaration": r.declaration, "span": r.location.span,
+                        "matched": r.matched, "unknown_effects": r.unknown_effects,
+                    })
+                })
+                .collect();
+            return Ok(json!({
+                "schema": "fluxr-behavior-brief-v1", "analysis_only": true,
+                "static_observations": true, "allocation_evidence": page.allocation_evidence,
+                "rows": rows, "next": page.next
+            }));
+        }
+        serde_json::to_value(page).map_err(|e| error("internal", e.to_string()))
     }
 
     fn draft_operation(
@@ -480,12 +546,15 @@ impl EditSession {
                 let (candidate, _, _) = prepared.into_parts();
                 self.program.activate(candidate, self.requests)?;
                 self.source = next_source;
+                self.behavior = None;
                 for state in self.clients.values_mut() {
                     state.draft = None;
                 }
                 Ok(json!({"status":"published","publication":"in_memory"}))
             }
-            Command::Inspect { .. } | Command::Draft { .. } => unreachable!(),
+            Command::Inspect { .. } | Command::Draft { .. } | Command::Behavior { .. } => {
+                unreachable!()
+            }
         }
     }
 }
