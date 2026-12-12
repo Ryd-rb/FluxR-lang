@@ -281,7 +281,8 @@ impl Module {
         );
         let mut operations = 0;
         for (index, function) in source.functions.iter().enumerate() {
-            let body = compile_body(&env, function, &function.body, &locations).map_err(|e| {
+            let body = compile_body(&env, function, &function.locals, &function.body, &locations)
+                .map_err(|e| {
                 let location = source_map
                     .filter(|map| map.matches(source))
                     .and_then(|map| map.functions.get(index))
@@ -356,7 +357,7 @@ impl Module {
         }
         for &index in changed {
             let function = &source.functions[index];
-            module.code[index] = checker.compiled_body(index, &function.body)?;
+            module.code[index] = checker.compiled_body(index, &function.locals, &function.body)?;
         }
         if module.code.iter().map(|body| body.ops.len()).sum::<usize>() > MAX_CODE {
             return Err(error("module instruction count exceeds limit"));
@@ -426,8 +427,14 @@ pub(crate) struct BodyChecker<'a> {
     env: Environment<'a>,
     // Scoped to one preparation, so compiler/environment changes cannot reuse
     // old code. Borrow the checked AST rather than duplicating proposal bodies.
-    checked: BTreeMap<usize, (&'a [Stmt], Arc<Code>)>,
+    checked: BTreeMap<usize, CheckedBody<'a>>,
     cached_instructions: usize,
+}
+
+struct CheckedBody<'a> {
+    locals: &'a [Binding],
+    body: &'a [Stmt],
+    code: Arc<Code>,
 }
 
 impl<'a> BodyChecker<'a> {
@@ -440,17 +447,33 @@ impl<'a> BodyChecker<'a> {
     }
 
     pub(crate) fn check(&mut self, index: usize, body: &'a [Stmt]) -> Result<(), Error> {
-        let compiled = self.compiled_body(index, body)?;
+        self.check_implementation(index, &self.env.functions[index].locals, body)
+    }
+
+    pub(crate) fn check_implementation(
+        &mut self,
+        index: usize,
+        locals: &'a [Binding],
+        body: &'a [Stmt],
+    ) -> Result<(), Error> {
+        let compiled = self.compiled_body(index, locals, body)?;
         let previous = self
             .checked
             .get(&index)
-            .map_or(0, |(_, code)| code.ops.len());
+            .map_or(0, |cached| cached.code.ops.len());
         let retained = self.cached_instructions - previous + compiled.ops.len();
         // A hostile/conflicting batch must not retain MAX_EDITS full modules.
         // Cache at most one body's code per declaration and at most the admitted
         // module instruction budget. Uncached valid bodies compile on selection.
         if retained <= MAX_CODE {
-            self.checked.insert(index, (body, compiled));
+            self.checked.insert(
+                index,
+                CheckedBody {
+                    locals,
+                    body,
+                    code: compiled,
+                },
+            );
             self.cached_instructions = retained;
         }
         Ok(())
@@ -467,15 +490,31 @@ impl<'a> BodyChecker<'a> {
         Compiler::new(&self.env, function)?.expr(expr, 0)
     }
 
-    fn compiled_body(&self, index: usize, body: &[Stmt]) -> Result<Arc<Code>, Error> {
-        if let Some((checked, compiled)) = self.checked.get(&index)
-            && *checked == body
+    fn compiled_body(
+        &self,
+        index: usize,
+        locals: &[Binding],
+        body: &[Stmt],
+    ) -> Result<Arc<Code>, Error> {
+        if let Some(checked) = self.checked.get(&index)
+            && checked.locals == locals
+            && checked.body == body
         {
-            return Ok(Arc::clone(compiled));
+            return Ok(Arc::clone(&checked.code));
+        }
+        let function = &self.env.functions[index];
+        if locals != function.locals {
+            if locals.len().saturating_add(function.params.len()) > MAX_BINDINGS {
+                return Err(error("binding count exceeds limit"));
+            }
+            for binding in locals {
+                self.env.check_type(&binding.ty)?;
+            }
         }
         compile_body(
             &self.env,
-            &self.env.functions[index],
+            function,
+            locals,
             body,
             &Arc::new(BTreeMap::new()),
         )
@@ -486,10 +525,11 @@ impl<'a> BodyChecker<'a> {
 fn compile_body(
     env: &Environment<'_>,
     function: &Function,
+    locals: &[Binding],
     body: &[Stmt],
     locations: &Arc<BTreeMap<NodeKey, SourceLocation>>,
 ) -> Result<Code, Error> {
-    let mut compiler = Compiler::new(env, function)?;
+    let mut compiler = Compiler::with_locals(env, function, locals)?;
     compiler.locations = locations.clone();
     if !compiler.block(body, 0)? {
         return Err(error(format!(
@@ -941,10 +981,17 @@ struct Compiler<'a, 'src> {
 
 impl<'a, 'src> Compiler<'a, 'src> {
     fn new(env: &'a Environment<'src>, function: &'a Function) -> Result<Self, Error> {
+        Self::with_locals(env, function, &function.locals)
+    }
+    fn with_locals(
+        env: &'a Environment<'src>,
+        function: &'a Function,
+        locals: &[Binding],
+    ) -> Result<Self, Error> {
         Ok(Self {
             env,
             result: &function.result,
-            slots: bindings(function.params.iter().chain(&function.locals))?,
+            slots: bindings(function.params.iter().chain(locals))?,
             ops: Vec::new(),
             loops: Vec::new(),
             locations: Arc::new(BTreeMap::new()),

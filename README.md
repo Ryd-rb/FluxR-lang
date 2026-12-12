@@ -13,7 +13,10 @@ their checked quotient. Use
 `fluxr-cli type-codes SOURCE` for a checked projection. Request a single
 declaration with [`fluxr-cli edit-context SOURCE DECLARATION_JSON --agent`](docs/current-source-edits-v1.md#expand-a-brief-context)
 and use [`edit-node`](docs/current-source-edits-v1.md#replace-one-node) to
-prepare a change against the inspected revision. The [typed JIT and Rust AOT](docs/prepared-execution.md)
+prepare a change against the inspected revision. Use
+[`edit-structure`](docs/current-source-edits-v1.md#edit-a-block-or-change-local-storage)
+to insert statements, replace blocks or change a function's locals and body
+together. The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
 with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.

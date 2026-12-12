@@ -1263,3 +1263,376 @@ fn expansion_fetches_receiver_and_nested_local_types_without_bodies() {
             .is_err()
     );
 }
+
+fn current_ticket(
+    draft: &CurrentDraft,
+    name: &str,
+) -> fluxr::structured::authoring::current::CurrentContext {
+    draft
+        .context(
+            draft.binding(),
+            &key(name),
+            &[],
+            QueryLimits::default(),
+            &Cancellation::default(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn implementation_changes_locals_to_accumulation_loop_and_back_with_manual_artifact_parity() {
+    let direct = "fluxr 1\npub main @i ret 6\npub untouched @i ret 17\nrust 6\nsecret";
+    let loop_tail =
+        "do 2 sum int i int 4 set sum 0 set i 0 while lt i 4 2 bump sum i next i ret sum";
+    for (text, tail) in [
+        (direct.to_owned(), loop_tail),
+        (direct.replace("ret 6", loop_tail), "ret 6"),
+    ] {
+        let (program, pins) = setup(&text);
+        let base = source(&program, &text, &pins);
+        let cancel = Cancellation::default();
+        let draft = base.begin(&[key("main")], &cancel).unwrap();
+        let ctx = current_ticket(&draft, "main");
+        assert_eq!(
+            failure(draft.replace_body(&ctx, tail, &cancel)).kind,
+            FailureKind::UnsupportedEdit
+        );
+        let next = draft.replace_implementation(&ctx, tail, &cancel).unwrap();
+        let p = next.finish("agent", &cancel).unwrap();
+        assert!(matches!(
+            &p.checked_change().change.edits[0],
+            fluxr::collaboration::Edit::ReplaceImplementation { .. }
+        ));
+        let prepared = base.prepare(&[p], &cancel).unwrap();
+        let original = SourceDocument::parse(&text).unwrap();
+        let seam = original.source_map().functions()[0].body_span();
+        let manual = format!("{}{}{}", &text[..seam.start], tail, &text[seam.end..]);
+        assert_eq!(prepared.source(), manual);
+        assert_eq!(
+            prepared.candidate().snapshot().module().encode(),
+            SourceDocument::parse(&manual)
+                .unwrap()
+                .compile()
+                .unwrap()
+                .encode()
+        );
+        assert_eq!(
+            run(prepared.candidate().snapshot().module(), "main"),
+            Value::I64(6)
+        );
+        assert_eq!(program.version().epoch, 0);
+        assert_eq!(base.original_source(), text);
+    }
+}
+
+#[test]
+fn parsed_statement_boundaries_disambiguate_repeated_operands_and_preserve_every_other_byte() {
+    let text = "fluxr 1\npub main @i do @i x 5\n set x 1\n next x  next x\n bump x 1 ret x\npub untouched @i ret 1\nrust 4\nitem";
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = current_ticket(&draft, "main");
+    let changed = draft
+        .delete_statement(&ctx, 0, 2, &cancel)
+        .unwrap()
+        .finish("agent", &cancel)
+        .unwrap();
+    let prepared = base.prepare(&[changed], &cancel).unwrap();
+    assert_eq!(
+        prepared.source(),
+        text.replace("x 5", "x 4")
+            .replace("next x  next x", "next x  ")
+    );
+    assert_eq!(
+        run(prepared.candidate().snapshot().module(), "main"),
+        Value::I64(3)
+    );
+    let inserted = draft
+        .insert_statement(&ctx, 0, 2, "prev x", &cancel)
+        .unwrap()
+        .finish("agent", &cancel)
+        .unwrap();
+    let prepared = base.prepare(&[inserted], &cancel).unwrap();
+    assert_eq!(
+        prepared.source(),
+        text.replace("x 5", "x 6")
+            .replace("next x  next x", "next x  prev x next x")
+    );
+    assert_eq!(
+        run(prepared.candidate().snapshot().module(), "main"),
+        Value::I64(3)
+    );
+}
+
+#[test]
+fn nested_blocks_recompute_only_direct_counts_and_match_complete_manual_edits() {
+    let text = "fluxr 1\npub main @i do @i x 3 set x 0 while lt x 3 2 next x if eq x 2 0 0 ret x\npub untouched @i ret 9";
+    let parsed = SourceDocument::parse(text).unwrap();
+    let blocks = parsed.source_map().functions()[0].blocks();
+    assert_eq!(
+        blocks
+            .iter()
+            .map(|b| b.statements().len())
+            .collect::<Vec<_>>(),
+        [3, 2, 0, 0]
+    );
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = current_ticket(&draft, "main");
+    for (block, statements, before, after) in [
+        (
+            1,
+            vec!["next x".to_owned()],
+            "2 next x if eq x 2 0 0",
+            "1 next x",
+        ),
+        (
+            2,
+            vec!["next x".to_owned()],
+            "if eq x 2 0 0",
+            "if eq x 2 1 next x 0",
+        ),
+    ] {
+        let p = draft
+            .replace_block(&ctx, block, &statements, &cancel)
+            .unwrap()
+            .finish("agent", &cancel)
+            .unwrap();
+        let prepared = base.prepare(&[p], &cancel).unwrap();
+        let manual = text.replace(before, after);
+        assert_eq!(prepared.source(), manual);
+        assert_eq!(
+            prepared.candidate().snapshot().module().encode(),
+            SourceDocument::parse(&manual)
+                .unwrap()
+                .compile()
+                .unwrap()
+                .encode()
+        );
+        assert_eq!(
+            run(prepared.candidate().snapshot().module(), "main"),
+            Value::I64(3)
+        );
+    }
+}
+
+#[test]
+fn virtual_return_block_can_be_rewritten_without_changing_locals() {
+    let text = "fluxr 1\npub main @i ret 1\npub untouched @i ret 8";
+    let parsed = SourceDocument::parse(text).unwrap();
+    assert_eq!(parsed.source_map().functions()[0].blocks().len(), 1);
+    assert_eq!(
+        parsed.source_map().functions()[0].blocks()[0].count_span(),
+        None
+    );
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = current_ticket(&draft, "main");
+    let next = draft
+        .replace_block(&ctx, 0, &["ret 2".into()], &cancel)
+        .unwrap();
+    let prepared = base
+        .prepare(&[next.finish("agent", &cancel).unwrap()], &cancel)
+        .unwrap();
+    assert_eq!(prepared.source(), text.replace("ret 1", "do 0 1 ret 2"));
+    assert_eq!(
+        run(prepared.candidate().snapshot().module(), "main"),
+        Value::I64(2)
+    );
+    assert!(draft.delete_statement(&ctx, 0, 0, &cancel).is_err());
+}
+
+#[test]
+fn new_operations_reject_bad_locals_fragment_smuggling_authority_and_stale_tickets_atomically() {
+    let text = "fluxr 1\npub main @i do @i x 2 set x 1 ret x\npub other @i ret 8";
+    let (program, pins) = setup(text);
+    let base = source(&program, text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main"), key("other")], &cancel).unwrap();
+    let ctx = current_ticket(&draft, "main");
+    let binding = draft.binding().clone();
+    for tail in [
+        "do 2 x int x int 1 ret 0",
+        "do 1 x unknown 1 ret 0",
+        "do 1 x bool 1 ret x",
+        "ret host ungranted int 0",
+        "ret 1 pub injected @i ret 2",
+        "pub main @i ret 1",
+    ] {
+        assert!(
+            draft.replace_implementation(&ctx, tail, &cancel).is_err(),
+            "{tail}"
+        );
+        assert_eq!(draft.binding(), &binding);
+        assert_eq!(draft.unresolved_count(), 2);
+    }
+    for statement in [
+        "1",
+        "next",
+        "next x ret x",
+        "next x ",
+        "bump x true",
+        "set x host ungranted int 0",
+    ] {
+        assert!(
+            draft
+                .insert_statement(&ctx, 0, 1, statement, &cancel)
+                .is_err(),
+            "{statement}"
+        );
+    }
+    for (block, position) in [(10, 0), (0, 3), (0, usize::MAX)] {
+        assert!(
+            draft
+                .delete_statement(&ctx, block, position, &cancel)
+                .is_err()
+        );
+        assert!(
+            draft
+                .insert_statement(&ctx, block, position, "next x", &cancel)
+                .is_err()
+        );
+    }
+    let next = draft
+        .replace_implementation(&ctx, "ret 3", &cancel)
+        .unwrap();
+    assert_eq!(next.unresolved_count(), 1);
+    assert_eq!(
+        failure(next.replace_block(&ctx, 0, &["ret 4".into()], &cancel)).kind,
+        FailureKind::StaleIdentity
+    );
+    let other = current_ticket(&next, "other");
+    assert!(
+        next.replace_implementation(&other, "ret true", &cancel)
+            .is_err()
+    );
+    assert_eq!(next.unresolved_count(), 1);
+    assert_eq!(
+        failure(next.finish("agent", &cancel)).kind,
+        FailureKind::Unresolved
+    );
+    let stopped = Cancellation::default();
+    stopped.cancel();
+    assert_eq!(
+        failure(draft.replace_implementation(&ctx, "ret 2", &stopped)).kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(draft.insert_statement(&ctx, 0, 1, "next x", &stopped)).kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(draft.delete_statement(&ctx, 0, 0, &stopped)).kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(
+        failure(draft.replace_block(&ctx, 0, &["ret 2".into()], &stopped)).kind,
+        FailureKind::Cancelled
+    );
+    assert_eq!(program.version().epoch, 0);
+    assert_eq!(base.original_source(), text);
+}
+
+#[test]
+fn implementation_and_block_edits_pin_new_reads_and_keep_declaration_wide_conflicts() {
+    let (program, pins) = setup(BASE);
+    let base = source(&program, BASE, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("other")], &cancel).unwrap();
+    let ctx = current_ticket(&draft, "other");
+    let writer = proposal(&base, "leaf", "ret 9", "writer");
+    for p in [
+        draft
+            .replace_implementation(&ctx, "do 1 x int 2 set x call leaf 0 ret x", &cancel)
+            .unwrap()
+            .finish("reader", &cancel)
+            .unwrap(),
+        draft
+            .replace_block(&ctx, 0, &["ret call leaf 0".into()], &cancel)
+            .unwrap()
+            .finish("reader", &cancel)
+            .unwrap(),
+    ] {
+        let prepared = base.prepare(&[p, writer.clone()], &cancel).unwrap();
+        assert!(
+            prepared
+                .report()
+                .rejected
+                .iter()
+                .any(|r| r.failure.kind == FailureKind::DependencyConflict)
+        );
+        assert!(prepared.source().contains("pub other 0 int ret 8"));
+    }
+    let implementation = draft
+        .replace_implementation(&ctx, "do 1 x int 2 set x 2 ret x", &cancel)
+        .unwrap()
+        .finish("implementation", &cancel)
+        .unwrap();
+    let body = proposal(&base, "other", "ret 3", "body");
+    let a = base
+        .prepare(&[implementation.clone(), body.clone()], &cancel)
+        .unwrap();
+    let b = base.prepare(&[body, implementation], &cancel).unwrap();
+    assert_eq!(a.source(), b.source());
+    assert!(a.report().accepted.is_empty());
+    assert_eq!(a.report().rejected.len(), 2);
+}
+
+#[test]
+fn statement_count_width_changes_and_large_replacements_respect_post_edit_bounds() {
+    let body = format!("do @i x 9 set x 0 {} ret x", vec!["next x"; 7].join(" "));
+    let text = format!("fluxr 1\npub main @i {body}\npub untouched @i ret 8");
+    let (program, pins) = setup(&text);
+    let base = source(&program, &text, &pins);
+    let cancel = Cancellation::default();
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = current_ticket(&draft, "main");
+    let p = draft
+        .insert_statement(&ctx, 0, 8, "prev x", &cancel)
+        .unwrap()
+        .finish("agent", &cancel)
+        .unwrap();
+    let prepared = base.prepare(&[p], &cancel).unwrap();
+    assert_eq!(
+        prepared.source(),
+        text.replace("x 9", "x 10").replace("ret x", "prev x ret x")
+    );
+    assert_eq!(
+        run(prepared.candidate().snapshot().module(), "main"),
+        Value::I64(6)
+    );
+
+    // Both tails fit independently; summing their byte sizes would wrongly
+    // reject a replacement that does not retain the old statement's bytes.
+    let padding = " ".repeat(140_000);
+    let text = format!("fluxr 1\npub main @i do @i x 2 set x {padding}1 ret x");
+    let (program, pins) = setup(&text);
+    let base = source(&program, &text, &pins);
+    let draft = base.begin(&[key("main")], &cancel).unwrap();
+    let ctx = current_ticket(&draft, "main");
+    let statements = [format!("set x {padding}2"), "ret x".into()];
+    let p = draft
+        .replace_block(&ctx, 0, &statements, &cancel)
+        .unwrap()
+        .finish("agent", &cancel)
+        .unwrap();
+    let prepared = base.prepare(&[p], &cancel).unwrap();
+    assert_eq!(prepared.source(), text.replace("1 ret x", "2 ret x"));
+    assert_eq!(
+        run(prepared.candidate().snapshot().module(), "main"),
+        Value::I64(2)
+    );
+    assert_eq!(
+        failure(draft.insert_statement(&ctx, 0, 1, &statements[0], &cancel)).kind,
+        FailureKind::ResourceLimit
+    );
+    assert_eq!(
+        failure(draft.replace_block(&ctx, 0, &vec!["next x".into(); 32_769], &cancel)).kind,
+        FailureKind::ResourceLimit
+    );
+}

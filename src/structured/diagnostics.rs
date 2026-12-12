@@ -366,12 +366,33 @@ pub(crate) fn bounded(text: &str, maximum: usize) -> (String, bool) {
     (text[..end].to_owned(), end != text.len())
 }
 
+/// Parsed authored statement block. Indices are preorder within a function.
+/// A direct `ret` has one virtual root block without a count token.
+#[derive(Clone, Debug, Serialize)]
+pub struct BlockSource {
+    pub(crate) span: ByteSpan,
+    pub(crate) count: Option<ByteSpan>,
+    pub(crate) statements: Vec<ByteSpan>,
+}
+impl BlockSource {
+    pub fn span(&self) -> ByteSpan {
+        self.span
+    }
+    pub fn count_span(&self) -> Option<ByteSpan> {
+        self.count
+    }
+    pub fn statements(&self) -> &[ByteSpan] {
+        &self.statements
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FunctionSource {
     pub(crate) identity: Arc<SourceIdentity>,
     pub(crate) span: ByteSpan,
     pub(crate) body: ByteSpan,
     pub(crate) nodes: Vec<ByteSpan>,
+    pub(crate) blocks: Vec<BlockSource>,
 }
 impl FunctionSource {
     pub fn identity(&self) -> &SourceIdentity {
@@ -384,6 +405,10 @@ impl FunctionSource {
     /// Locals remain part of the declaration environment, even inside this span.
     pub fn body_span(&self) -> ByteSpan {
         self.body
+    }
+    /// Authored blocks in preorder, including a virtual root for direct returns.
+    pub fn blocks(&self) -> &[BlockSource] {
+        &self.blocks
     }
     /// Statement/expression spans in preorder; synthetic entries use the
     /// documented sugar policy. Function order matches Source::functions.

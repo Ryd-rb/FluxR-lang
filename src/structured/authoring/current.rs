@@ -85,7 +85,7 @@ impl EditFailure {
             required_operation: Some("replace_declaration_or_rebuild_host"),
             ..Self::new(
                 FailureKind::UnsupportedEdit,
-                "body replacement must preserve declarations, locals, native bytes and grants",
+                "edit must preserve signatures, schemas, native bytes, grants and its local-layout policy",
             )
         }
     }
@@ -623,6 +623,18 @@ impl CurrentContext {
         )
     }
 }
+enum TailCheck {
+    Body,
+    Implementation,
+    Node(usize, ByteSpan),
+    Block {
+        block: usize,
+        count: usize,
+        position: usize,
+        inserted: Vec<ByteSpan>,
+    },
+}
+
 impl CurrentDraft {
     pub fn binding(&self) -> &DraftBinding {
         self.draft.binding()
@@ -1021,7 +1033,13 @@ impl CurrentDraft {
             start: span.start,
             end: span.start + after.len(),
         };
-        self.fill_tail(context, index, &tail, Some((ordinal, replacement)), cancel)
+        self.fill_tail(
+            context,
+            index,
+            &tail,
+            TailCheck::Node(ordinal, replacement),
+            cancel,
+        )
     }
 
     /// Replace a `ret EXPR` or `do LOCALS COUNT STMT...` tail. Parse with the
@@ -1034,7 +1052,198 @@ impl CurrentDraft {
         cancel: &Cancellation,
     ) -> EditResult<Self> {
         let index = self.validate_context(context, cancel)?;
-        self.fill_tail(context, index, tail, None, cancel)
+        self.fill_tail(context, index, tail, TailCheck::Body, cancel)
+    }
+
+    /// Replace locals and body together, retaining every declaration and grant.
+    pub fn replace_implementation(
+        &self,
+        context: &CurrentContext,
+        tail: &str,
+        cancel: &Cancellation,
+    ) -> EditResult<Self> {
+        let index = self.validate_context(context, cancel)?;
+        self.fill_tail(context, index, tail, TailCheck::Implementation, cancel)
+    }
+
+    /// Insert one authored statement at a direct parsed block boundary.
+    pub fn insert_statement(
+        &self,
+        context: &CurrentContext,
+        block: usize,
+        position: usize,
+        statement: &str,
+        cancel: &Cancellation,
+    ) -> EditResult<Self> {
+        self.validate_context(context, cancel)?;
+        if statement.len() > MAX_SOURCE_BYTES {
+            return Err(EditFailure::new(
+                FailureKind::ResourceLimit,
+                "statement byte limit",
+            ));
+        }
+        self.splice_statements(context, block, position, 0, &[statement.to_owned()], cancel)
+    }
+
+    /// Delete one direct authored statement, recomputing its containing count.
+    pub fn delete_statement(
+        &self,
+        context: &CurrentContext,
+        block: usize,
+        position: usize,
+        cancel: &Cancellation,
+    ) -> EditResult<Self> {
+        self.splice_statements(context, block, position, 1, &[], cancel)
+    }
+
+    /// Coherently replace a parsed block with independently bounded statements.
+    /// Indices are preorder within the pinned declaration; root is always zero.
+    pub fn replace_block(
+        &self,
+        context: &CurrentContext,
+        block: usize,
+        statements: &[String],
+        cancel: &Cancellation,
+    ) -> EditResult<Self> {
+        let index = self.validate_context(context, cancel)?;
+        let count = self.base.document.source_map().functions()[index]
+            .blocks()
+            .get(block)
+            .ok_or_else(|| EditFailure::new(FailureKind::InvalidRequest, "unknown block"))?
+            .statements()
+            .len();
+        self.splice_statements(context, block, 0, count, statements, cancel)
+    }
+
+    fn splice_statements(
+        &self,
+        context: &CurrentContext,
+        block: usize,
+        position: usize,
+        remove: usize,
+        statements: &[String],
+        cancel: &Cancellation,
+    ) -> EditResult<Self> {
+        let index = self.validate_context(context, cancel)?;
+        let source = &self.base.text;
+        let body = context.body_span;
+        let selected = self.base.document.source_map().functions()[index]
+            .blocks()
+            .get(block)
+            .ok_or_else(|| EditFailure::new(FailureKind::InvalidRequest, "unknown block"))?;
+        let old = selected.statements();
+        if position > old.len() || remove > old.len() - position {
+            return Err(EditFailure::new(
+                FailureKind::InvalidRequest,
+                "invalid statement boundary",
+            ));
+        }
+        let count = (old.len() - remove)
+            .checked_add(statements.len())
+            .filter(|&n| n <= super::super::agent::MAX_ITEMS)
+            .ok_or_else(|| EditFailure::new(FailureKind::ResourceLimit, "statement count limit"))?;
+        let total = statements
+            .iter()
+            .fold(0usize, |n, s| n.saturating_add(s.len()));
+        if total > MAX_SOURCE_BYTES {
+            return Err(EditFailure::new(
+                FailureKind::ResourceLimit,
+                "statement byte limit",
+            ));
+        }
+        if statements.iter().any(|s| s.is_empty() || s.trim() != s) {
+            return Err(EditFailure::new(
+                FailureKind::InvalidRequest,
+                "expected complete statements without surrounding whitespace",
+            ));
+        }
+        let mut tail;
+        let suffix;
+        if let Some(token) = selected.count_span() {
+            let start = old
+                .get(position)
+                .map(|s| s.start)
+                .unwrap_or(selected.span().end);
+            let end = if remove == 0 {
+                start
+            } else {
+                old[position + remove - 1].end
+            };
+            tail = format!(
+                "{}{}{}",
+                &source[body.start..token.start],
+                count,
+                &source[token.end..start]
+            );
+            suffix = &source[end..body.end];
+        } else {
+            // A direct return is a virtual one-statement root block. Materialize
+            // only its body seam when an operation needs a counted block.
+            tail = format!("do 0 {count}");
+            for span in &old[..position] {
+                tail.push(' ');
+                tail.push_str(&source[span.start..span.end]);
+            }
+            suffix = if position + remove < old.len() {
+                &source[old[position + remove].start..body.end]
+            } else {
+                ""
+            };
+        }
+        let separated = |a: Option<&u8>, b: Option<&u8>| {
+            a.zip(b)
+                .is_some_and(|(a, b)| !a.is_ascii_whitespace() && !b.is_ascii_whitespace())
+        };
+        let before = usize::from(separated(
+            tail.as_bytes().last(),
+            statements.first().and_then(|s| s.as_bytes().first()),
+        ));
+        let last = statements
+            .last()
+            .and_then(|s| s.as_bytes().last())
+            .or_else(|| tail.as_bytes().last());
+        let after = usize::from(separated(last, suffix.as_bytes().first()));
+        let size = tail
+            .len()
+            .checked_add(total)
+            .and_then(|n| n.checked_add(statements.len().saturating_sub(1)))
+            .and_then(|n| n.checked_add(before + after))
+            .and_then(|n| n.checked_add(suffix.len()));
+        if size.is_none_or(|n| n > MAX_SOURCE_BYTES) {
+            return Err(EditFailure::new(
+                FailureKind::ResourceLimit,
+                "body byte limit",
+            ));
+        }
+        let mut inserted = Vec::new();
+        for statement in statements {
+            check(cancel)?;
+            if separated(tail.as_bytes().last(), statement.as_bytes().first()) {
+                tail.push(' ');
+            }
+            let start = body.start + tail.len();
+            tail.push_str(statement);
+            inserted.push(ByteSpan {
+                start,
+                end: body.start + tail.len(),
+            });
+        }
+        if after != 0 {
+            tail.push(' ');
+        }
+        tail.push_str(suffix);
+        self.fill_tail(
+            context,
+            index,
+            &tail,
+            TailCheck::Block {
+                block,
+                count,
+                position,
+                inserted,
+            },
+            cancel,
+        )
     }
 
     fn fill_tail(
@@ -1042,7 +1251,7 @@ impl CurrentDraft {
         context: &CurrentContext,
         index: usize,
         tail: &str,
-        node: Option<(usize, ByteSpan)>,
+        shape: TailCheck,
         cancel: &Cancellation,
     ) -> EditResult<Self> {
         if tail.len() > MAX_SOURCE_BYTES {
@@ -1071,15 +1280,40 @@ impl CurrentDraft {
         }
         // The unchanged prefix fixes the parser position and preorder index.
         // A new count or operator must not consume any neighboring tokens.
-        if let Some((ordinal, span)) = node
-            && parsed.source_map().functions()[index].nodes().get(ordinal) != Some(&span)
+        if let TailCheck::Node(ordinal, span) = &shape
+            && parsed.source_map().functions()[index].nodes().get(*ordinal) != Some(span)
         {
             return Err(EditFailure::new(
                 FailureKind::InvalidRequest,
                 "replacement must be exactly one complete node",
             ));
         }
+        if let TailCheck::Block {
+            block,
+            count,
+            position,
+            inserted,
+        } = &shape
+        {
+            let valid = parsed.source_map().functions()[index]
+                .blocks()
+                .get(*block)
+                .is_some_and(|b| {
+                    b.statements().len() == *count
+                        && b.statements().get(*position..position + inserted.len())
+                            == Some(inserted.as_slice())
+                });
+            if !valid {
+                return Err(EditFailure::new(
+                    FailureKind::InvalidRequest,
+                    "replacement must contain exactly the requested complete statements",
+                ));
+            }
+        }
         expected.functions[index].body = parsed.source.functions[index].body.clone();
+        if matches!(shape, TailCheck::Implementation) {
+            expected.functions[index].locals = parsed.source.functions[index].locals.clone();
+        }
         if parsed.source != expected || parsed.native_digest != self.base.document.native_digest {
             return Err(EditFailure::unsupported());
         }
@@ -1088,8 +1322,10 @@ impl CurrentDraft {
         let checked = parsed.compile().map_err(EditFailure::checked)?;
         self.base.check_capabilities(&checked)?;
         check(cancel)?;
-        let draft = self.draft.fill_parsed_body(
+        let draft = self.draft.fill_parsed_implementation(
             &context.ticket,
+            matches!(shape, TailCheck::Implementation)
+                .then(|| parsed.source.functions[index].locals.clone()),
             parsed.source.functions[index].body.clone(),
             cancel,
         )?;
@@ -1115,16 +1351,29 @@ impl CurrentDraft {
         let mut edits = Vec::new();
         for &index in self.replacements.keys() {
             let target = self.base.target(index)?;
-            edits.push(Edit::ReplaceBody {
-                target: target.into(),
-                expected: self
-                    .base
-                    .capture
-                    .snapshot()
-                    .edit_revision(target)
-                    .expect("registered target"),
-                body: self.draft.sketch.functions[index].body.clone(),
-            });
+            let expected = self
+                .base
+                .capture
+                .snapshot()
+                .edit_revision(target)
+                .expect("registered target");
+            let function = &self.draft.sketch.functions[index];
+            edits.push(
+                if function.locals != self.base.document.source.functions[index].locals {
+                    Edit::ReplaceImplementation {
+                        target: target.into(),
+                        expected,
+                        locals: function.locals.clone(),
+                        body: function.body.clone(),
+                    }
+                } else {
+                    Edit::ReplaceBody {
+                        target: target.into(),
+                        expected,
+                        body: function.body.clone(),
+                    }
+                },
+            );
         }
         let checked = CheckedChange {
             change: Change {

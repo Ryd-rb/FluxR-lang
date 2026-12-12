@@ -1,5 +1,9 @@
 # Supported scope
 
+[Structural edits](current-source-edits-v1.md#edit-a-block-or-change-local-storage)
+use parser positions and recompute block counts. A checked implementation
+edit can replace local declarations and statements together.
+
 [Expandable edit contexts](current-source-edits-v1.md#expand-a-brief-context)
 start with a declaration and source revision. Agents can request additional
 signatures, local types or one surrounding declaration.

@@ -1,4 +1,4 @@
-# Current-source body edits v1 — FLX-010
+# Current-source edits v1
 
 `structured::authoring::current` adapts current `fluxr 1` source to the existing
 AH1 draft, `CheckedChange` composition and `VersionedSnapshot` candidate APIs.
@@ -10,17 +10,17 @@ Cargo/rustc, executes checked/native code or activates a module.
 Select an exact `collaboration::DeclarationKey` (receiver plus name) registered
 as an exclusive collaboration target. Replace its complete tail with `ret EXPR`
 or `do LOCALS COUNT STMT...`. The common `SourceDocument` parser handles decimal
-floats (`1.25f`), `utf8` and arithmetic-update sugar. A `do` replacement repeats
-the existing local declarations exactly. The parser supplies original UTF-8 byte
-spans; callers never calculate edit offsets. Unchanged bytes, including native
+floats (`1.25f`), `utf8` and arithmetic-update sugar. A body-only replacement
+repeats the existing local declarations exactly. The separate implementation
+operation can change locals and statements together. The parser supplies
+original UTF-8 byte spans. Unchanged bytes, including native
 items and whitespace outside replaced tails, survive the source round trip.
 
-Names, signatures, parameters, locals, inputs, nominal schemas, declaration
-order, native bytes and grants cannot change through this operation. New native
+Function names, signatures, parameters, inputs, nominal schemas, declaration
+order, native bytes and grants stay fixed throughout these operations. New native
 service requirements or changed service signatures are unsupported. Removing a
 call does not revoke the host's grants. A broader edit returns `unsupported_edit`
-with `required_operation=replace_declaration_or_rebuild_host`; this release does
-not implement that broader operation. Unregistered declarations and reducer
+with `required_operation=replace_declaration_or_rebuild_host`. Unregistered declarations and reducer
 targets are also outside this adapter. Empty/native-only programs have no
 editable checked declaration.
 
@@ -66,6 +66,52 @@ SHA-256 of the entire input before constructing a local draft and emits the
 complete checked candidate on stdout. A stale digest fails without output.
 The input file stays unchanged. A live host must use its retained context
 and recheck authority at publication. Offline output carries no lease.
+
+## Edit a block or change local storage
+
+Use the declaration key and exact SHA-256 from the brief view. The optional
+`--blocks` query reports blocks in parser preorder. Each row gives the start
+byte, exclusive end byte and number of direct statements. The root is block
+zero. An `if` visits its then block and descendants before the else block.
+The inventory shows at most 128 blocks and sets `truncated` if more exist.
+Rust callers can inspect all admitted `FunctionSource::blocks()` and each
+block's `count_span()` and `statements()`.
+
+```powershell
+$file = 'tests/fixtures/edit_context_chain.fluxr'
+$key = '{"name":"score"}'
+$view = fluxr-cli edit-context $file $key --agent | ConvertFrom-Json
+$pin = $view.source.revision
+fluxr-cli edit-context $file $key --blocks $pin
+fluxr-cli edit-structure $file $key $pin '{"insert":[0,1,"next n"]}'
+```
+
+Each command checks one operation against the original file and writes the
+complete prepared source to stdout. The caller retains the file. The examples
+below are independent alternatives on that same source.
+
+| Edit JSON | CurrentDraft method | Meaning |
+| --- | --- | --- |
+| `{"insert":[0,1,"next n"]}` | `insert_statement` | Insert before statement 1. Use the statement count to append. |
+| `{"delete":[0,1]}` | `delete_statement` | Remove the second statement. This example is rejected because the function loses its return. |
+| `{"block":[0,["set n call step 1 x","ret n"]]}` | `replace_block` | Replace all direct statements of the root. |
+| `{"body":"do @i n 2 set n add x 1 ret n"}` | `replace_body` | Replace the tail with unchanged local declarations. |
+| `{"implementation":"ret x"}` | `replace_implementation` | Remove the local and replace the statements atomically. |
+
+Positions are zero-based among direct authored statements. A sugar statement
+occupies one position. Each supplied string must parse as one complete
+statement without surrounding whitespace. The host writes the selected
+block's count. A direct `ret` has a virtual root with one statement and no
+count token. Editing that block materializes a `do` tail.
+
+Only `replace_implementation` may change the local layout. For example, the
+tail `do 1 sum int 3 set sum 0 while lt 0 x 2 bump sum x prev x ret sum`
+introduces an accumulator for a function with one signed parameter `x` and a
+signed result. Recheck the new revision after each edit. Every successful
+fill invalidates earlier tickets. The checked change uses
+`Edit::ReplaceImplementation` when the locals differ. Compiler reuse requires
+the exact local layout and body. Conflicts still cover the whole declaration,
+including edits that differ only in slot order.
 
 ## Expand a brief context
 

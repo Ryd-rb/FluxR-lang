@@ -26,7 +26,9 @@ usage: fluxr-cli version\n\
        fluxr-cli type-codes SOURCE\n\
        fluxr-cli edit-context SOURCE DECLARATION_JSON [--brief]\n\
        fluxr-cli edit-context SOURCE DECLARATION_JSON --agent [SOURCE_SHA256 SELECTION_JSON]\n\
+       fluxr-cli edit-context SOURCE DECLARATION_JSON --blocks SOURCE_SHA256\n\
        fluxr-cli edit-node SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\
+       fluxr-cli edit-structure SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\
        fluxr-cli run SOURCE EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
        fluxr-cli test-suite CATALOG [OPTIONS]\n\
        fluxr-cli test SOURCE REPLAY\n\
@@ -72,6 +74,7 @@ pub fn accepts(args: &[String]) -> bool {
                     | "type-codes"
                     | "edit-context"
                     | "edit-node"
+                    | "edit-structure"
             )
         })
 }
@@ -405,6 +408,16 @@ fn emit_aot(path: &str, output: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StructureEdit {
+    Insert(usize, usize, String),
+    Delete(usize, usize),
+    Block(usize, Vec<String>),
+    Body(String),
+    Implementation(String),
+}
+
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let Some(command) = args.first() else {
         println!("{USAGE}");
@@ -422,8 +435,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         ("edit-context", [path, declaration])
         | ("edit-context", [path, declaration, _])
+        | ("edit-context", [path, declaration, _, _])
         | ("edit-context", [path, declaration, _, _, _])
-        | ("edit-node", [path, declaration, _, _]) => {
+        | ("edit-node" | "edit-structure", [path, declaration, _, _]) => {
             // Offline inspection only. Persistent hosts retain the actual
             // CurrentContext ticket and use the library preparation API.
             use fluxr::collaboration::{DeclarationKey, Mode, Snapshot, Target, VersionedProgram};
@@ -448,7 +462,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                     }
                     (Some(pin), Some(query))
                 }
-                [pin, _] => (Some(pin), None),
+                [flag, pin] if command == "edit-context" && flag == "--blocks" => (Some(pin), None),
+                [pin, _] if command != "edit-context" => (Some(pin), None),
                 _ => return Err("unknown edit-context option".into()),
             };
             let text = source(path)?;
@@ -457,7 +472,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             {
                 return Err("stale source digest, refresh edit-context".into());
             }
-            if command == "edit-node" && rest[3].len() > MAX_WIRE {
+            if command != "edit-context" && rest[3].len() > MAX_WIRE {
                 return Err("edit JSON exceeds byte limit".into());
             }
             let selection = selection
@@ -465,6 +480,35 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 .transpose()?;
             let document = SourceDocument::parse_named(path, &text)?;
             document.compile()?;
+            if command == "edit-context" && rest.len() == 4 {
+                let i = document
+                    .source
+                    .functions
+                    .iter()
+                    .position(|f| f.name == key.name && f.receiver == key.receiver)
+                    .ok_or("unknown declaration")?;
+                let function = &document.source_map().functions()[i];
+                let blocks = function.blocks();
+                let rows: Vec<_> = blocks
+                    .iter()
+                    .take(QueryLimits::default().max_items)
+                    .map(|block| {
+                        (
+                            block.span().start,
+                            block.span().end,
+                            block.statements().len(),
+                        )
+                    })
+                    .collect();
+                write_json(
+                    &mut io::stdout().lock(),
+                    &serde_json::json!({
+                        "analysis_only": true, "source": function.identity(),
+                        "blocks": rows, "truncated": rows.len() < blocks.len(),
+                    }),
+                )?;
+                return Ok(());
+            }
             let compiler = Sha256::digest(fs::read(std::env::current_exe()?)?).into();
             let pins = SourcePins::from_document(&document, 0, compiler)?;
             let targets = document
@@ -491,14 +535,32 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             let draft = current.begin(std::slice::from_ref(&key), &cancel)?;
             let context =
                 draft.context(draft.binding(), &key, &[], QueryLimits::default(), &cancel)?;
-            if command == "edit-node" {
-                let [before, after]: [String; 2] = serde_json::from_str(&rest[3])?;
-                let proposal = draft
-                    .replace_node(&context, &before, &after, &cancel)?
-                    .finish("offline", &cancel)?;
+            if command != "edit-context" {
+                let next = if command == "edit-node" {
+                    let [before, after]: [String; 2] = serde_json::from_str(&rest[3])?;
+                    draft.replace_node(&context, &before, &after, &cancel)?
+                } else {
+                    match serde_json::from_str(&rest[3])? {
+                        StructureEdit::Insert(block, position, statement) => draft
+                            .insert_statement(&context, block, position, &statement, &cancel)?,
+                        StructureEdit::Delete(block, position) => {
+                            draft.delete_statement(&context, block, position, &cancel)?
+                        }
+                        StructureEdit::Block(block, statements) => {
+                            draft.replace_block(&context, block, &statements, &cancel)?
+                        }
+                        StructureEdit::Body(tail) => {
+                            draft.replace_body(&context, &tail, &cancel)?
+                        }
+                        StructureEdit::Implementation(tail) => {
+                            draft.replace_implementation(&context, &tail, &cancel)?
+                        }
+                    }
+                };
+                let proposal = next.finish("offline", &cancel)?;
                 let prepared = current.prepare(&[proposal], &cancel)?;
                 if prepared.report().accepted.len() != 1 {
-                    return Err("node change rejected during preparation".into());
+                    return Err("change rejected during preparation".into());
                 }
                 io::stdout()
                     .lock()

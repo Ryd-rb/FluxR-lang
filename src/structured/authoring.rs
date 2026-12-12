@@ -678,6 +678,16 @@ impl AuthoringDraft {
         body: Vec<Stmt>,
         cancel: &Cancellation,
     ) -> Result<Self> {
+        self.fill_parsed_implementation(context, None, body, cancel)
+    }
+
+    fn fill_parsed_implementation(
+        &self,
+        context: &BodyContext,
+        locals: Option<Vec<Binding>>,
+        body: Vec<Stmt>,
+        cancel: &Cancellation,
+    ) -> Result<Self> {
         cancel.check()?;
         self.check_binding(&context.binding)?;
         let index = locate(&self.sketch, &context.target)?;
@@ -687,12 +697,15 @@ impl AuthoringDraft {
                 "context no longer names an unresolved body",
             ));
         }
-        let mut checker = BodyChecker::new(&self.sketch).map_err(|e| fail(ErrorKind::Type, e))?;
+        let mut source = (*self.sketch).clone();
+        if let Some(locals) = locals {
+            source.functions[index].locals = locals;
+        }
+        let mut checker = BodyChecker::new(&source).map_err(|e| fail(ErrorKind::Type, e))?;
         checker
             .check(index, &body)
             .map_err(|e| fail(ErrorKind::Type, e))?;
         cancel.check()?;
-        let mut source = (*self.sketch).clone();
         source.functions[index].body = body;
         let mut next = self.clone();
         next.sketch = Arc::new(source);

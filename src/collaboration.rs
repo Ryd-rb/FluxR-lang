@@ -1,7 +1,7 @@
 //! Immutable authoring snapshots for structured FluxR modules.
 
 use crate::structured::{
-    BodyChecker, Expr, Invocation, Limits, Module, Source, Stmt, Type, Value, Workspace,
+    Binding, BodyChecker, Expr, Invocation, Limits, Module, Source, Stmt, Type, Value, Workspace,
 };
 use crate::{Error, bound};
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,14 @@ pub enum Edit {
         expected: Revision,
         body: Vec<Stmt>,
     },
+    /// Atomically replace one exclusive declaration's locals and statements.
+    /// Parameters, receiver, result, visibility and module schemas stay fixed.
+    ReplaceImplementation {
+        target: String,
+        expected: Revision,
+        locals: Vec<Binding>,
+        body: Vec<Stmt>,
+    },
     MinF32 {
         target: String,
         expected: Revision,
@@ -120,13 +128,17 @@ pub enum Edit {
 impl Edit {
     fn target(&self) -> &str {
         match self {
-            Self::ReplaceBody { target, .. } | Self::MinF32 { target, .. } => target,
+            Self::ReplaceBody { target, .. }
+            | Self::ReplaceImplementation { target, .. }
+            | Self::MinF32 { target, .. } => target,
         }
     }
 
     fn expected(&self) -> Revision {
         match self {
-            Self::ReplaceBody { expected, .. } | Self::MinF32 { expected, .. } => *expected,
+            Self::ReplaceBody { expected, .. }
+            | Self::ReplaceImplementation { expected, .. }
+            | Self::MinF32 { expected, .. } => *expected,
         }
     }
 }
@@ -529,6 +541,13 @@ impl Snapshot {
                             .map_err(|error| Rejection::Invalid(format!("{target}: {error}")))?;
                     }
                 }
+                (Mode::Exclusive, Edit::ReplaceImplementation { locals, body, .. }) => {
+                    if self.changes_value(edit) {
+                        checker
+                            .check_implementation(index, locals, body)
+                            .map_err(|error| Rejection::Invalid(format!("{target}: {error}")))?;
+                    }
+                }
                 (Mode::MinF32, Edit::MinF32 { bits, .. }) if valid_limit(*bits) => {}
                 _ => return Err(Rejection::Invalid(target.into())),
             }
@@ -548,16 +567,30 @@ impl Snapshot {
                 continue;
             }
             for edit in &change.edits {
-                if let Edit::ReplaceBody { target, body, .. } = edit
-                    && self.changes_value(edit)
-                {
-                    bodies
-                        .entry(target)
-                        .or_default()
-                        .entry(digest(body)?)
-                        .or_default()
-                        .push(id);
+                if !self.changes_value(edit) {
+                    continue;
                 }
+                // Compare the resulting implementation, including slot order.
+                // An unchanged layout remains equivalent to a body-only edit.
+                let target = edit.target();
+                let current = &self.source.functions[self.targets[target].0];
+                let identity = match edit {
+                    Edit::ReplaceImplementation { locals, body, .. }
+                        if locals != &current.locals =>
+                    {
+                        digest(&("implementation", locals, body))?
+                    }
+                    Edit::ReplaceBody { body, .. } | Edit::ReplaceImplementation { body, .. } => {
+                        digest(body)?
+                    }
+                    Edit::MinF32 { .. } => continue,
+                };
+                bodies
+                    .entry(target)
+                    .or_default()
+                    .entry(identity)
+                    .or_default()
+                    .push(id);
             }
         }
         for (target, alternatives) in bodies {
@@ -607,6 +640,9 @@ impl Snapshot {
         let current = &self.source.functions[index].body;
         match edit {
             Edit::ReplaceBody { body, .. } => body != current,
+            Edit::ReplaceImplementation { locals, body, .. } => {
+                locals != &self.source.functions[index].locals || body != current
+            }
             Edit::MinF32 { bits, .. } => f32::from_bits(*bits) < literal_limit(current).unwrap(),
         }
     }
@@ -628,12 +664,18 @@ impl Snapshot {
         for edit in edits {
             let (index, _) = self.targets[edit.target()];
             modified.insert(index);
-            let body = &mut source.functions[index].body;
+            let function = &mut source.functions[index];
             match edit {
-                Edit::ReplaceBody { body: next, .. } => body.clone_from(next),
+                Edit::ReplaceBody { body, .. } => function.body.clone_from(body),
+                Edit::ReplaceImplementation { locals, body, .. } => {
+                    function.locals.clone_from(locals);
+                    function.body.clone_from(body);
+                }
                 Edit::MinF32 { bits, .. } => {
-                    let limit = literal_limit(body).unwrap().min(f32::from_bits(*bits));
-                    *body = vec![Stmt::Return {
+                    let limit = literal_limit(&function.body)
+                        .unwrap()
+                        .min(f32::from_bits(*bits));
+                    function.body = vec![Stmt::Return {
                         value: Expr::F32 {
                             bits: limit.to_bits(),
                         },

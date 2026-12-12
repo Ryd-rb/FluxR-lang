@@ -43,7 +43,7 @@ fn unified_words(text: &str) -> Words<'_> {
 type Result<T> = std::result::Result<T, Error>;
 const MAX_DEPTH: usize = 96;
 const MAX_NODES: usize = 65_536;
-const MAX_ITEMS: usize = 32_768;
+pub(super) const MAX_ITEMS: usize = 32_768;
 const MAX_BINDINGS: usize = 256;
 const MAX_DECLARATIONS: usize = 512;
 const MAX_DECIMAL_FLOAT_BYTES: usize = 256;
@@ -217,6 +217,7 @@ pub(super) fn parse_unified_named(
         checked_fragments: Vec::new(),
         identity: Some(identity),
         node_spans: Vec::new(),
+        block_spans: Vec::new(),
         function_sources: Vec::new(),
         input_sources: Vec::new(),
         record_sources: Vec::new(),
@@ -297,6 +298,7 @@ struct Parser<'a> {
     checked_fragments: Vec<&'a str>,
     identity: Option<Arc<SourceIdentity>>,
     node_spans: Vec<ByteSpan>,
+    block_spans: Vec<super::diagnostics::BlockSource>,
     function_sources: Vec<FunctionSource>,
     input_sources: Vec<SourceLocation>,
     record_sources: Vec<SourceLocation>,
@@ -323,6 +325,7 @@ impl<'a> Parser<'a> {
             checked_fragments: Vec::new(),
             identity: None,
             node_spans: Vec::new(),
+            block_spans: Vec::new(),
             function_sources: Vec::new(),
             input_sources: Vec::new(),
             record_sources: Vec::new(),
@@ -702,6 +705,7 @@ impl<'a> Parser<'a> {
         start: usize,
     ) -> Result<Function> {
         let first = self.node_spans.len();
+        let first_block = self.block_spans.len();
         let (function, body_start) = self.function_inner(export, receiver)?;
         if let Some(identity) = &self.identity {
             self.function_sources.push(FunctionSource {
@@ -715,6 +719,7 @@ impl<'a> Parser<'a> {
                     end: self.last_span.end,
                 },
                 nodes: self.node_spans.drain(first..).collect(),
+                blocks: self.block_spans.drain(first_block..).collect(),
             });
         }
         Ok(function)
@@ -744,6 +749,17 @@ impl<'a> Parser<'a> {
                 }
                 let value = self.expr(0)?;
                 self.finish_span(index);
+                if self.identity.is_some() {
+                    let span = ByteSpan {
+                        start: ret_start,
+                        end: self.last_span.end,
+                    };
+                    self.block_spans.push(super::diagnostics::BlockSource {
+                        span,
+                        count: None,
+                        statements: vec![span],
+                    });
+                }
                 (vec![], vec![Stmt::Return { value }])
             }
             "do" => (self.bindings()?, self.block(0)?),
@@ -775,9 +791,19 @@ impl<'a> Parser<'a> {
     fn block(&mut self, depth: usize) -> Result<Vec<Stmt>> {
         self.node(depth)?;
         let count = self.count(MAX_ITEMS)?;
+        let count_span = self.last_span;
+        let block_index = self.identity.as_ref().map(|_| self.block_spans.len());
+        if block_index.is_some() {
+            self.block_spans.push(super::diagnostics::BlockSource {
+                span: count_span,
+                count: Some(count_span),
+                statements: Vec::new(),
+            });
+        }
         let previous_count = self.containing_count.replace(count);
         let mut statements = Vec::new();
         for _ in 0..count {
+            let first_node = self.node_spans.len();
             if self.wordcode.is_some() && self.words.clone().next() == Some("repeat") {
                 self.word()?;
                 self.node(depth + 1)?;
@@ -791,6 +817,15 @@ impl<'a> Parser<'a> {
             } else {
                 statements.push(self.stmt(depth + 1)?);
             }
+            if let Some(i) = block_index {
+                self.block_spans[i].statements.push(ByteSpan {
+                    start: self.node_spans[first_node].start,
+                    end: self.last_span.end,
+                });
+            }
+        }
+        if let Some(i) = block_index {
+            self.block_spans[i].span.end = self.last_span.end;
         }
         self.containing_count = previous_count;
         Ok(statements)
