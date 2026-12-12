@@ -14,6 +14,7 @@
   "scope": "Public source distribution and its executable checks. The identifiers below refer to this catalog.",
   "source_language": {
     "header": "fluxr 1",
+    "expression_completions": "CurrentDraft provides bounded, advisory examples and operand shapes for a pinned expression. The host retains reads and checks each edit. See tests/typed_completions.rs and tests/completion_cli.rs.",
     "structural_edits": "CurrentDraft supports insertion, deletion and replacement at parsed block positions. A distinct implementation edit changes locals and body together under the same declaration, capability, revision and dependency checks. See tests/current_source_edits.rs and tests/collaboration_layout.rs.",
     "agent_context": "The edit-context --agent workflow starts with a brief view. Bounded expansions use exact signature and declaration selectors on a validated capture. Hosts keep accumulated transitive read pins and recheck authority even when the response is truncated. See docs/current-source-edits-v1.md and tests/context_cli.rs.",
     "repair_diagnostics": "Opt-in checked repair reports bind exact source revisions and bounded original UTF-8 locations. Known operand, block and type context helps repair the first failure. Legacy check-json and frontend-v1 responses retain their schemas. See docs/checked-diagnostics-v1.md and tests/repair_cli.rs.",

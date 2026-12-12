@@ -27,6 +27,8 @@ usage: fluxr-cli version\n\
        fluxr-cli edit-context SOURCE DECLARATION_JSON [--brief]\n\
        fluxr-cli edit-context SOURCE DECLARATION_JSON --agent [SOURCE_SHA256 SELECTION_JSON]\n\
        fluxr-cli edit-context SOURCE DECLARATION_JSON --blocks SOURCE_SHA256\n\
+       fluxr-cli edit-context SOURCE DECLARATION_JSON --complete SOURCE_SHA256 REQUEST_JSON\n\
+       fluxr-cli edit-context SOURCE DECLARATION_JSON --suggest SOURCE_SHA256 REQUEST_JSON\n\
        fluxr-cli edit-node SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\
        fluxr-cli edit-structure SOURCE DECLARATION_JSON SOURCE_SHA256 EDIT_JSON\n\
        fluxr-cli run SOURCE EXPORT [ARGUMENTS_JSON] [INPUTS_JSON]\n\
@@ -445,7 +447,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 SourceDocument,
                 authoring::{
                     Cancellation, QueryLimits,
-                    current::{ContextSelection, CurrentSource, MAX_REPORT_BYTES, SourcePins},
+                    current::{
+                        CompletionRequest, ContextSelection, CurrentSource, MAX_REPORT_BYTES,
+                        SourcePins,
+                    },
                 },
             };
             use sha2::{Digest, Sha256};
@@ -453,14 +458,16 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 return Err("declaration selector exceeds byte limit".into());
             }
             let key: DeclarationKey = serde_json::from_str(declaration)?;
-            let (pin, selection) = match &rest[2..] {
+            let (pin, query) = match &rest[2..] {
                 [] => (None, None),
                 [flag] if matches!(flag.as_str(), "--brief" | "--agent") => (None, None),
-                [flag, pin, query] if flag == "--agent" => {
+                [flag, pin, query]
+                    if matches!(flag.as_str(), "--agent" | "--complete" | "--suggest") =>
+                {
                     if query.len() > QueryLimits::default().max_bytes {
-                        return Err("context selection exceeds byte limit".into());
+                        return Err("context query exceeds byte limit".into());
                     }
-                    (Some(pin), Some(query))
+                    (Some(pin), Some((flag.as_str(), query)))
                 }
                 [flag, pin] if command == "edit-context" && flag == "--blocks" => (Some(pin), None),
                 [pin, _] if command != "edit-context" => (Some(pin), None),
@@ -475,9 +482,17 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             if command != "edit-context" && rest[3].len() > MAX_WIRE {
                 return Err("edit JSON exceeds byte limit".into());
             }
-            let selection = selection
-                .map(|s| serde_json::from_str::<ContextSelection>(s))
-                .transpose()?;
+            enum Query {
+                Expand(ContextSelection),
+                Complete(CompletionRequest),
+                Suggest(CompletionRequest),
+            }
+            let query = match query {
+                Some(("--complete", json)) => Some(Query::Complete(serde_json::from_str(json)?)),
+                Some(("--suggest", json)) => Some(Query::Suggest(serde_json::from_str(json)?)),
+                Some((_, json)) => Some(Query::Expand(serde_json::from_str(json)?)),
+                None => None,
+            };
             let document = SourceDocument::parse_named(path, &text)?;
             document.compile()?;
             if command == "edit-context" && rest.len() == 4 {
@@ -565,15 +580,21 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 io::stdout()
                     .lock()
                     .write_all(prepared.source().as_bytes())?;
-            } else if let Some(selection) = selection {
+            } else if let Some(query) = query {
                 // This offline inspection has no publication authority. A live
                 // host retains the expanded ticket for any subsequent edit.
-                let (_, report) = draft.expand_context_json(
-                    &context,
-                    &selection,
-                    QueryLimits::default(),
-                    &cancel,
-                )?;
+                let limits = QueryLimits::default();
+                let (_, report) = match query {
+                    Query::Expand(selection) => {
+                        draft.expand_context_json(&context, &selection, limits, &cancel)?
+                    }
+                    Query::Complete(request) => {
+                        draft.complete_context_json(&context, &request, limits, &cancel)?
+                    }
+                    Query::Suggest(request) => {
+                        draft.suggest_context_json(&context, &request, limits, &cancel)?
+                    }
+                };
                 println!("{report}");
             } else if rest.len() == 3 {
                 println!(

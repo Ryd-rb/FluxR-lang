@@ -7,6 +7,8 @@ use crate::collaboration::{
 };
 use crate::structured::{SourceDocument, diagnostics::*};
 use std::collections::BTreeMap;
+mod completion;
+pub use completion::CompletionRequest;
 
 pub const PROFILE: &str = "fluxr-current-edits-v1";
 pub const MAX_REPORT_BYTES: usize = 64 * 1024;
@@ -963,6 +965,41 @@ impl CurrentDraft {
         ))
     }
 
+    fn unique_node(
+        &self,
+        index: usize,
+        before: &str,
+        cancel: &Cancellation,
+    ) -> EditResult<(usize, ByteSpan)> {
+        let function = &self.base.document.source_map().functions()[index];
+        let text = &self.base.text;
+        let mut found = None;
+        let mut previous = None;
+        for (ordinal, &span) in function.nodes().iter().enumerate() {
+            check(cancel)?;
+            // Synthesized children share their parent's span. Select the outer
+            // authored node once and avoid rescanning long byte literals.
+            if previous.replace(span) == Some(span) {
+                continue;
+            }
+            if span.end - span.start == before.len() && &text[span.start..span.end] == before {
+                if found.is_some() {
+                    return Err(EditFailure::new(
+                        FailureKind::SourceConflict,
+                        "ambiguous node, select a larger enclosing node",
+                    ));
+                }
+                found = Some((ordinal, span));
+            }
+        }
+        found.ok_or_else(|| {
+            EditFailure::new(
+                FailureKind::SourceConflict,
+                "no complete node matches the pinned text",
+            )
+        })
+    }
+
     /// Replace a unique authored expression or statement in the pinned body.
     /// Both strings include exactly one node, with no surrounding whitespace.
     /// Only whole sugar constructs and their explicitly authored operands can
@@ -992,32 +1029,8 @@ impl CurrentDraft {
                 "node or body byte limit",
             ));
         }
-        let function = &self.base.document.source_map().functions()[index];
         let text = &self.base.text;
-        let mut found = None;
-        let mut previous = None;
-        for (ordinal, &span) in function.nodes().iter().enumerate() {
-            // Synthesized children share their parent's span. Select the outer
-            // authored node once and avoid rescanning long byte literals.
-            if previous.replace(span) == Some(span) {
-                continue;
-            }
-            if span.end - span.start == before.len() && &text[span.start..span.end] == before {
-                if found.is_some() {
-                    return Err(EditFailure::new(
-                        FailureKind::SourceConflict,
-                        "ambiguous node, select a larger enclosing node",
-                    ));
-                }
-                found = Some((ordinal, span));
-            }
-        }
-        let (ordinal, span) = found.ok_or_else(|| {
-            EditFailure::new(
-                FailureKind::SourceConflict,
-                "no complete node matches the pinned text",
-            )
-        })?;
+        let (ordinal, span) = self.unique_node(index, before, cancel)?;
         let size = length - before.len() + after.len();
         if size > MAX_SOURCE_BYTES {
             return Err(EditFailure::new(

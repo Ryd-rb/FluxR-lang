@@ -197,6 +197,20 @@ pub(super) fn parse_unified_named(
     document: Option<&str>,
     text: &str,
 ) -> Result<super::SourceDocument> {
+    parse_unified_completion(document, text, None).map(|(document, _)| document)
+}
+
+/// Accounting from the authoritative reader, including native and sugar charges.
+pub(super) struct CompletionBudget {
+    pub replacement_nodes: usize,
+    pub replacement_depth: usize,
+}
+
+pub(super) fn parse_unified_completion(
+    document: Option<&str>,
+    text: &str,
+    selected: Option<ByteSpan>,
+) -> Result<(super::SourceDocument, Option<CompletionBudget>)> {
     use sha2::{Digest, Sha256};
     if text.len() > super::unified_source::MAX_SOURCE_BYTES {
         return Err(error("FluxR source exceeds byte limit"));
@@ -211,6 +225,8 @@ pub(super) fn parse_unified_named(
         text,
         words: unified_words(&text[8..]),
         nodes: 0,
+        completion_span: selected,
+        completion_usage: None,
         wordcode: None,
         unified: true,
         native_spans: Vec::new(),
@@ -259,13 +275,22 @@ pub(super) fn parse_unified_named(
     source_map.records = parser.record_sources;
     source_map.enums = parser.enum_sources;
     let source_map = Arc::new(source_map);
-    Ok(super::SourceDocument {
-        source_map,
-        source,
-        checked_text,
-        native_spans: parser.native_spans,
-        native_digest: format!("{:x}", hash.finalize()),
-    })
+    let budget = parser
+        .completion_usage
+        .map(|(depth, nodes)| CompletionBudget {
+            replacement_nodes: MAX_NODES - (parser.nodes - nodes),
+            replacement_depth: MAX_DEPTH - depth,
+        });
+    Ok((
+        super::SourceDocument {
+            source_map,
+            source,
+            checked_text,
+            native_spans: parser.native_spans,
+            native_digest: format!("{:x}", hash.finalize()),
+        },
+        budget,
+    ))
 }
 
 impl Stmt {
@@ -292,6 +317,8 @@ struct Parser<'a> {
     text: &'a str,
     words: Words<'a>,
     nodes: usize,
+    completion_span: Option<ByteSpan>,
+    completion_usage: Option<(usize, usize)>,
     wordcode: Option<super::wordcode::Context<'a>>,
     unified: bool,
     native_spans: Vec<super::NativeItemSpan>,
@@ -319,6 +346,8 @@ impl<'a> Parser<'a> {
             text,
             words: Words::Legacy(text.split_ascii_whitespace()),
             nodes: 0,
+            completion_span: None,
+            completion_usage: None,
             wordcode: None,
             unified: false,
             native_spans: Vec::new(),
@@ -1086,11 +1115,17 @@ impl<'a> Parser<'a> {
     }
 
     fn expr(&mut self, depth: usize) -> Result<Expr> {
+        let charged_before = self.nodes;
         let index = self.begin_span();
         let value = self
             .expr_inner(depth)
             .map_err(|e| self.annotate_as(e, "expression"))?;
         self.finish_span(index);
+        if let Some(i) = index
+            && self.completion_span == Some(self.node_spans[i])
+        {
+            self.completion_usage = Some((depth, self.nodes - charged_before));
+        }
         Ok(value)
     }
     fn expr_inner(&mut self, depth: usize) -> Result<Expr> {

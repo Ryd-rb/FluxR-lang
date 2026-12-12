@@ -156,6 +156,59 @@ The host still validates the capture, generation, grants and checked candidate.
 An offline CLI invocation reconstructs a read-only draft from the pinned file.
 It cannot publish an edit or issue a live ticket.
 
+## Ask for typed expression completions
+
+Select one complete, unambiguous expression in the pinned declaration. The
+checker gives its type, and the query looks for replacements of that type.
+Use `--suggest` for a short list of checked examples. Use `--complete` to see
+their origins, callable and operator shapes, operand types and parser budgets.
+
+```powershell
+$file = 'tests/fixtures/typed_holes.fluxr'
+$key = '{"name":"scalar"}'
+$view = fluxr-cli edit-context $file $key --agent | ConvertFrom-Json
+$pin = $view.source.revision
+$request = '{"before":"0","prefix":"c","candidates":["call offset 1 count","grid"]}'
+fluxr-cli edit-context $file $key --suggest $pin $request
+fluxr-cli edit-context $file $key --complete $pin $request
+fluxr-cli edit-node $file $key $pin '["0","count"]'
+```
+
+The required `before` string uses the same whole-node selector as `edit-node`.
+Statements and ambiguous expressions fail. The optional `prefix` filters
+complete examples by their exact spelling. The optional `candidates` array
+adds client examples to the search. Here `count` and `call offset 1 count`
+both return an integer. The nested list `grid` does not fit.
+
+The short response includes the source identity, expected type, `examples`,
+`next` and `eos`. The full response gives `suggestions[].text` and
+`prefix.next_characters` with `prefix.eos`. Each next character extends the
+prefix toward a returned expression. A true `eos` means the current prefix
+itself occurs in the examples. These are Unicode characters. Clients must
+handle their own tokenizer boundaries. An empty set means the search found
+no example. Legal expressions can be absent, even when `truncated` is false.
+The result is always incomplete and `hard_mask` is always false.
+
+Shapes describe argument obligations. They can still require operands,
+including the receiver of a method. Only complete examples undergo the
+ordinary checked replacement path. Type checking cannot establish intended
+behavior, termination or freedom from runtime traps. No query executes the
+program, expands grants or authorizes publication.
+
+Use `CurrentDraft::complete_context_json` or `suggest_context_json` with
+a retained context, a `CompletionRequest`, `QueryLimits` and cancellation.
+Retain the returned context for the next edit, including reads of compatible
+callees and their dependencies. Submit the chosen expression through
+`replace_node`, then finish and prepare the candidate as usual.
+
+The CLI accepts up to 16 KiB of request JSON. The Rust query allows up to
+128 client examples, 4 KiB per example or prefix and 64 KiB of client
+examples in total. The number of probes also depends on source size.
+Check `truncated` before relying on which examples were examined. The full
+response reports the remaining node and depth allowances from the parser.
+Checker depth and instruction headroom can remain unknown. Admission still
+applies all limits to the complete edit.
+
 ## Host and agent sequence
 
 1. The host captures its `VersionedProgram` under its publication lock and

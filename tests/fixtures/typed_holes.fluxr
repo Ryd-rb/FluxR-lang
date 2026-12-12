@@ -1,0 +1,6 @@
+fluxr 1
+fn offset @ii n ret add n 1
+pub scalar 4 flag bool count int grid list list int idx uint int ret 0
+pub truth 4 flag bool count int grid list list int idx uint bool ret false
+pub nested 4 flag bool count int grid list list int idx uint list list int ret list list int 0
+pub amount 4 flag bool count int grid list list int idx uint uint ret 0u

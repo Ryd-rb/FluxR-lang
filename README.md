@@ -16,7 +16,9 @@ and use [`edit-node`](docs/current-source-edits-v1.md#replace-one-node) to
 prepare a change against the inspected revision. Use
 [`edit-structure`](docs/current-source-edits-v1.md#edit-a-block-or-change-local-storage)
 to insert statements, replace blocks or change a function's locals and body
-together. The [typed JIT and Rust AOT](docs/prepared-execution.md)
+together. Ask for [typed completions](docs/current-source-edits-v1.md#ask-for-typed-expression-completions)
+with `edit-context --suggest` or `--complete` before filling an expression.
+The [typed JIT and Rust AOT](docs/prepared-execution.md)
 support unsigned division, remainder and Boolean negation on eligible paths.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
 with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.

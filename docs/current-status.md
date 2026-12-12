@@ -1,5 +1,9 @@
 # Supported scope
 
+[Typed expression completions](current-source-edits-v1.md#ask-for-typed-expression-completions)
+give checked examples, prefix guidance and operand types for a pinned edit.
+The search is incomplete. Final admission remains mandatory.
+
 [Structural edits](current-source-edits-v1.md#edit-a-block-or-change-local-storage)
 use parser positions and recompute block counts. A checked implementation
 edit can replace local declarations and statements together.
