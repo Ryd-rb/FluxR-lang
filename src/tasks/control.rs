@@ -952,6 +952,23 @@ impl Control {
         let now = i.now;
         i.tickets.poll(owner, id, now)
     }
+    /// Replay observation must not advance deadlines or mutate ticket state.
+    pub(crate) fn inspect_ticket(
+        &self,
+        owner: &str,
+        id: u64,
+    ) -> ControlResult<super::tickets::Ticket> {
+        let i = self.inner.lock().unwrap();
+        let ticket = i
+            .tickets
+            .retained()
+            .find(|t| t.id == id)
+            .ok_or("not_found")?;
+        if ticket.owner != owner {
+            return Err("unauthorized");
+        }
+        Ok(ticket.clone())
+    }
     pub fn cancel_ticket(&self, owner: &str, id: u64) -> ControlResult<super::tickets::Ticket> {
         self.inner.lock().unwrap().tickets.cancel(owner, id)
     }

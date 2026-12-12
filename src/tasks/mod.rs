@@ -3,6 +3,7 @@
 pub mod admission;
 pub mod checkpoint;
 pub mod control;
+pub mod replay;
 pub mod step;
 pub mod telemetry;
 pub mod tickets;

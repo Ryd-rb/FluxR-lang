@@ -25,6 +25,8 @@ obligations to one publisher revision. Its conclusions cover the supplied cases.
 [Continuous runtime publication](continuous-runtime.md) bounds retained
 generations and physical calls. Rollback republishes retained code and
 state under a new revision. External effects persist.
+[Logical schedule replay](task-replay.md) checks recorded decisions
+against fresh local task controls. The trace omits raw task payloads.
 
 [Local edit sessions](edit-session-v1.md) reuse a checked program over
 stdin and stdout. Preview leaves the active revision unchanged. Explicit
