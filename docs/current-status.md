@@ -49,6 +49,10 @@ edit can replace local declarations and statements together.
 start with a declaration and source revision. Agents can request additional
 signatures, local types or one surrounding declaration.
 
+[Counterexample reduction](testing.md#reduce-a-counterexample) shrinks
+checked inputs, event sequences and budgets while retaining the failure
+category and a replay reference.
+
 [Repair diagnostics](checked-diagnostics-v1.md) expose the first checked
 failure against a pinned revision. Missing operands, enclosing statement
 counts and type mismatches include context when the compiler knows it.

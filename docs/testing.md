@@ -198,6 +198,73 @@ state machines or an entire third-party Rust property-testing ecosystem.
 Hand-picked edge cases and independent Rust references remain necessary, and
 broader I19 acceptance remains open.
 
+## Reduce a counterexample
+
+Use `fluxr::testing::reducer` when a failure also depends on the input
+snapshot, an ordered sequence of calls or the execution limits. The
+existing catalog shrinker and `test-suite` format remain unchanged.
+
+Run this example with an external Cargo target directory.
+
+```sh
+cargo run --locked --release --example bench_counterexamples
+```
+
+[The example](../examples/bench_counterexamples.rs) injects three local
+defects. Reassociating `(i64::MAX + 1) + -1` hides the first overflow.
+A second comparator changes a returned integer. A third counts one
+extra callback when two events occur in a particular order. These are
+test doubles. No external callbacks run.
+
+Each JSON line includes the original case, the compact mismatch, a
+reduced replay, byte counts, replay count and elapsed microseconds.
+`fresh_replay_us` includes checking and authorizing the reduced case
+again. The reducer's count covers comparisons during the search,
+including the original confirmations. It excludes the separate checks
+afterward.
+
+### Record and replay
+
+1. Build a `ReplayCase` with `ReplaySource::new`, an export, the original
+   arguments and inputs, ordered events, per-call limits, a failure category,
+   the current target and a versioned comparator name. Each event invokes
+   the same export independently. Callback counts refer to checked call
+   boundaries. Floating-point values use their exact `Value::F32` words.
+2. Supply the trusted target, comparator name and local Rust comparator
+   independently to `CheckedSandbox::authorize`. The reference runs checked
+   portable code. Native source spans and required host services are
+   rejected. The target records host architecture, OS and route. Retain
+   the build and comparator implementation separately for reproduction.
+3. Call `reduce` with a replay count and duration cap. Check `stop` and
+   `mismatch` before using the result. A timeout, flaky pair or depleted
+   budget can leave only the original case or an intermediate reduction.
+4. Save `report.replay.json` byte for byte with its `sha256`. Verify
+   `ReplayCase::from_json` against the retained digest. Authorize a fresh
+   sandbox and call `replay` to obtain the reference and candidate outcomes.
+   The digest detects changes. Trust in a comparator comes from the host.
+   Replay data contains source and inputs, so share only the mismatch and
+   an approved reference when those data are private.
+
+### What the search checks
+
+Each proposal needs two identical comparisons. Reduction preserves the
+failure category and ordered traps on each side. It tries contiguous
+event deletions, then root and event arguments and inputs, then limits.
+Deletion tries the full length and successively halved chunks from left
+to right. Scalar steps try false, zero or a midpoint. Flat lists admit
+deletions and scalar steps. Float words, records and variants are opaque.
+Instruction, cell and frame budgets try zero and half their current value.
+The search restarts on acceptance. `LocalMinimum` means no single step
+from this menu preserved the failure. Two observations cannot establish
+that every run will agree.
+
+The v1 replay limit is 1 MiB, with up to 256 events and 65,536 input
+cells. Reduction accepts at most 4,096 comparisons and 60 seconds. It
+also bounds projected invocation count, fuel and cell work across the
+original sequence and all attempts. The deadline is cooperative. A
+trusted Rust comparator must bound its own work and return promptly.
+The harness cannot preempt a stalled callback or isolate hostile code.
+
 ## Admission and safety boundaries
 
 Catalogs reject unknown fields and duplicate JSON keys at every nesting level.

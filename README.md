@@ -47,6 +47,8 @@ Rust hosts can also [choose when to prepare code](docs/prepared-execution.md#cho
 using measured costs and a forecast for the current revision.
 For a failed check, request a [repair diagnostic](docs/checked-diagnostics-v1.md)
 with `fluxr-cli check-json SOURCE --repair SOURCE_SHA256 4096`.
+Rust test hosts can [reduce a counterexample](docs/testing.md#reduce-a-counterexample)
+and replay the failure against its pinned source.
 
 FluxR is a compact, checked language for programs embedded in Rust applications. A host can load a module, call its exports, and replace checked code while it runs. The portable VM and supported native execution paths use the same checked semantics.
 

@@ -7,6 +7,7 @@
 //! Rust source spans nor supplies native services, and is not a hostile-code or
 //! concurrently-mutated-filesystem sandbox.
 use crate::runtime::Document;
+pub mod reducer;
 use crate::structured::{Invocation, Limits, Module, PreparedCall, Type, Value, Workspace};
 use serde::{Deserialize, Serialize, de};
 use sha2::{Digest, Sha256};
