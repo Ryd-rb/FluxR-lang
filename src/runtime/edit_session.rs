@@ -29,7 +29,9 @@ mod speculative;
 pub use speculative::{
     MAX_SPECULATIVE_SESSIONS, MAX_SPECULATIVE_TICKS, SpeculativeReader, SpeculativeSession,
 };
+mod handles;
 mod wire;
+pub use handles::{MAX_HANDLE_REQUESTS, MAX_HANDLES};
 pub use wire::{Base, Counter, StructureEdit};
 use wire::{Command, Request};
 
@@ -54,6 +56,7 @@ struct ClientState {
 }
 struct DraftState {
     id: String,
+    declaration: DeclarationKey,
     touched: u64,
     current: CurrentDraft,
     context: CurrentContext,
@@ -79,6 +82,7 @@ pub struct EditSession {
     next_client: u64,
     next_draft: u64,
     requests: u64,
+    handles: handles::Handles,
 }
 
 type Result<T> = std::result::Result<T, RuntimeError>;
@@ -147,6 +151,7 @@ impl EditSession {
         for state in self.clients.values_mut() {
             state.draft = None;
         }
+        self.handles.entries.clear();
         Ok(())
     }
     pub fn open(label: &str, text: &str, compiler: [u8; 32]) -> Result<Self> {
@@ -189,6 +194,7 @@ impl EditSession {
         // aliases. This is not authentication: the opaque client is authority.
         let random = RandomState::new();
         let instance = format!("{:016x}{:016x}", random.hash_one(0u8), random.hash_one(1u8));
+        let handles = handles::Handles::new(&instance)?;
         Ok(Self {
             authority: Arc::new(()),
             instance,
@@ -207,6 +213,7 @@ impl EditSession {
             next_client: 0,
             next_draft: 0,
             requests: 0,
+            handles,
         })
     }
 
@@ -240,6 +247,9 @@ impl EditSession {
     pub fn disconnect(&mut self, client: &EditClient) {
         if self.owns(client) {
             self.clients.remove(&client.id);
+            self.handles
+                .entries
+                .retain(|_, entry| entry.owner != client.id);
             for lease in self.speculative.iter().filter_map(std::sync::Weak::upgrade) {
                 if lease.owner == client.id {
                     lease.cancel.cancel();
@@ -288,16 +298,38 @@ impl EditSession {
             }
         };
         let id = request.id;
+        let compact = matches!(request.command, Command::Handle { .. });
+        if request.base.is_none() && !compact {
+            return self.framing_error("full selectors require an explicit base");
+        }
+        let receipt = matches!(
+            request.command,
+            Command::Handle {
+                action: wire::HandleAction::Publish {},
+                ..
+            }
+        );
         let result = self.evaluate(client.id, request);
-        self.encode(Some(id), result)
+        self.encode_mode(Some(id), result, !compact || receipt)
     }
     fn encode(&self, id: Option<Counter>, result: Result<Value>) -> Vec<u8> {
+        self.encode_mode(id, result, true)
+    }
+    fn encode_mode(
+        &self,
+        id: Option<Counter>,
+        result: Result<Value>,
+        include_base: bool,
+    ) -> Vec<u8> {
         let (value, failure) = match result {
             Ok(value) => (Some(value), None),
             Err(e) => (None, Some(e)),
         };
-        let response = json!({"protocol":PROTOCOL,"id":id,"ok":failure.is_none(),
-            "base":self.base(),"result":value,"error":failure});
+        let mut response = json!({"protocol":PROTOCOL,"id":id,"ok":failure.is_none(),
+            "result":value,"error":failure});
+        if include_base || failure.is_some() {
+            response["base"] = json!(self.base());
+        }
         super::bounded_json(&response, MAX_RESPONSE_BYTES).unwrap_or_else(|_| {
             serde_json::to_vec(&json!({"protocol":PROTOCOL,"id":id,"ok":false,
                 "base":self.base(),"result":null,
@@ -325,23 +357,44 @@ impl EditSession {
             .requests
             .checked_add(1)
             .ok_or_else(|| error("resource_limit", "session request counter exhausted"))?;
-        for state in self.clients.values_mut() {
+        for (owner, state) in self.clients.iter_mut() {
             if state
                 .draft
                 .as_ref()
                 .is_some_and(|d| self.requests - d.touched > MAX_IDLE_REQUESTS)
             {
                 state.draft = None;
+                self.handles
+                    .entries
+                    .retain(|_, entry| entry.owner != *owner);
             }
         }
-        if request.base != self.base() {
+        if request
+            .base
+            .as_ref()
+            .is_some_and(|base| *base != self.base())
+        {
             return Err(error(
                 "stale_base",
                 "source digest or publication epoch changed",
             ));
         }
         let cancel = Cancellation::default();
+        let fused_handle = matches!(&request.command, Command::DraftHandle { .. });
         match request.command {
+            Command::Handle {
+                handle,
+                action,
+                advance,
+            } => self.handle_operation(owner, &handle, action, advance, &cancel),
+            Command::BindHandle { draft, generation } => {
+                self.bind_handle(owner, &draft, generation, None)
+            }
+            Command::RefreshHandle {
+                draft,
+                generation,
+                handle,
+            } => self.bind_handle(owner, &draft, generation, Some(&handle)),
             Command::Behavior {
                 query,
                 cursor,
@@ -373,7 +426,10 @@ impl EditSession {
                     )
                 }
             }
-            Command::Draft { declaration } => {
+            Command::Draft { declaration } | Command::DraftHandle { declaration } => {
+                if fused_handle {
+                    self.handles.preflight(self.requests)?;
+                }
                 if self.clients[&owner].draft.is_some() {
                     return Err(error(
                         "resource_limit",
@@ -406,12 +462,19 @@ impl EditSession {
                 let generation = Counter(current.binding().generation);
                 self.clients.get_mut(&owner).expect("client").draft = Some(DraftState {
                     id: id.clone(),
+                    declaration,
                     touched: self.requests,
                     current,
                     context,
                     prepared: None,
                 });
-                Ok(json!({"draft":id,"generation":generation,"context":view}))
+                let mut result = json!({"draft":id,"generation":generation,"context":view});
+                if fused_handle {
+                    let handle = self.bind_handle(owner, &id, generation, None)?;
+                    result["handle"] = handle["handle"].clone();
+                    result["expires_at"] = handle["expires_at"].clone();
+                }
+                Ok(result)
             }
             command => self.draft_operation(owner, command, &cancel),
         }
@@ -508,6 +571,7 @@ impl EditSession {
         let suggest = matches!(&command, Command::Suggest { .. });
         match command {
             Command::Drop { .. } => {
+                self.handles.entries.retain(|_, entry| entry.owner != owner);
                 state.draft = None;
                 Ok(json!({"status":"dropped"}))
             }
@@ -558,6 +622,7 @@ impl EditSession {
                 let generation = Counter(next.binding().generation);
                 draft.current = next;
                 draft.prepared = None;
+                self.handles.entries.retain(|_, entry| entry.owner != owner);
                 Ok(
                     json!({"status":"edited","draft":draft.id,"generation":generation,
                     "unresolved":draft.current.unresolved_count()}),
@@ -589,7 +654,13 @@ impl EditSession {
                 self.publish_prepared(prepared, self.requests, cancel)?;
                 Ok(json!({"status":"published","publication":"in_memory"}))
             }
-            Command::Inspect { .. } | Command::Draft { .. } | Command::Behavior { .. } => {
+            Command::Inspect { .. }
+            | Command::Draft { .. }
+            | Command::DraftHandle { .. }
+            | Command::BindHandle { .. }
+            | Command::RefreshHandle { .. }
+            | Command::Handle { .. }
+            | Command::Behavior { .. } => {
                 unreachable!()
             }
         }

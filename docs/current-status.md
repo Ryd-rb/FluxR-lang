@@ -31,6 +31,8 @@ against fresh local task controls. The trace omits raw task payloads.
 [Local edit sessions](edit-session-v1.md) reuse a checked program over
 stdin and stdout. Preview leaves the active revision unchanged. Explicit
 publication replaces the in-memory revision and preserves the input file.
+[Short draft handles](edit-session-v1.md#short-draft-handles) bind a compact
+reference to a single client and checked draft generation.
 [Speculative sessions](edit-session-v1.md#fork-a-speculative-session)
 share the checked source while isolating draft work. Promotion requires
 the connected owner, the original revision and a live reservation.

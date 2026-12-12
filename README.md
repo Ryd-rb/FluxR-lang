@@ -19,6 +19,8 @@ to insert statements, replace blocks or change a function's locals and body
 together. Ask for [typed completions](docs/current-source-edits-v1.md#ask-for-typed-expression-completions)
 with `edit-context --suggest` or `--complete` before filling an expression.
 For repeated edits, start [`fluxr-cli edit-session SOURCE`](docs/edit-session-v1.md).
+Use [short draft handles](docs/edit-session-v1.md#short-draft-handles)
+to avoid repeating a full selector on each request.
 Rust hosts can [fork a speculative session](docs/edit-session-v1.md#fork-a-speculative-session)
 to prepare independent candidates against one pinned source.
 Use [behavior queries](docs/behavior-queries.md) to locate callers, input

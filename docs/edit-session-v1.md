@@ -54,12 +54,13 @@ with subprocess.Popen(
 
 ## Requests, replies and ownership
 
-Use protocol `fluxr-edit-session-v1`. Every request includes the exact
+Use protocol `fluxr-edit-session-v1`. Except for [compact handle calls](#short-draft-handles),
+each request includes the exact
 `base` from the last accepted snapshot. It contains `source_sha256` and
 `epoch`. Use canonical unsigned decimal strings for request `id`, epoch
 and draft `generation`. IDs start at 1 and must strictly increase per client.
 Avoid resending old IDs. A well-formed request can consume its ID even
-when the command fails. Every reply carries the current base, `ok`, `result`
+when the command fails. Standard replies carry the current base, `ok`, `result`
 and `error`. The initial ready reply and framing failures use a null ID.
 
 | Operation | Fields in the command in addition to `op` | Effect |
@@ -98,6 +99,69 @@ at 256 KiB. JSON request and reply byte limits exclude the terminating LF.
 The CLI closes on an oversized or unterminated frame. Invalid JSON within
 a complete frame returns a bounded error and the connection stays open.
 There is no durable request replay or reconnect protocol.
+
+## Short draft handles
+
+Use `draft_handle` in place of `draft` to open a draft and obtain a
+short reference in one request. Keep the full draft ID, generation and
+base for recovery. A handle selects one declaration in one client's
+draft at the exact capture and generation. It cannot grant access,
+survive publication or stand in for a stable artifact identifier.
+
+A compact command uses `op: "handle"`, a `handle` string and an `action`.
+The action has the same fields as a draft command with the pin omitted.
+Omit the top-level base on compact calls. The host checks the saved
+binding before dispatch. Compact successes can omit the base. Publication
+receipts and errors include the current base.
+
+For example, in the Python example above, replace the lines from
+`draft = request(...)` through the final `print` with this block inside
+the `with` statement.
+
+```python
+    draft = request(2, "draft_handle", declaration=key)["result"]
+
+    def use(number, handle, action, advance=False):
+        command = dict(op="handle", handle=handle, action=action)
+        if advance:
+            command["continue"] = True
+        print(json.dumps(dict(protocol=ready["protocol"], id=str(number),
+                              command=command)), file=child.stdin, flush=True)
+        reply = json.loads(child.stdout.readline())
+        if not reply["ok"]:
+            raise RuntimeError(reply["error"])
+        return reply
+
+    edit = dict(op="edit", edit={"insert": [0, 1, "next n"]})
+    filled = use(3, draft["handle"], edit, True)["result"]
+    handle = filled["handle"]
+    preview = use(4, handle, dict(op="preview"))["result"]["source"]
+    published = use(5, handle, dict(op="publish"))
+    base = published["base"]
+    print(base, preview)
+```
+
+A successful edit invalidates every handle for the previous generation.
+Set `continue` to true on the edit to get a new handle with the updated
+generation. Reads do not extend a handle's lifetime. To revoke one live
+handle, send the action `{"op":"revoke"}`.
+
+The session keeps at most 32 mappings and evicts the oldest first. A
+handle is valid for the next 32 requests across the session. The
+`expires_at` counter is the last eligible session request, which can
+differ from your per-client request ID. Use the full base and the
+current `draft` and `generation` for these operations.
+
+| Command | When to use it |
+| --- | --- |
+| `bind_handle` | Bind an open draft, including after eviction or revocation. |
+| `refresh_handle` | Include the old `handle` to rotate a retained mapping, even after expiry. |
+
+Refresh fails if the binding changed. After a stale base or closed
+draft, inspect the current declaration and start again. A repeated
+source digest after a rollback cannot revive a handle. Compact setup and
+recovery also cost tokens. For a single operation with a known pin, the
+full command can be cheaper than a separate bind.
 
 ## Fork a speculative session
 

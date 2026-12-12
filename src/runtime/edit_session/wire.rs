@@ -38,7 +38,8 @@ pub struct Base {
 pub(super) struct Request {
     pub protocol: String,
     pub id: Counter,
-    pub base: Base,
+    #[serde(default)]
+    pub base: Option<Base>,
     pub command: Command,
 }
 
@@ -65,6 +66,24 @@ pub(super) enum Command {
     },
     Draft {
         declaration: DeclarationKey,
+    },
+    DraftHandle {
+        declaration: DeclarationKey,
+    },
+    BindHandle {
+        draft: String,
+        generation: Counter,
+    },
+    RefreshHandle {
+        draft: String,
+        generation: Counter,
+        handle: String,
+    },
+    Handle {
+        handle: String,
+        action: HandleAction,
+        #[serde(default, rename = "continue")]
+        advance: bool,
     },
     Context {
         draft: String,
@@ -112,8 +131,16 @@ pub(super) enum Command {
 impl Command {
     pub fn draft_pin(&self) -> Option<(&str, Counter)> {
         match self {
-            Self::Inspect { .. } | Self::Draft { .. } | Self::Behavior { .. } => None,
-            Self::Context {
+            Self::Inspect { .. }
+            | Self::Draft { .. }
+            | Self::DraftHandle { .. }
+            | Self::Behavior { .. }
+            | Self::Handle { .. } => None,
+            Self::BindHandle { draft, generation }
+            | Self::RefreshHandle {
+                draft, generation, ..
+            }
+            | Self::Context {
                 draft, generation, ..
             }
             | Self::Expand {
@@ -132,6 +159,70 @@ impl Command {
             | Self::Preview { draft, generation }
             | Self::Publish { draft, generation }
             | Self::Drop { draft, generation } => Some((draft, *generation)),
+        }
+    }
+}
+
+/// A selector-free spelling of the same checked draft operations. A handle is
+/// only a lookup: opaque host client authority is still required on every call.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum HandleAction {
+    Context {
+        #[serde(default = "brief_default")]
+        brief: bool,
+    },
+    Expand {
+        selection: ContextSelection,
+    },
+    Complete {
+        request: CompletionRequest,
+    },
+    Suggest {
+        request: CompletionRequest,
+    },
+    Edit {
+        edit: StructureEdit,
+    },
+    Check {},
+    Preview {},
+    Publish {},
+    Drop {},
+    Revoke {},
+}
+impl HandleAction {
+    pub fn into_command(self, draft: String, generation: Counter) -> Command {
+        match self {
+            Self::Context { brief } => Command::Context {
+                draft,
+                generation,
+                brief,
+            },
+            Self::Expand { selection } => Command::Expand {
+                draft,
+                generation,
+                selection,
+            },
+            Self::Complete { request } => Command::Complete {
+                draft,
+                generation,
+                request,
+            },
+            Self::Suggest { request } => Command::Suggest {
+                draft,
+                generation,
+                request,
+            },
+            Self::Edit { edit } => Command::Edit {
+                draft,
+                generation,
+                edit,
+            },
+            Self::Check {} => Command::Check { draft, generation },
+            Self::Preview {} => Command::Preview { draft, generation },
+            Self::Publish {} => Command::Publish { draft, generation },
+            Self::Drop {} => Command::Drop { draft, generation },
+            Self::Revoke {} => unreachable!("revoke is resolved before draft dispatch"),
         }
     }
 }
