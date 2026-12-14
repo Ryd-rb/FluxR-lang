@@ -257,6 +257,20 @@ async fn main() -> Result<()> {
     let mode = args.next();
     let app = Arc::new(Mutex::new(App::open(&bundle, &data)?));
     let port: u16 = match mode.as_deref() {
+        Some("--call") => {
+            use std::io::Read;
+            let name = args.next().context("Missing public command")?;
+            anyhow::ensure!(args.next().is_none(), "Unexpected argument");
+            let mut app = app.lock().unwrap();
+            anyhow::ensure!(app.metadata()["public"].as_array().is_some_and(|a|
+                a.iter().any(|entry| entry.as_str() == Some(&name))), "Unknown public command");
+            let mut bytes = Vec::new();
+            std::io::stdin().take(1048577).read_to_end(&mut bytes)?;
+            let input = fluxr_app_host::checked_data::parse(&bytes)?;
+            let output = app.invoke(&name, input)?;
+            println!("{}", serde_json::to_string(&output)?);
+            return Ok(());
+        }
         None | Some("--view") => {
             let view = if mode.is_some() {
                 Some(args.next().context("Missing native view name")?)

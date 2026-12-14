@@ -36,3 +36,37 @@ fluxr-app-host test crates/fluxr-app-host/tests/fixtures/filesystem crates/fluxr
 ```
 
 Host-free suites can run directly through `fluxr-cli test-suite`. [Portable test framework](testing.md)
+
+## One-shot commands and data services
+
+Pipe one UTF-8 JSON value to `fluxr-app-host BUNDLE DATA --call COMMAND`.
+This mode invokes a public command once without opening a socket. For example
+in PowerShell, with a separate state directory, run
+`'{}' | fluxr-app-host crates/fluxr-app-host/examples/minimal ../state --call increment`.
+Input is limited to 1 MiB, 48 nested levels and numbers below 2^53 in magnitude.
+Duplicate keys fail. Use decimal strings for exact numbers.
+
+The following host calls take and return JSON handles except where indicated.
+
+| Call | Behavior |
+|---|---|
+| `host strict_json @uu text` | Parse with the same bounds as one-shot input |
+| `host jcs @uu data` | Canonical JSON text, RFC 8785, same number and depth limits |
+| `host check_asset @uuu path data` | Validate against a trusted bundled JSON schema, with network and filesystem resolvers disabled. Use declared assets and local fragment references. Returns null or traps |
+| `host exact @uuuu op a b` | Decimal integer or numerator/positive-denominator strings, 256 bits per component. Returns reduced text for add, sub, mul, div, Euclidean mod (integers, positive modulus), JSON Boolean for eq, lt, le, gt, ge |
+| `host runtime_sha256 @u` | Hash of the current executable, cached on first use |
+| `host clock_us @i` | Monotonic microseconds since first call as a checked integer |
+| `host memory @u` | Windows available and total physical memory and current process peak working set in MiB |
+| `host tool_config @uu name` | Read a public, credential-free tool definition from the trusted manifest |
+| `host locked_tool @uuui name text timeout_ms` | Run an explicitly configured Windows console tool with UTF-8 stdin and a checked integer deadline |
+
+Set `runtime.tools.NAME` to an object containing a normal relative `path` to
+an EXE under the host executable's directory, lowercase `sha256`, fixed string
+array `args` and `memory_mib` (64–1536). Keep that installation and DLLs trusted.
+Tool stdin is bounded at 64 KiB, stdout and stderr at 256 KiB each, and timeout
+at 1–300000 ms. The child starts suspended, joins a one-process job and runs
+in a private temporary directory with only SystemRoot, TEMP and TMP. A pin
+failure traps. Inspect status (ok, timeout or error), exit_code, elapsed_ms,
+peak_memory_mib and both streams. Startup errors can lack counters. The job
+limits resource use. It grants no isolation from files, credentials or network
+accessible to the user. Do not execute untrusted binaries or scripts.

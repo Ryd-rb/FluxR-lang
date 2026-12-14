@@ -1,5 +1,9 @@
 # Supported scope
 
+The [application host](application-host.md) supports single-command JSON input,
+canonical serialization, local schema checks, bounded rationals and pinned
+Windows console tools. Trusted tools retain the caller's OS permissions.
+
 [Bound unsigned calls](prepared-execution.md#bind-a-binary-unsigned-export)
 reuse a checked two-argument signature and preserve portable trap diagnostics.
 Generation checks depend on the host's revision pin. Cancellation is cooperative at entry.

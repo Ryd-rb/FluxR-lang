@@ -1,5 +1,7 @@
 //! Generic application bindings for the portable FluxR interpreter.
 mod application;
+pub mod checked_data;
+mod locked_tool;
 mod file_effect;
 mod formats;
 mod git;
@@ -880,6 +882,7 @@ impl Bindings<'_> {
                 || !matches!(
                     name,
                     "schema"
+                        | "locked_tool"
                         | "stage"
                         | "worktree_prepare"
                         | "git_prepare"
@@ -914,6 +917,31 @@ impl Bindings<'_> {
             "edit_span" => ui_values::edit_span(text(get(0)?)?, text(get(1)?)?, get(2)?)?,
             "text" => json!(string(&args[0])?),
             "parse" => serde_json::from_str(text(get(0)?)?)?,
+            "strict_json" => checked_data::parse(text(get(0)?)?.as_bytes())?,
+            "jcs" => checked_data::jcs(get(0)?)?,
+            "check_asset" => {
+                let schema = self.assets.get(self.bundle, text(get(0)?)?)?;
+                checked_data::validate(&schema, get(1)?)?;
+                Value::Null
+            }
+            "exact" => checked_data::exact(text(get(0)?)?, text(get(1)?)?, text(get(2)?)?)?,
+            "clock_us" => return Ok(Vm::I64(checked_data::clock_us()?)),
+            "memory" => checked_data::memory()?,
+            "runtime_sha256" => {
+                static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                if HASH.get().is_none() {
+                    let mut file = fs::File::open(std::env::current_exe()?)?;
+                    let mut digest = Sha256::new();
+                    std::io::copy(&mut file, &mut digest)?;
+                    let _ = HASH.set(format!("{:x}", digest.finalize()));
+                }
+                json!(HASH.get().context("Missing runtime hash")?)
+            }
+            "tool_config" => self.runtime["tools"][text(get(0)?)?].clone(),
+            "locked_tool" => {
+                let Some(Vm::I64(ms)) = args.get(2) else { bail!("Expected timeout") };
+                locked_tool::run(self.runtime, text(get(0)?)?, text(get(1)?)?, *ms)?
+            }
             "stringify" => json!(serde_json::to_string(get(0)?)?),
             "bytes" => {
                 let b = text(get(0)?)?.as_bytes();
