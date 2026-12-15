@@ -1,7 +1,9 @@
 //! Single-use trusted worker. Pin this executable, the model and vocabulary
 //! through locked_tool. The caller supplies normalized words, never paths.
 mod model;
+mod modern;
 mod network;
+mod pieces;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -93,6 +95,9 @@ fn admit(tokens: &[Vec<usize>], w: usize, ff: usize, layers: usize) -> Result<()
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 3 && args[0] == "modern-labels" {
+        return modern::run(&args[1], &args[2]);
+    }
     ensure!(
         args.len() == 4,
         "usage: fluxr-bert MODEL VOCAB HEADS LAYERS"

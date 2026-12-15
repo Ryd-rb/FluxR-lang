@@ -80,17 +80,13 @@ pub struct Model {
     pub weights: BTreeMap<String, Vec<f32>>,
 }
 
-fn pair(shapes: &mut BTreeMap<String, Vec<usize>>, prefix: &str, dims: &[usize]) {
+pub(super) fn pair(shapes: &mut BTreeMap<String, Vec<usize>>, prefix: &str, dims: &[usize]) {
     shapes.insert(format!("{prefix}.weight"), dims.to_vec());
     shapes.insert(format!("{prefix}.bias"), vec![dims[0]]);
 }
 
-impl Model {
-    pub fn load(mut file: impl Read, vocab: usize, heads: usize, layers: usize) -> Result<Self> {
-        ensure!(
-            (1..=12).contains(&layers) && (1..=32).contains(&heads) && (3..=65536).contains(&vocab),
-            "invalid graph size"
-        );
+impl Header {
+    fn read(mut file: impl Read) -> Result<Self> {
         let mut prefix = [0; 8];
         file.read_exact(&mut prefix)?;
         let len = u64::from_le_bytes(prefix);
@@ -98,7 +94,16 @@ impl Model {
         let mut raw = vec![0; len as usize];
         file.read_exact(&mut raw)?;
         ensure!(raw[0] == b'{', "header start");
-        let Header(header) = serde_json::from_slice(&raw)?;
+        Ok(serde_json::from_slice(&raw)?)
+    }
+}
+impl Model {
+    pub fn load(mut file: impl Read, vocab: usize, heads: usize, layers: usize) -> Result<Self> {
+        ensure!(
+            (1..=12).contains(&layers) && (1..=32).contains(&heads) && (3..=65536).contains(&vocab),
+            "invalid graph size"
+        );
+        let Header(header) = Header::read(&mut file)?;
         let dim = |key: &str, i: usize| {
             header
                 .get(key)
@@ -153,52 +158,7 @@ impl Model {
             pair(&mut shapes, &format!("{p}.output.dense"), &[w, ff]);
             pair(&mut shapes, &format!("{p}.output.LayerNorm"), &[w]);
         }
-        ensure!(shapes.len() == header.len(), "tensor count");
-        let mut ordered: Vec<_> = header.into_iter().collect();
-        ordered.sort_by_key(|(_, t)| t.data_offsets[0]);
-        let mut offset = 0;
-        for (name, t) in &ordered {
-            let integer = name == "embeddings.position_ids";
-            ensure!(
-                shapes.get(name) == Some(&t.shape)
-                    && t.dtype == if integer { "I64" } else { "F32" },
-                "tensor shape or type: {name}"
-            );
-            let end = offset + t.shape.iter().product::<usize>() * if integer { 8 } else { 4 };
-            ensure!(
-                t.data_offsets == [offset, end] && end <= 192 * 1024 * 1024,
-                "payload extent"
-            );
-            offset = end;
-        }
-        let mut weights = BTreeMap::new();
-        let mut chunk = [0u8; 65536];
-        for (name, t) in ordered {
-            if t.dtype == "I64" {
-                for i in 0..positions {
-                    file.read_exact(&mut prefix)?;
-                    ensure!(
-                        u64::from_le_bytes(prefix) == i as u64,
-                        "noncanonical position id"
-                    );
-                }
-            } else {
-                let mut bytes = t.data_offsets[1] - t.data_offsets[0];
-                let mut values = Vec::with_capacity(bytes / 4);
-                while bytes > 0 {
-                    let n = chunk.len().min(bytes);
-                    file.read_exact(&mut chunk[..n])?;
-                    for b in chunk[..n].chunks_exact(4) {
-                        let x = f32::from_le_bytes(b.try_into()?);
-                        ensure!(x.is_finite() && x.abs() <= 1e6, "weight range");
-                        values.push(x);
-                    }
-                    bytes -= n;
-                }
-                weights.insert(name, values);
-            }
-        }
-        ensure!(file.read(&mut prefix)? == 0, "trailing data");
+        let weights = read_weights(file, Header(header), shapes, positions)?;
         Ok(Self {
             w,
             heads,
@@ -208,4 +168,65 @@ impl Model {
             weights,
         })
     }
+}
+pub(super) fn fixed_weights(
+    mut file: impl Read,
+    shapes: BTreeMap<String, Vec<usize>>,
+) -> Result<BTreeMap<String, Vec<f32>>> {
+    let header = Header::read(&mut file)?;
+    read_weights(file, header, shapes, 0)
+}
+fn read_weights(
+    mut file: impl Read,
+    Header(header): Header,
+    shapes: BTreeMap<String, Vec<usize>>,
+    positions: usize,
+) -> Result<BTreeMap<String, Vec<f32>>> {
+    let mut prefix = [0; 8];
+    ensure!(shapes.len() == header.len(), "tensor count");
+    let mut ordered: Vec<_> = header.into_iter().collect();
+    ordered.sort_by_key(|(_, t)| t.data_offsets[0]);
+    let mut offset = 0;
+    for (name, t) in &ordered {
+        let integer = name == "embeddings.position_ids";
+        ensure!(
+            shapes.get(name) == Some(&t.shape) && t.dtype == if integer { "I64" } else { "F32" },
+            "tensor shape or type: {name}"
+        );
+        let end = offset + t.shape.iter().product::<usize>() * if integer { 8 } else { 4 };
+        ensure!(
+            t.data_offsets == [offset, end] && end <= 192 * 1024 * 1024,
+            "payload extent"
+        );
+        offset = end;
+    }
+    let mut weights = BTreeMap::new();
+    let mut chunk = [0u8; 65536];
+    for (name, t) in ordered {
+        if t.dtype == "I64" {
+            for i in 0..positions {
+                file.read_exact(&mut prefix)?;
+                ensure!(
+                    u64::from_le_bytes(prefix) == i as u64,
+                    "noncanonical position id"
+                );
+            }
+        } else {
+            let mut bytes = t.data_offsets[1] - t.data_offsets[0];
+            let mut values = Vec::with_capacity(bytes / 4);
+            while bytes > 0 {
+                let n = chunk.len().min(bytes);
+                file.read_exact(&mut chunk[..n])?;
+                for b in chunk[..n].chunks_exact(4) {
+                    let x = f32::from_le_bytes(b.try_into()?);
+                    ensure!(x.is_finite() && x.abs() <= 1e6, "weight range");
+                    values.push(x);
+                }
+                bytes -= n;
+            }
+            weights.insert(name, values);
+        }
+    }
+    ensure!(file.read(&mut prefix)? == 0, "trailing data");
+    Ok(weights)
 }

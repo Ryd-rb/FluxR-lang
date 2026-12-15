@@ -109,3 +109,66 @@ on demand and evaluates GELU via an independent series. Its preparation
 includes an additional digest. It does not tokenize. Report preparation,
 supervision, end-to-end costs and rejection separately. A numerical match
 on selected inputs cannot establish accuracy or qualify a deployed model.
+
+## Separate dynamic-label profile
+
+The same binary supports an explicitly selected `modern-labels` mode.
+It implements a restricted GLiClass uni-encoder with a ModernBERT backbone.
+The original two-file, two-integer interface and its BERT semantics stay
+unchanged. Pin a compatible F32 model, tokenizer JSON and their full
+configuration under the existing supervisor. Supply these fixed arguments
+instead of the four original arguments.
+
+```json
+["modern-labels", "{file:model}", "{file:tokenizer}"]
+```
+
+In this mode stdin is one JSON pair, for example
+`[["music","sport","other"],"The band played a concert."]`.
+Allow 1–25 distinct ordered labels up to 128 ASCII bytes each. Text
+is 1–768 bytes. Both allow letters, digits, single interior spaces,
+period, comma, question mark, exclamation mark and hyphen. Preserve
+case. Each letter, digit or punctuation run is limited to 100 bytes.
+No prompts, examples, label shuffling, padding, truncation or special
+markers supplied by callers. Total input is at most 8 KiB and 128 IDs
+including all markers. A successful response includes the complete
+ID sequence and the zero-based positions of label markers. Verify both
+before interpreting the score order.
+
+The fixed tokenizer subset uses NFC (identity on these inputs),
+ByteLevel with a prefix space on each ordinary segment, and ranked BPE.
+It expects a tokenizer JSON at most 4 MiB with a dense 50,280-entry
+base vocabulary, up to 65,536 merges, fixed markers, single-sequence
+template and no stochastic merges, fallback or unknown-token substitution.
+The sequence starts with 50281, then 50368 before each label, then
+50369, text and 50282. This worker reads only the needed fields.
+Keep the tokenizer trusted and pin the exact bytes. It does not interpret
+the behavior of arbitrary tokenizer configurations.
+
+The fixed graph requires the exact 77 names and shapes in
+[`modern.rs`](../crates/fluxr-bert/src/modern.rs), including the scalar
+`model.logit_scale`. The table has 50,370 rows. Ten width-384 layers
+use six heads, gain-only LayerNorm with epsilon 1e-5, pre-normalization
+(identity before attention in layer zero), packed Q/K/V and split-half
+rotary embeddings with base 160,000. Zero-based layers 0, 3, 6 and 9
+attend globally. Other layers include keys at absolute distance up to 64.
+The gated feed-forward block multiplies the GELU of the first 576 values
+by the remaining 576. The output norm precedes separate two-layer
+projections for token zero and each label marker. A shared biased
+768–256–128–1 network uses text first and two ReLU hidden layers.
+No feature normalization, learned scale, probability mapping, label
+selection or threshold is applied. The fast path has a fixed geometry
+and token limit independent of the original BERT admission formula.
+
+The JSON response has format `modern-labels-v1`, fields `ids`, `markers`,
+`logits_e7`, `trace_e7`, `tokenize_us`, `load_us` and `forward_us`.
+Divide logits and trace values by ten million. Trace the first eight
+coordinates of token zero after embedding norm, after each residual
+block and after final norm. For a matched release comparison, the
+[scalar example](../crates/fluxr-bert/examples/modern_reference.rs)
+accepts a pinned model path, expected lowercase SHA-256 and a fixed
+comma-separated ID sequence. It bypasses tokenization and returns
+the same logit and trace units. Compare forward and execution times
+separately from preparation, pinning and supervision. Check a sequence
+longer than 65 tokens to exercise local attention. Numerical agreement
+does not validate the data, vocabulary or task semantics.

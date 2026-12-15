@@ -2,7 +2,7 @@
   "format": "fluxr-implementation-requirements-v1",
   "cpu_bert_worker": {
     "contract": "docs/bert-service.md",
-    "scope": "Optional supervised CPU worker for a bounded post-norm F32 encoder, pretokenized ASCII words, normalized mean vectors and per-layer diagnostics.",
+    "scope": "Optional supervised CPU worker for bounded post-norm sentence vectors and an explicit, separate ModernBERT uni-encoder with ordered raw label logits. Each mode has a restricted ASCII tokenizer profile and per-layer diagnostics.",
     "validation": "fluxr-bert release tests and independent scalar reference on matched token IDs. Deployment qualification is model specific."
   },
   "application_data": {

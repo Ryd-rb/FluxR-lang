@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 // Rows are contiguous. The final scalar tail supports non-multiples of eight.
-fn dot(x: &[f32], y: &[f32]) -> f32 {
+pub(super) fn dot(x: &[f32], y: &[f32]) -> f32 {
     let (a, rest) = x.as_chunks::<8>();
     let (b, tail) = y.as_chunks::<8>();
     let mut acc = [0f32; 8];
@@ -15,7 +15,7 @@ fn dot(x: &[f32], y: &[f32]) -> f32 {
     acc.into_iter().sum::<f32>() + rest.iter().zip(tail).map(|(u, v)| u * v).sum::<f32>()
 }
 
-fn finite(v: &[f32]) -> Result<()> {
+pub(super) fn finite(v: &[f32]) -> Result<()> {
     ensure!(v.iter().all(|x| x.is_finite()), "nonfinite intermediate");
     Ok(())
 }
@@ -27,20 +27,36 @@ pub(super) fn attention(
     w: usize,
     heads: usize,
 ) -> Result<Vec<f32>> {
+    windowed(q, k, v, w, heads, q.len() / w)
+}
+
+pub(super) fn windowed(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    w: usize,
+    heads: usize,
+    radius: usize,
+) -> Result<Vec<f32>> {
     let head = w / heads;
     let scale = (head as f32).sqrt().recip();
     let mut out = vec![0f32; q.len()];
     let mut scores = vec![0f32; q.len() / w];
-    for (query, row) in q.chunks_exact(w).zip(out.chunks_exact_mut(w)) {
+    for (position, (query, row)) in q.chunks_exact(w).zip(out.chunks_exact_mut(w)).enumerate() {
+        let left = position.saturating_sub(radius);
+        let right = (position + radius + 1).min(q.len() / w);
+        let scores = &mut scores[..right - left];
+        let k = &k[left * w..right * w];
+        let v = &v[left * w..right * w];
         for start in (0..w).step_by(head) {
             let span = start..start + head;
             for (s, key) in scores.iter_mut().zip(k.chunks_exact(w)) {
                 *s = dot(&query[span.clone()], &key[span.clone()]) * scale;
             }
-            finite(&scores)?;
+            finite(scores)?;
             let m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let mut total = 0f32;
-            for s in &mut scores {
+            for s in scores.iter_mut() {
                 *s = (*s - m).exp();
                 total += *s;
             }
@@ -56,7 +72,7 @@ pub(super) fn attention(
     Ok(out)
 }
 
-fn scaled(values: &[f32]) -> Result<Vec<i64>> {
+pub(super) fn scaled(values: &[f32]) -> Result<Vec<i64>> {
     values
         .iter()
         .map(|&x| {
@@ -66,7 +82,7 @@ fn scaled(values: &[f32]) -> Result<Vec<i64>> {
         .collect()
 }
 
-fn gelu(x: f32) -> f32 {
+pub(super) fn gelu(x: f32) -> f32 {
     0.5 * x * (1. + libm::erff(x * FRAC_1_SQRT_2))
 }
 

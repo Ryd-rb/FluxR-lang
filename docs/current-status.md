@@ -9,7 +9,9 @@ of any particular native tool and its dependency closure remains separate.
 
 The optional [CPU BERT worker](bert-service.md) provides bounded unpadded
 WordPiece sentence vectors via the existing supervised tool contract.
-It requires a separately pinned compatible checkpoint and vocabulary.
+An explicit second mode scores ordered labels with a fixed ModernBERT
+uni-encoder. Each mode requires its own compatible checkpoint, tokenizer
+and deployment qualification.
 
 [Bound unsigned calls](prepared-execution.md#bind-a-binary-unsigned-export)
 reuse a checked two-argument signature and preserve portable trap diagnostics.

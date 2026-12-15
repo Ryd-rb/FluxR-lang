@@ -100,7 +100,7 @@ The result contains `{"u64":6}`. The [cookbook](examples/cookbook/README.md) pai
 | Embed FluxR in Rust and replace code in a running host | [Runtime API and live injection](docs/unified-runtime-v1.md#live-injection-into-a-compiled-process) · [Native interoperability](docs/native-rust-v1.md) |
 | Check a project, inspect diagnostics or run its tests | [Frontend](docs/frontend-v1.md) · [Diagnostics](docs/checked-diagnostics-v1.md) · [Test runner](docs/testing.md) |
 | Build an application or try a playable checked example | [Application host](docs/application-host.md) · [Relay Yard](examples/games/arena/README.md) |
-| Compute bounded local sentence vectors with a pinned console tool | [CPU BERT service](docs/bert-service.md) |
+| Compute local sentence vectors or ordered label scores with a pinned tool | [CPU BERT service](docs/bert-service.md) |
 | Inspect a running graphical development build | [Development overlay](docs/development-overlay.md) · [Web host verification](web/verify.md) |
 
 See the [build and verification guide](docs/integration.md) for contributor commands and [supported scope](docs/current-status.md) for platform and device limits. FluxR is distributed under the [MIT license](LICENSE).
