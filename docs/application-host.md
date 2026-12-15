@@ -58,7 +58,7 @@ The following host calls take and return JSON handles except where indicated.
 | `host clock_us @i` | Monotonic microseconds since first call as a checked integer |
 | `host memory @u` | Windows available and total physical memory and current process peak working set in MiB |
 | `host tool_config @uu name` | Read a public, credential-free tool definition from the trusted manifest |
-| `host locked_tool @uuui name text timeout_ms` | Run an explicitly configured Windows console tool with UTF-8 stdin and a checked integer deadline |
+| `host locked_tool @uuui name text timeout_ms` | Run an explicitly configured Windows console tool with bounded UTF-8 input and a checked integer deadline |
 
 Set `runtime.tools.NAME` to an object containing a normal relative `path` to
 an EXE under the host executable's directory, lowercase `sha256`, fixed string
@@ -70,3 +70,62 @@ failure traps. Inspect status (ok, timeout or error), exit_code, elapsed_ms,
 peak_memory_mib and both streams. Startup errors can lack counters. The job
 limits resource use. It grants no isolation from files, credentials or network
 accessible to the user. Do not execute untrusted binaries or scripts.
+
+Optional trusted-tool file closure
+
+Add `files` to pin dependencies and data in addition to the EXE. Each entry is
+`"alias":{"path":"tools/data.bin","bytes":123,"sha256":"<64 lowercase hex>"}`.
+Paths are relative to the host directory, use normal Windows components and
+contain no reparse points. At most 64 files, 3 GiB per file and 4 GiB total are
+accepted; the EXE has its separate 256 MiB limit. Optional mode limits every
+path to 32 components. Verification streams 64 KiB chunks and checks exact
+length and SHA-256. Read handles deny write/delete until invocation finishes;
+retained directory handles deny ancestor rename/delete. With 64 entries and
+the EXE, at most 2,145 pin handles are retained, plus the private directory and
+one generated input handle.
+This explicitly declared closure does not discover or authenticate every DLL
+the Windows loader might resolve. Keep the installation trusted.
+
+In this mode, an entire fixed argument `"{file:alias}"` expands to the pinned
+absolute path. Set `"input_file":true` and use exactly one entire `"{input}"`
+argument to pass a private `input.txt` containing the exact input UTF-8 bytes,
+without a BOM or added newline. The private directory is pinned against rename;
+the input is reopened without following reparse points, checked as a regular
+file and compared byte-for-byte under its read-only pin before launch.
+Stdin is then empty. Input remains bounded at
+64 KiB. No caller-supplied argv or substring expansion is available. Without
+these optional fields, fixed arguments and stdin retain their existing meaning.
+
+For `memory_mib` above 1536, up to 6144, explicitly configure
+`"memory_guard":{"admit_free_mib":3600,"min_free_mib":2290}` (example floors).
+Both integer floors must be positive, ongoing no greater than admission, and
+admission no greater than 1,048,576 MiB. The guard checks Windows physical
+availability before pinning, during each streamed hash chunk, before creation,
+before resume, at each 5 ms process wait, and at completion. Missing/invalid
+counters or a floor breach fail closed. Admission is checked again immediately
+before process creation. Polling observes samples; it cannot guarantee a reserve
+between samples or constrain other processes. One optional supervised tool can
+run at a time per host; a concurrent supervised call fails instead of queuing.
+Supervised calls also acquire the nonblocking named mutex
+`Local\FluxRLockedToolSupervisor-v1` before hashing and hold it through job exit
+and pin release. Its scope is the same Windows session across host processes,
+installations and state directories; other sessions remain outside this lock.
+Contention, an inaccessible mutex or an abandoned owner fails the call. Existing
+configs without the optional fields retain concurrent invocation and do not
+acquire either supervision mutex.
+
+Presence of `files`, `input_file` (including false), or `memory_guard` selects
+the optional supervised result contract. Both output streams must be UTF-8;
+invalid bytes produce `error`, rather than lossy text. Results additionally
+contain `input_sha256` (exact input bytes), `config_sha256` (RFC 8785/JCS bytes
+of the exact `runtime.tools.NAME` object, same encoding as `host jcs`), and
+`min_available_memory_mib` (minimum sampled MiB, null without a memory guard).
+Digests are lowercase SHA-256. Tool name, outer manifest and deadline are not
+part of the config digest. Initial configuration, pin and admission failures trap;
+subsequent supervised startup/execution failures return `error`. Status remains
+`ok`, `timeout` or `error`. In optional supervised mode the aggregate deadline includes executable and file
+hashing, private input preparation, startup, execution and stream collection;
+pinning deadline failures trap. Blocking OS file calls are checked before/after
+chunks, not preempted by a separate thread. These services supervise trusted
+native tools and do not qualify arbitrary-code isolation. Existing configs
+retain the execution deadline starting after executable verification.

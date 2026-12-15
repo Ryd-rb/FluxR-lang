@@ -2,7 +2,10 @@
 
 The [application host](application-host.md) supports single-command JSON input,
 canonical serialization, local schema checks, bounded rationals and pinned
-Windows console tools. Trusted tools retain the caller's OS permissions.
+Windows console tools. Optional tool manifests pin a bounded data/dependency
+closure and private UTF-8 input file, with opt-in physical-memory floors for
+larger jobs. Trusted tools retain the caller's OS permissions. Qualification
+of any particular native tool and its dependency closure remains separate.
 
 [Bound unsigned calls](prepared-execution.md#bind-a-binary-unsigned-export)
 reuse a checked two-argument signature and preserve portable trap diagnostics.

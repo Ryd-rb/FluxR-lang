@@ -2,7 +2,7 @@
   "format": "fluxr-implementation-requirements-v1",
   "application_data": {
     "contract": "docs/application-host.md",
-    "scope": "Single-call public command, strict JSON, JCS, bundled schemas, exact rationals, telemetry and Windows job-limited trusted console tools.",
+    "scope": "Single-call public command, strict JSON, JCS, bundled schemas, exact rationals, telemetry and Windows job-limited trusted console tools; optional bounded pinned file closure, exact UTF-8 input file, aggregate deadline, digests and physical-memory floors for explicit larger jobs.",
     "validation": "Application host checked_data and locked_tool unit tests, checked integration suite and command smoke tests."
   },
   "live_ui": {
