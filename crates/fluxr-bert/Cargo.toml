@@ -1,0 +1,14 @@
+[package]
+name = "fluxr-bert"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Bounded CPU sentence encoding service for FluxR locked_tool"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+libm = "=0.2.16"

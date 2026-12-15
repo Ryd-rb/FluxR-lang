@@ -60,6 +60,9 @@ The following host calls take and return JSON handles except where indicated.
 | `host tool_config @uu name` | Read a public, credential-free tool definition from the trusted manifest |
 | `host locked_tool @uuui name text timeout_ms` | Run an explicitly configured Windows console tool with bounded UTF-8 input and a checked integer deadline |
 
+The optional [CPU BERT service](bert-service.md) uses this same supervised
+interface for pinned, local sentence vectors.
+
 Set `runtime.tools.NAME` to an object containing a normal relative `path` to
 an EXE under the host executable's directory, lowercase `sha256`, fixed string
 array `args` and `memory_mib` (64–1536). Keep that installation and DLLs trusted.

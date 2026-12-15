@@ -7,6 +7,10 @@ closure and private UTF-8 input file, with opt-in physical-memory floors for
 larger jobs. Trusted tools retain the caller's OS permissions. Qualification
 of any particular native tool and its dependency closure remains separate.
 
+The optional [CPU BERT worker](bert-service.md) provides bounded unpadded
+WordPiece sentence vectors via the existing supervised tool contract.
+It requires a separately pinned compatible checkpoint and vocabulary.
+
 [Bound unsigned calls](prepared-execution.md#bind-a-binary-unsigned-export)
 reuse a checked two-argument signature and preserve portable trap diagnostics.
 Generation checks depend on the host's revision pin. Cancellation is cooperative at entry.

@@ -1,5 +1,10 @@
 {
   "format": "fluxr-implementation-requirements-v1",
+  "cpu_bert_worker": {
+    "contract": "docs/bert-service.md",
+    "scope": "Optional supervised CPU worker for a bounded post-norm F32 encoder, pretokenized ASCII words, normalized mean vectors and per-layer diagnostics.",
+    "validation": "fluxr-bert release tests and independent scalar reference on matched token IDs. Deployment qualification is model specific."
+  },
   "application_data": {
     "contract": "docs/application-host.md",
     "scope": "Single-call public command, strict JSON, JCS, bundled schemas, exact rationals, telemetry and Windows job-limited trusted console tools; optional bounded pinned file closure, exact UTF-8 input file, aggregate deadline, digests and physical-memory floors for explicit larger jobs.",
