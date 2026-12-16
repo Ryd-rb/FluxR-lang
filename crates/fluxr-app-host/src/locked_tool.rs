@@ -29,6 +29,7 @@ struct Config {
     input_file: bool,
     guard: Option<MemoryGuard>,
     supervised: bool,
+    report_unavailable: bool,
     canonical: Vec<u8>,
 }
 
@@ -143,6 +144,14 @@ fn config(runtime: &Value, name: &str, input: &str, timeout_ms: i64) -> Result<C
         }
     }
     let supervised = c.contains_key("files") || c.contains_key("input_file") || guard.is_some();
+    let report_unavailable = match c.get("report_unavailable") {
+        None => false,
+        Some(v) => v.as_bool().context("report_unavailable must be Boolean")?,
+    };
+    ensure!(
+        !report_unavailable || supervised,
+        "report_unavailable requires a supervised tool"
+    );
     if supervised {
         ensure!(
             path.split(['/', '\\']).count() <= 32
@@ -194,6 +203,7 @@ fn config(runtime: &Value, name: &str, input: &str, timeout_ms: i64) -> Result<C
         input_file,
         guard,
         supervised,
+        report_unavailable,
         canonical: if supervised {
             serde_json_canonicalizer::to_vec(&Value::Object(c.clone()))?
         } else {
@@ -677,6 +687,21 @@ mod windows {
         timeout_ms: u64,
         started: Instant,
     ) -> Result<Value> {
+        let report_unavailable = config.report_unavailable;
+        let mut launched = false;
+        match run_inner(config, input, timeout_ms, started, &mut launched) {
+            Err(_) if report_unavailable && !launched => Ok(json!({"status":"unavailable"})),
+            result => result,
+        }
+    }
+
+    fn run_inner(
+        config: Config,
+        input: &str,
+        timeout_ms: u64,
+        started: Instant,
+        launched: &mut bool,
+    ) -> Result<Value> {
         // Optional supervision excludes overlapping guarded budgets. Legacy
         // tools retain their preexisting concurrency and execution-only deadline.
         let _active = if config.supervised {
@@ -702,7 +727,8 @@ mod windows {
             minimum_free_mib: None,
         };
         observation.sample(&config, true)?;
-        // Configuration / pin failures are caller errors, never execution results.
+        // Pins must succeed before the only process creation. The outer wrapper
+        // can report unavailability only while no child has been created.
         let executable = pinned_executable(&config, &mut observation, started, timeout_ms)?;
         let mut pins = BTreeMap::new();
         for (name, entry) in &config.files {
@@ -733,8 +759,10 @@ mod windows {
             timeout_ms,
             started,
             &mut observation,
+            launched,
         ) {
             Ok(value) => value,
+            Err(error) if config.report_unavailable && !*launched => return Err(error),
             Err(error) => json!({"status":"error", "stdout":"", "stderr":format!("{error:#}"),
                 "exit_code":null, "elapsed_ms":started.elapsed().as_millis(), "peak_memory_mib":null}),
         };
@@ -754,6 +782,7 @@ mod windows {
         timeout_ms: u64,
         started: Instant,
         observation: &mut Observation,
+        launched: &mut bool,
     ) -> Result<Value> {
         let directory = tempfile::Builder::new().prefix("fluxr-tool-").tempdir()?;
         private_directory(directory.path())?;
@@ -863,6 +892,9 @@ mod windows {
                 &startup.StartupInfo,
                 &mut info,
             ))?;
+            // A suspended child already counts as launched. Keep every failure
+            // after creation on the existing error/cleanup path.
+            *launched = true;
             let process = Process(handle(info.hProcess)?);
             let primary = handle(info.hThread)?;
             check(AssignProcessToJobObject(
@@ -1059,6 +1091,113 @@ mod windows {
                 "args":["--ignored","--exact","locked_tool::windows::tests::native_fixture","--nocapture","{input}","{file:data}"]
             }}});
             (directory, runtime)
+        }
+
+        #[test]
+        fn reports_only_opted_in_prelaunch_unavailability() {
+            let _serial = SUPERVISION_TEST_LOCK.lock().unwrap();
+            let (directory, mut runtime) = fixture_config();
+            runtime["tools"]["fixture"]["report_unavailable"] = json!(true);
+            let unavailable = |runtime: &Value, started: Instant| {
+                let mut launched = false;
+                assert!(
+                    run_inner(
+                        config(runtime, "fixture", "", 6000).unwrap(),
+                        "",
+                        6000,
+                        started,
+                        &mut launched,
+                    )
+                    .is_err()
+                );
+                assert!(!launched);
+                assert_eq!(
+                    super::run(
+                        config(runtime, "fixture", "", 6000).unwrap(),
+                        "",
+                        6000,
+                        started,
+                    )
+                    .unwrap(),
+                    json!({"status":"unavailable"})
+                );
+            };
+            let mut missing_executable = runtime.clone();
+            missing_executable["tools"]["fixture"]["path"] = json!(format!(
+                "{}/missing.exe",
+                directory.path().file_name().unwrap().to_str().unwrap()
+            ));
+            unavailable(&missing_executable, Instant::now());
+            let mut bad_executable = runtime.clone();
+            bad_executable["tools"]["fixture"]["sha256"] = json!("0".repeat(64));
+            unavailable(&bad_executable, Instant::now());
+            for (field, value) in [("bytes", json!(4)), ("sha256", json!("0".repeat(64)))] {
+                let mut bad_file = runtime.clone();
+                bad_file["tools"]["fixture"]["files"]["data"][field] = value;
+                unavailable(&bad_file, Instant::now());
+            }
+            unavailable(&runtime, Instant::now() - Duration::from_secs(60));
+            {
+                let _active = ACTIVE_JOB.lock().unwrap();
+                unavailable(&runtime, Instant::now());
+            }
+            {
+                // Named mutex ownership is per thread. Hold it on this thread
+                // while another thread attempts admission through the public path.
+                let _session = SessionGuard::acquire().unwrap();
+                let blocked = runtime.clone();
+                assert_eq!(thread::spawn(move || super::super::run(
+                    &blocked, "fixture", "", 6000
+                ).unwrap()).join().unwrap(), json!({"status":"unavailable"}));
+            }
+            std::fs::remove_file(directory.path().join("data.bin")).unwrap();
+            unavailable(&runtime, Instant::now());
+            for value in [Value::Null, json!("true"), json!(1)] {
+                runtime["tools"]["fixture"]["report_unavailable"] = value;
+                assert!(super::super::run(&runtime, "fixture", "", 6000).is_err());
+            }
+            for value in [None, Some(json!(false))] {
+                let object = runtime["tools"]["fixture"].as_object_mut().unwrap();
+                object.remove("report_unavailable");
+                if let Some(value) = value {
+                    object.insert("report_unavailable".into(), value);
+                }
+                assert!(super::super::run(&runtime, "fixture", "", 6000).is_err());
+            }
+        }
+
+        #[test]
+        fn opted_in_execution_retains_results_errors_and_timeout() {
+            let _serial = SUPERVISION_TEST_LOCK.lock().unwrap();
+            let (_directory, mut runtime) = fixture_config();
+            runtime["tools"]["fixture"]["report_unavailable"] = json!(true);
+            for (input, status) in [
+                ("hello", "ok"),
+                ("invalid", "error"),
+                ("overflow", "error"),
+                ("wait", "timeout"),
+            ] {
+                let result = super::super::run(&runtime, "fixture", input, 6000).unwrap();
+                assert_eq!(result["status"], status, "{result}");
+                assert!(result.get("stdout").is_some());
+                assert!(result.get("exit_code").is_some());
+                assert!(result.get("input_sha256").is_some());
+                assert_eq!(
+                    result["config_sha256"],
+                    format!(
+                        "{:x}",
+                        Sha256::digest(
+                            serde_json_canonicalizer::to_vec(&runtime["tools"]["fixture"]).unwrap()
+                        )
+                    )
+                );
+                if input == "wait" {
+                    assert_eq!(result["exit_code"], 1);
+                }
+                if input == "hello" {
+                    assert!(result["stdout"].as_str().unwrap().contains("EXACT:hello"));
+                }
+            }
         }
 
         #[test]
@@ -1304,6 +1443,25 @@ mod tests {
             r["tools"]["solver"][field] = value;
             assert!(config(&r, "solver", "", 100).is_err());
         }
+    }
+
+    #[test]
+    fn unavailability_reporting_is_boolean_and_requires_supervision() {
+        let mut r = runtime();
+        r["tools"]["solver"]["report_unavailable"] = json!(false);
+        assert!(!config(&r, "solver", "", 100).unwrap().report_unavailable);
+        r["tools"]["solver"]["report_unavailable"] = json!(true);
+        assert!(config(&r, "solver", "", 100).is_err());
+        r["tools"]["solver"]["input_file"] = json!(false);
+        assert!(config(&r, "solver", "", 100).unwrap().report_unavailable);
+        for value in [Value::Null, json!("true"), json!(1), json!({})] {
+            r["tools"]["solver"]["report_unavailable"] = value;
+            assert!(config(&r, "solver", "", 100).is_err());
+        }
+        r["tools"]["solver"]["report_unavailable"] = json!(true);
+        assert!(super::run(&r, "missing", "", 100).is_err());
+        assert!(super::run(&r, "solver", "", 0).is_err());
+        assert!(super::run(&r, "solver", &"x".repeat(INPUT_LIMIT + 1), 100).is_err());
     }
     #[test]
     fn rejects_non_normal_windows_paths() {

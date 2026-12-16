@@ -124,11 +124,28 @@ contain `input_sha256` (exact input bytes), `config_sha256` (RFC 8785/JCS bytes
 of the exact `runtime.tools.NAME` object, same encoding as `host jcs`), and
 `min_available_memory_mib` (minimum sampled MiB, null without a memory guard).
 Digests are lowercase SHA-256. Tool name, outer manifest and deadline are not
-part of the config digest. Initial configuration, pin and admission failures trap;
-subsequent supervised startup/execution failures return `error`. Status remains
+part of the config digest. By default, initial configuration, pin and admission
+failures trap. Subsequent supervised startup/execution failures return `error`. Status remains
 `ok`, `timeout` or `error`. In optional supervised mode the aggregate deadline includes executable and file
 hashing, private input preparation, startup, execution and stream collection;
 pinning deadline failures trap. Blocking OS file calls are checked before/after
 chunks, not preempted by a separate thread. These services supervise trusted
 native tools and do not qualify arbitrary-code isolation. Existing configs
 retain the execution deadline starting after executable verification.
+
+## Optional unavailability reporting
+
+A supervised tool can set `"report_unavailable":true`. On Windows, after valid
+configuration, a failure before any child is created returns exactly
+`{"status":"unavailable"}`. This includes missing or invalid pins, admission
+failure, supervision contention and startup preparation failure. No diagnostics,
+streams, counters or digests accompany this status. It means no child was
+created; it does not identify the cause or grant permission to retry.
+
+The field must be Boolean; true requires supervision selected by `files`,
+`input_file` or `memory_guard`. Omission or false preserves existing behavior.
+Invalid configuration, invalid input/deadline and unsupported platforms still
+trap. A successfully created suspended child already counts as launched. All
+subsequent errors, timeouts, cleanup and successful results retain the existing
+contract. The exact opt-in field is included in the config digest for ordinary
+supervised results. Callers must handle `unavailable` explicitly.
