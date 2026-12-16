@@ -170,3 +170,30 @@ isolation, not a native fault sandbox. Normal playable `GAME.json` controls are
 D/A, W/S, Right/Left and Space/R on axes 0-3. Authoring/Tools worlds always use
 recorded input, including in rendered mode. See AUTHORING.md for bounds, exact
 key bits, credentials and provider/render qualification exclusions.
+
+## Live controls
+
+Build the current host and launch it with the path to `game.json`. On Windows
+the focused game window also accepts XInput. On handhelds, enable the embedded
+controller and select Gamepad mode. Give a newly connected device up to two
+seconds to appear. No keyboard remapper is needed.
+
+| Input | Keyboard | Windows controller |
+|---|---|---|
+| Horizontal movement | D / A | D-pad or left stick right / left |
+| Vertical movement | W / S | D-pad or left stick up / down |
+| Secondary direction | Right / Left arrow | Right / left bumper |
+| Positive action | Space | A |
+| Negative action | R | Menu (Start) |
+
+Games decide what each action does. The D-pad overrides the same pad's
+left stick. The stick uses the stronger axis, with horizontal winning ties,
+and ignores magnitudes below 12,000 on both axes. Connected pads and the
+keyboard share the same held bits. Opposite directions cancel. Release any
+held action or bumper after connecting or returning to the game before
+pressing it again. The host stops polling controllers in the background.
+
+To check device availability on Windows, run
+`cargo test --locked --manifest-path crates/fluxr-game-host/Cargo.toml --bin fluxr-game-host physical_xinput_available -- --ignored`.
+This checks for a responding controller. Verify physical turns and button
+bindings manually in the game.

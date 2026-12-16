@@ -48,6 +48,9 @@ obligations to one publisher revision. Its conclusions cover the supplied cases.
 one publication and requires a fresh grant for activation.
 [Structured impact](structured-impact.md) reports affected checks and
 preparations in shadow mode. All applicable checks remain required.
+The [game host](../crates/fluxr-game-host/README.md#live-controls) accepts
+XInput controls in the focused Windows game window. Existing frozen executables
+keep their original input support. Recorded input remains authoritative for replay.
 [Game migration chains](../crates/fluxr-game-host/STATE.md#publish-a-migration-chain)
 validate intermediate versions privately and publish the final code and state
 together. Recovery uses a retained checkpoint and a fresh publication epoch.

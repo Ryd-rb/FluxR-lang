@@ -23,6 +23,8 @@ fn read_input(held: u8, previous_held: u64) -> fluxr_game_host::input::InputSnap
     fluxr_game_host::live_input::snapshot(held, previous_held, [x.to_bits(), y.to_bits()])
 }
 
+#[cfg(windows)]
+mod gamepad;
 #[cfg(fluxr_dev_overlay)]
 mod interactive;
 #[cfg(fluxr_dev_overlay)]
@@ -57,6 +59,8 @@ async fn run_frames(
     #[cfg(fluxr_dev_overlay)]
     let mut presented = None;
     let mut previous = std::time::Instant::now();
+    #[cfg(windows)]
+    let mut pads = gamepad::Pads::default();
     loop {
         if is_quit_requested() {
             return Ok(Segment::Closed(true));
@@ -70,6 +74,9 @@ async fn run_frames(
             previous = std::time::Instant::now();
             continue;
         }
+        let held = physical_keys();
+        #[cfg(windows)]
+        let held = held | pads.sample();
         #[cfg(fluxr_dev_overlay)]
         {
             if worker.pending()
@@ -97,7 +104,7 @@ async fn run_frames(
                 simulation.world().tick(),
             );
             if consumed || control_pending {
-                panel.gameplay_keys(physical_keys(), true);
+                panel.gameplay_keys(held, true);
                 let command = panel.take_game_command();
                 let control = if control_pending && !panel.is_open() {
                     Some(interactive::ControlInput::Cancel)
@@ -138,7 +145,6 @@ async fn run_frames(
             return Ok(Segment::Closed(true));
         }
         let now = std::time::Instant::now();
-        let held = physical_keys();
         #[cfg(fluxr_dev_overlay)]
         let held = panel.gameplay_keys(held, false);
         let outcome = simulation.advance_realtime(

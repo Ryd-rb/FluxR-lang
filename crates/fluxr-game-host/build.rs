@@ -46,6 +46,7 @@ fn native_identity() -> String {
         include_bytes!("src/inspection_authoring.rs").as_slice(),
         include_bytes!("src/author_transport.rs").as_slice(),
         include_bytes!("src/live_input.rs").as_slice(),
+        include_bytes!("src/gamepad.rs").as_slice(),
         include_bytes!("src/publication_fork.rs").as_slice(),
         include_bytes!("src/publication_assets.rs").as_slice(),
         include_bytes!("src/migration.rs").as_slice(),

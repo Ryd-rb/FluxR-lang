@@ -169,6 +169,8 @@ axis 1 is W minus S, axis 2 is right-arrow minus left-arrow, and axis 3 is Space
 minus R. Each axis is -1, 0 or +1; holding both keys cancels that axis. Held bits
 0-7 are D, A, W, S, Right, Left, Space, R. Pressed/released bits refer to the last
 committed held snapshot, and catch-up delivers edges only on its first tick.
+The [Windows gamepad bindings](README.md#live-controls) contribute to the same
+bits before overlay filtering. The recorded input format is unchanged.
 The pure `live_input::snapshot` helper supplies the exact mapping to the native
 collector and snapshot tests without OS key injection. Tools worlds stay
 recorded-only even with `--render`; neither display mode nor capture polls live

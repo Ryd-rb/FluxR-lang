@@ -33,6 +33,8 @@ To recover a stale statement after a sibling edit,
 [request a checked rebase](docs/statement-rebase.md).
 [Trace affected checks](docs/structured-impact.md) across two snapshots
 while keeping the full suite mandatory.
+[Play with a keyboard or Windows controller](crates/fluxr-game-host/README.md#live-controls)
+in a locally built game host.
 [Replay muted trials](crates/fluxr-game-host/EXPERIMENTS.md#replay-a-muted-trial)
 to compare game changes from the same checkpoint.
 [Upgrade game and task state](crates/fluxr-game-host/STATE.md#publish-a-migration-chain)
