@@ -88,6 +88,22 @@ pub c 0 bool ret and call read_bool 0 eq 1 call read_int 0";
 }
 
 #[test]
+fn shared_bodies_still_count_toward_each_entry_instruction_limit() {
+    let payload = "x".repeat(16_384);
+    let text = format!(
+        "fluxr 1
+pub lhs 0 list uint ret utf8 \"{payload}\"
+pub rhs 0 list uint ret utf8 \"{payload}\"
+pub both 0 bool ret and empty call lhs 0 empty call rhs 0"
+    );
+    let err = SourceDocument::compile_entry_modules([text.as_str()]).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("linking both: module instruction count exceeds limit")
+    );
+}
+
+#[test]
 #[ignore = "matched release linker measurement without a latency threshold"]
 fn measure_overlapping_entries() {
     use std::{fmt::Write, hint::black_box, time::Instant};

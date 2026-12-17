@@ -65,7 +65,7 @@ impl SourceDocument {
         &self.source_map
     }
     pub fn compile(&self) -> Result<Module, Error> {
-        Module::compile_unified_mapped(&self.source, self.source_map.origins(&self.source))
+        Module::compile_unified_mapped(&self.source, self.source_map.origins(&self.source), None)
     }
 
     pub fn has_native_items(&self) -> bool {

@@ -1,6 +1,6 @@
 //! Additive checked diagnostics. UTF-8 bytes, not scalar or UTF-16 columns,
 //! are authoritative. All spans are half open; `[len,len)` represents EOF.
-use super::{Expr, Source, Stmt, Type};
+use super::{Expr, Function, Source, Stmt, Type};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
@@ -514,29 +514,32 @@ impl<'a> Origins<'a> {
         })
     }
 
-    pub(super) fn locations(&self, source: &Source) -> BTreeMap<NodeKey, SourceLocation> {
+    pub(super) fn function_locations(
+        &self,
+        index: usize,
+        f: &Function,
+    ) -> BTreeMap<NodeKey, SourceLocation> {
         let mut result = BTreeMap::new();
-        for (f, provenance) in source.functions.iter().zip(&self.functions) {
-            let mut pointers = Vec::new();
-            for stmt in &f.body {
-                if !walk_stmt(stmt, &mut pointers, 0) {
-                    pointers.clear();
-                    break;
-                }
+        let provenance = self.functions[index];
+        let mut pointers = Vec::new();
+        for stmt in &f.body {
+            if !walk_stmt(stmt, &mut pointers, 0) {
+                pointers.clear();
+                break;
             }
-            // A mismatch degrades the whole function rather than shifting spans.
-            if pointers.len() != provenance.nodes.len() {
-                continue;
-            }
-            for (pointer, span) in pointers.into_iter().zip(&provenance.nodes) {
-                result.insert(
-                    pointer,
-                    SourceLocation {
-                        source: provenance.identity.clone(),
-                        span: *span,
-                    },
-                );
-            }
+        }
+        // A mismatch degrades the whole function rather than shifting spans.
+        if pointers.len() != provenance.nodes.len() {
+            return result;
+        }
+        for (pointer, span) in pointers.into_iter().zip(&provenance.nodes) {
+            result.insert(
+                pointer,
+                SourceLocation {
+                    source: provenance.identity.clone(),
+                    span: *span,
+                },
+            );
         }
         result
     }

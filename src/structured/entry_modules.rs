@@ -1,8 +1,62 @@
 //! Bounded linking for a bundle of checked, argument-only entry points.
+use super::compile::{Code, Op};
 use super::diagnostics::{DiagnosticCode, NodeKey, Origins, SourceLocation, expr_key};
 use super::{Expr, Function, Module, Source, SourceDocument, Stmt, error};
 use crate::Error;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+// Each name identifies one declaration and one set of source spans within
+// this call to the linker. The version, nominal types and argument-only
+// environment are fixed. A call operand, however, uses an entry-local index.
+// Retain just the last layout per declaration, never across bundles.
+pub(super) struct EntryBodies(BTreeMap<String, LinkedBody>);
+
+struct LinkedBody {
+    code: Arc<Code>,
+    calls: Vec<(usize, String)>,
+}
+
+impl EntryBodies {
+    pub(super) fn compile(
+        &mut self,
+        entry: &Source,
+        function: &Function,
+        build: impl FnOnce() -> Result<Code, Error>,
+    ) -> Result<Arc<Code>, Error> {
+        if let Some(prior) = self.0.get(&function.name)
+            && prior.calls.iter().all(|(index, name)| {
+                entry
+                    .functions
+                    .get(*index)
+                    .is_some_and(|target| target.name == *name)
+            })
+        {
+            return Ok(Arc::clone(&prior.code));
+        }
+        let code = Arc::new(build()?);
+        let targets: BTreeSet<_> = code
+            .ops
+            .iter()
+            .filter_map(|instruction| match instruction.op {
+                Op::Call(index) => Some(index),
+                _ => None,
+            })
+            .collect();
+        let calls = targets
+            .into_iter()
+            .map(|i| (i, entry.functions[i].name.clone()))
+            .collect();
+        self.0.insert(
+            function.name.clone(),
+            LinkedBody {
+                code: Arc::clone(&code),
+                calls,
+            },
+        );
+        Ok(code)
+    }
+}
 
 impl SourceDocument {
     /// Compile one independently admitted portable module per public function.
@@ -55,20 +109,17 @@ impl SourceDocument {
                     "entry bundles require checked argument-only functions",
                 ));
             }
-            let locations = doc
-                .source_map
-                .origins(&doc.source)
-                .map(|origins| origins.locations(&doc.source))
-                .unwrap_or_default();
+            let origins = doc.source_map.origins(&doc.source);
             record_sources.extend(doc.source_map.records.iter().cloned());
             enum_sources.extend(doc.source_map.enums.iter().cloned());
             combined.records.extend(doc.source.records);
             combined.enums.extend(doc.source.enums);
-            for (f, mapping) in doc
+            for (index, (f, mapping)) in doc
                 .source
                 .functions
                 .into_iter()
                 .zip(&doc.source_map.functions)
+                .enumerate()
             {
                 if combined.functions.len() >= 2048 {
                     return Err(error("entry bundle function limit"));
@@ -76,6 +127,10 @@ impl SourceDocument {
                 if f.receiver.is_some() {
                     return Err(error("entry bundles exclude methods"));
                 }
+                let locations = origins
+                    .as_ref()
+                    .map(|map| map.function_locations(index, &f))
+                    .unwrap_or_default();
                 let mut calls = Calls {
                     names: BTreeSet::new(),
                     sites: BTreeMap::new(),
@@ -108,6 +163,7 @@ impl SourceDocument {
             return Err(error("entry bundle has no public functions"));
         }
         let mut result = BTreeMap::new();
+        let mut shared = (exports.len() > 1).then(|| EntryBodies(BTreeMap::new()));
         for name in exports {
             let mut names = BTreeSet::new();
             let mut todo = vec![(&name, None)];
@@ -145,13 +201,14 @@ impl SourceDocument {
                 enums: combined.enums.clone(),
             };
             let map = Origins::linked(&entry, &record_sources, &enum_sources, &provenance);
-            let module = Module::compile_unified_mapped(&entry, map)
+            let module = Module::compile_unified_mapped(&entry, map, shared.as_mut())
                 .map_err(|e| e.prefix(&format!("linking {name}: ")))?;
             result.insert(name, module);
         }
         Ok(result)
     }
 }
+
 struct Calls<'a> {
     names: BTreeSet<String>,
     sites: BTreeMap<String, SourceLocation>,
@@ -232,4 +289,27 @@ fn collect_expr(expr: &Expr, out: &mut Calls<'_>) -> Result<(), Error> {
         | Expr::Input { .. } => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_code_is_shared_only_with_compatible_call_slots() {
+        let modules = SourceDocument::compile_entry_modules(["fluxr 1
+fn before 0 int ret 2
+fn value 0 int ret 3
+fn wrap 0 int ret call value 0
+pub a 0 int ret call wrap 0
+pub b 0 int ret add call wrap 0 1
+pub c 0 int ret add call wrap 0 call before 0"])
+        .unwrap();
+        let a = &modules["a"].code;
+        let b = &modules["b"].code;
+        let c = &modules["c"].code;
+        assert!(Arc::ptr_eq(&a[0], &c[1])); // value moved but has no calls.
+        assert!(Arc::ptr_eq(&a[1], &b[1]));
+        assert!(!Arc::ptr_eq(&a[1], &c[2])); // wrap must call slot 1 here.
+    }
 }

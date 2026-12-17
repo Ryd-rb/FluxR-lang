@@ -1,6 +1,7 @@
 use super::diagnostics::{
     DiagnosticCode, NodeKey, OperationSource, Origins, SourceLocation, expr_key, stmt_key,
 };
+use super::entry_modules::EntryBodies;
 use super::*;
 use crate::rules::Binary as RuleBinary;
 use sha2::{Digest, Sha256};
@@ -230,27 +231,28 @@ impl Module {
     }
 
     pub(crate) fn compile_borrowed(source: &Source) -> Result<Self, Error> {
-        Self::compile_source(source, false, false, None)
+        Self::compile_source(source, false, false, None, None)
     }
 
     /// A unified document may contain only native items. Its checked module is
     /// then empty, with no synthetic or hidden exports.
     pub(crate) fn compile_unified(source: &Source) -> Result<Self, Error> {
-        Self::compile_unified_mapped(source, None)
+        Self::compile_unified_mapped(source, None, None)
     }
 
     pub(super) fn compile_unified_mapped(
         source: &Source,
         map: Option<Origins<'_>>,
+        shared: Option<&mut EntryBodies>,
     ) -> Result<Self, Error> {
-        Self::compile_source(source, false, true, map)
+        Self::compile_source(source, false, true, map, shared)
             .map_err(|e| e.annotate(DiagnosticCode::Check, None))
     }
 
     /// Only the opaque checked rule projection can hold this module. Its
     /// compiler input permits rule-only operations and has no released encoding.
     pub(crate) fn compile_rule_projection(source: &Source) -> Result<Self, Error> {
-        Self::compile_source(source, true, false, None)
+        Self::compile_source(source, true, false, None, None)
     }
 
     fn compile_source(
@@ -258,6 +260,7 @@ impl Module {
         rule_projection: bool,
         allow_empty: bool,
         source_map: Option<Origins<'_>>,
+        mut shared: Option<&mut EntryBodies>,
     ) -> Result<Self, Error> {
         if !(1..=VERSION).contains(&source.version) {
             return Err(error(format!(
@@ -271,15 +274,19 @@ impl Module {
         let mut code = Vec::with_capacity(source.functions.len());
         let mut exports = BTreeMap::new();
         let mut signatures = BTreeMap::new();
-        let locations = Arc::new(
-            source_map
-                .map(|map| map.locations(source))
-                .unwrap_or_default(),
-        );
         let mut operations = 0;
         for (index, function) in source.functions.iter().enumerate() {
-            let body = compile_body(&env, function, &function.locals, &function.body, &locations)
-                .map_err(|e| {
+            let build = || {
+                let locations = source_map
+                    .map(|map| map.function_locations(index, function))
+                    .unwrap_or_default();
+                compile_body(&env, function, &function.locals, &function.body, locations)
+            };
+            let body = match shared.as_deref_mut() {
+                Some(cache) if source_map.is_some() => cache.compile(source, function, build),
+                _ => build().map(Arc::new),
+            }
+            .map_err(|e| {
                 let location = source_map.and_then(|map| map.function_location(index));
                 e.annotate(DiagnosticCode::Check, location)
             })?;
@@ -294,7 +301,7 @@ impl Module {
                     (body.params.clone(), body.result.clone()),
                 );
             }
-            code.push(Arc::new(body));
+            code.push(body);
         }
         let interface = env.interface(&source.inputs, signatures);
         let canonical = if rule_projection {
@@ -502,14 +509,7 @@ impl<'a> BodyChecker<'a> {
                 self.env.check_type(&binding.ty)?;
             }
         }
-        compile_body(
-            &self.env,
-            function,
-            locals,
-            body,
-            &Arc::new(BTreeMap::new()),
-        )
-        .map(Arc::new)
+        compile_body(&self.env, function, locals, body, BTreeMap::new()).map(Arc::new)
     }
 }
 
@@ -518,10 +518,10 @@ fn compile_body(
     function: &Function,
     locals: &[Binding],
     body: &[Stmt],
-    locations: &Arc<BTreeMap<NodeKey, SourceLocation>>,
+    locations: BTreeMap<NodeKey, SourceLocation>,
 ) -> Result<Code, Error> {
     let mut compiler = Compiler::with_locals(env, function, locals)?;
-    compiler.locations = locations.clone();
+    compiler.locations = locations;
     if !compiler.block(body, 0)? {
         return Err(error(format!(
             "{} can finish without returning",
@@ -966,7 +966,7 @@ struct Compiler<'a, 'src> {
     slots: BTreeMap<String, (usize, Type)>,
     ops: Vec<Op>,
     loops: Vec<Loop>,
-    locations: Arc<BTreeMap<NodeKey, SourceLocation>>,
+    locations: BTreeMap<NodeKey, SourceLocation>,
     source_ops: Vec<Option<OperationSource>>,
 }
 
@@ -985,7 +985,7 @@ impl<'a, 'src> Compiler<'a, 'src> {
             slots: bindings(function.params.iter().chain(locals))?,
             ops: Vec::new(),
             loops: Vec::new(),
-            locations: Arc::new(BTreeMap::new()),
+            locations: BTreeMap::new(),
             source_ops: Vec::new(),
         })
     }
