@@ -460,12 +460,6 @@ impl SourceMap {
             enums: Vec::new(),
         }
     }
-    pub(crate) fn function_location(&self, index: usize) -> Option<SourceLocation> {
-        self.functions.get(index).map(|f| SourceLocation {
-            source: f.identity.clone(),
-            span: f.span,
-        })
-    }
     pub(crate) fn matches(&self, source: &Source) -> bool {
         // Public SourceDocument::source can be replaced by an unchecked AST.
         // Bound traversal before hashing it; rejection still belongs to the
@@ -474,11 +468,54 @@ impl SourceMap {
             && self.fingerprint == super::compile::source_fingerprint(source)
             && self.functions.len() == source.functions.len()
     }
-    pub(crate) fn locations(&self, source: &Source) -> BTreeMap<NodeKey, SourceLocation> {
+    pub(super) fn origins(&self, source: &Source) -> Option<Origins<'_>> {
+        self.matches(source).then(|| Origins {
+            inputs: &self.inputs,
+            records: &self.records,
+            enums: &self.enums,
+            functions: self.functions.iter().collect(),
+        })
+    }
+}
+
+/// Borrowed for one compilation. Mutable public documents must match their
+/// parser fingerprint. The linker instead selects declarations and spans
+/// together from the same immutable bundle, with no persisted sidecar.
+pub(super) struct Origins<'a> {
+    pub(super) inputs: &'a [SourceLocation],
+    pub(super) records: &'a [SourceLocation],
+    pub(super) enums: &'a [SourceLocation],
+    functions: Vec<&'a FunctionSource>,
+}
+
+impl<'a> Origins<'a> {
+    pub(super) fn linked(
+        entry: &Source,
+        records: &'a [SourceLocation],
+        enums: &'a [SourceLocation],
+        functions: &'a BTreeMap<String, FunctionSource>,
+    ) -> Option<Self> {
+        bounded_source(entry).then(|| Self {
+            inputs: &[],
+            records,
+            enums,
+            functions: entry
+                .functions
+                .iter()
+                .map(|f| &functions[&f.name])
+                .collect(),
+        })
+    }
+
+    pub(super) fn function_location(&self, index: usize) -> Option<SourceLocation> {
+        self.functions.get(index).map(|f| SourceLocation {
+            source: f.identity.clone(),
+            span: f.span,
+        })
+    }
+
+    pub(super) fn locations(&self, source: &Source) -> BTreeMap<NodeKey, SourceLocation> {
         let mut result = BTreeMap::new();
-        if !self.matches(source) {
-            return result;
-        }
         for (f, provenance) in source.functions.iter().zip(&self.functions) {
             let mut pointers = Vec::new();
             for stmt in &f.body {

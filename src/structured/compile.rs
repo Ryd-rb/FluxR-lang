@@ -1,5 +1,5 @@
 use super::diagnostics::{
-    DiagnosticCode, NodeKey, OperationSource, SourceLocation, SourceMap, expr_key, stmt_key,
+    DiagnosticCode, NodeKey, OperationSource, Origins, SourceLocation, expr_key, stmt_key,
 };
 use super::*;
 use crate::rules::Binary as RuleBinary;
@@ -239,9 +239,9 @@ impl Module {
         Self::compile_unified_mapped(source, None)
     }
 
-    pub(crate) fn compile_unified_mapped(
+    pub(super) fn compile_unified_mapped(
         source: &Source,
-        map: Option<&SourceMap>,
+        map: Option<Origins<'_>>,
     ) -> Result<Self, Error> {
         Self::compile_source(source, false, true, map)
             .map_err(|e| e.annotate(DiagnosticCode::Check, None))
@@ -257,7 +257,7 @@ impl Module {
         source: &Source,
         rule_projection: bool,
         allow_empty: bool,
-        source_map: Option<&SourceMap>,
+        source_map: Option<Origins<'_>>,
     ) -> Result<Self, Error> {
         if !(1..=VERSION).contains(&source.version) {
             return Err(error(format!(
@@ -265,11 +265,8 @@ impl Module {
                 source.version
             )));
         }
-        let mut env = Environment::with_empty_mapped(
-            source,
-            allow_empty,
-            source_map.filter(|map| map.matches(source)),
-        )?;
+        let source_map = source_map.as_ref();
+        let mut env = Environment::with_empty_mapped(source, allow_empty, source_map)?;
         env.rule_projection = rule_projection;
         let mut code = Vec::with_capacity(source.functions.len());
         let mut exports = BTreeMap::new();
@@ -283,13 +280,7 @@ impl Module {
         for (index, function) in source.functions.iter().enumerate() {
             let body = compile_body(&env, function, &function.locals, &function.body, &locations)
                 .map_err(|e| {
-                let location = source_map
-                    .filter(|map| map.matches(source))
-                    .and_then(|map| map.functions.get(index))
-                    .map(|f| SourceLocation {
-                        source: f.identity.clone(),
-                        span: f.span,
-                    });
+                let location = source_map.and_then(|map| map.function_location(index));
                 e.annotate(DiagnosticCode::Check, location)
             })?;
             operations += body.ops.len();
@@ -577,7 +568,7 @@ impl<'a> Environment<'a> {
     fn with_empty_mapped(
         source: &'a Source,
         allow_empty: bool,
-        map: Option<&SourceMap>,
+        map: Option<&Origins<'_>>,
     ) -> Result<Self, Error> {
         if (!allow_empty && source.functions.is_empty())
             || source.functions.len() > MAX_DECLARATIONS
@@ -592,7 +583,7 @@ impl<'a> Environment<'a> {
             function_ids: BTreeMap::new(),
             inputs: bindings_mapped(
                 source.inputs.iter(),
-                map.map(|m| &m.inputs[..]).unwrap_or_default(),
+                map.map(|m| m.inputs).unwrap_or_default(),
             )?,
             records: BTreeMap::new(),
             enums: BTreeMap::new(),

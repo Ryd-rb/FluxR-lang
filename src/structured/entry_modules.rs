@@ -1,5 +1,5 @@
 //! Bounded linking for a bundle of checked, argument-only entry points.
-use super::diagnostics::{DiagnosticCode, NodeKey, SourceLocation, expr_key};
+use super::diagnostics::{DiagnosticCode, NodeKey, Origins, SourceLocation, expr_key};
 use super::{Expr, Function, Module, Source, SourceDocument, Stmt, error};
 use crate::Error;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +55,11 @@ impl SourceDocument {
                     "entry bundles require checked argument-only functions",
                 ));
             }
-            let locations = doc.source_map.locations(&doc.source);
+            let locations = doc
+                .source_map
+                .origins(&doc.source)
+                .map(|origins| origins.locations(&doc.source))
+                .unwrap_or_default();
             record_sources.extend(doc.source_map.records.iter().cloned());
             enum_sources.extend(doc.source_map.enums.iter().cloned());
             combined.records.extend(doc.source.records);
@@ -140,15 +144,8 @@ impl SourceDocument {
                 records: combined.records.clone(),
                 enums: combined.enums.clone(),
             };
-            let functions = entry
-                .functions
-                .iter()
-                .map(|f| provenance[&f.name].clone())
-                .collect();
-            let mut map = super::diagnostics::SourceMap::bind(&entry, functions);
-            map.records = record_sources.clone();
-            map.enums = enum_sources.clone();
-            let module = Module::compile_unified_mapped(&entry, Some(&map))
+            let map = Origins::linked(&entry, &record_sources, &enum_sources, &provenance);
+            let module = Module::compile_unified_mapped(&entry, map)
                 .map_err(|e| e.prefix(&format!("linking {name}: ")))?;
             result.insert(name, module);
         }
