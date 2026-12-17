@@ -1381,6 +1381,14 @@ impl Machine<'_> {
                     let values = self.operands.split_off(self.operands.len() - len);
                     Value::List(Arc::new(values))
                 }
+                Op::ByteList(bytes) => {
+                    // The instruction's fuel includes all the literal loads.
+                    // Build a fresh list so later updates keep unique ownership.
+                    self.charge_cells(bytes.len() + 1)?;
+                    Value::List(Arc::new(
+                        bytes.iter().map(|&b| Value::U64(b.into())).collect(),
+                    ))
+                }
                 Op::EmptyLocal(index) | Op::LastLocal(index) => {
                     // The load's fuel was charged above. Resolve its local
                     // before the second charge, so uninitialized reads keep

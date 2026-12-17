@@ -275,6 +275,174 @@ fn sugar_and_expanded_literals_keep_authored_locations() {
 }
 
 #[test]
+fn expanded_literal_traps_keep_exact_locations_through_the_return() {
+    let bytes = "0123456789雪abcdefghijklmnop";
+    for literal in [format!("utf8 \"{bytes}\""), format!("@text r#\"{bytes}\"#")] {
+        let statement = format!("ret {literal}");
+        let text = format!("fluxr 1\npub main 0 list uint {statement}");
+        let module = SourceDocument::parse(&text).unwrap().compile().unwrap();
+        let decoded = Module::decode(&module.encode()).unwrap();
+        for pc in 0..=bytes.len() + 2 {
+            let limits = Limits {
+                instructions: pc as u64,
+                ..Limits::default()
+            };
+            let actual = run(&module, limits);
+            assert_eq!(actual, run(&decoded, limits), "{literal}, fuel={pc}");
+            if pc <= bytes.len() + 1 {
+                let expected = if pc <= bytes.len() {
+                    &literal
+                } else {
+                    &statement
+                };
+                let error = actual.unwrap_err();
+                assert_span(&error, &text, expected);
+                let diagnostic = error.diagnostic().unwrap();
+                assert_eq!(
+                    diagnostic.frames()[0].location.as_ref(),
+                    diagnostic.primary()
+                );
+            } else {
+                assert!(actual.is_ok());
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_bytes_preserve_list_values_fuel_cells_and_explicit_locations() {
+    for size in [0, 1, 3, 4, 5, 15, 16, 17, 127] {
+        let bytes = "a".repeat(size);
+        let literal = format!("fluxr 1\npub main 0 list uint ret utf8 \"{bytes}\"");
+        let explicit = format!(
+            "fluxr 1\npub main 0 list uint ret list uint {size}{}",
+            " 97u".repeat(size)
+        );
+        let mapped = SourceDocument::parse(&literal).unwrap().compile().unwrap();
+        let separate = SourceDocument::parse(&explicit).unwrap().compile().unwrap();
+        let decoded = Module::decode(&separate.encode()).unwrap();
+        assert_eq!(separate.encode(), mapped.encode());
+        let ceiling = separate.native_ceiling("main", 0).unwrap();
+        assert_eq!(ceiling.instructions, size as u64 + 2);
+        assert_eq!(ceiling.cells, 2 * size + 3);
+        assert_eq!(ceiling.frames, 1);
+        for module in [&mapped, &decoded] {
+            let other = module.native_ceiling("main", 0).unwrap();
+            assert_eq!(other.instructions, ceiling.instructions);
+            assert_eq!(other.cells, ceiling.cells);
+            assert_eq!(other.frames, ceiling.frames);
+        }
+        let expected = Value::List(std::sync::Arc::new(vec![Value::U64(97); size]));
+        assert_eq!(run(&mapped, ceiling).unwrap(), expected);
+        for instructions in 0..=ceiling.instructions {
+            for cells in [0, 1, size + 1, size + 2, ceiling.cells - 1, ceiling.cells] {
+                let limits = Limits {
+                    instructions,
+                    cells,
+                    frames: 1,
+                };
+                let reference = run(&separate, limits);
+                if instructions < size as u64 && cells == ceiling.cells {
+                    let location = reference
+                        .as_ref()
+                        .unwrap_err()
+                        .diagnostic()
+                        .unwrap()
+                        .primary()
+                        .unwrap();
+                    let first = explicit.find("97u").unwrap();
+                    assert_eq!(location.span.start, first + 4 * instructions as usize);
+                    assert_eq!(location.span.end, location.span.start + 3);
+                }
+                assert_eq!(run(&mapped, limits), reference, "mapped {size}, {limits:?}");
+                assert_eq!(
+                    run(&decoded, limits),
+                    reference,
+                    "decoded {size}, {limits:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn mutating_literal_lists_keeps_copy_charges_and_does_not_change_subsequent_runs() {
+    for (locals, alias) in [
+        ("1 xs list uint", ""),
+        ("2 xs list uint ys list uint", "set ys xs"),
+    ] {
+        let program = |list: &str| {
+            let count = if alias.is_empty() { 3 } else { 4 };
+            let text = format!(
+                "fluxr 1\npub main 0 list uint do {locals} {count} set xs {list} {alias} push xs 256u ret xs"
+            );
+            SourceDocument::parse(&text).unwrap().compile().unwrap()
+        };
+        let packed = program("utf8 \"0123456789abcdef\"");
+        let reference = program(
+            "list uint 16 48u 49u 50u 51u 52u 53u 54u 55u 56u 57u 97u 98u 99u 100u 101u 102u",
+        );
+        assert_eq!(packed.encode(), reference.encode());
+        for cells in (0..=60).rev() {
+            let limits = Limits {
+                cells,
+                ..Limits::default()
+            };
+            assert_eq!(
+                run(&packed, limits),
+                run(&reference, limits),
+                "{alias} cells={cells}"
+            );
+        }
+        let value = run(&packed, Limits::default()).unwrap();
+        assert_eq!(value, run(&reference, Limits::default()).unwrap());
+        assert_eq!(value, run(&packed, Limits::default()).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "matched release byte-list measurement without a latency threshold"]
+fn measure_literal_lists() {
+    use std::{hint::black_box, time::Instant};
+
+    let size = 4096;
+    let literal = format!(
+        "fluxr 1\npub main 0 list uint ret utf8 \"{}\"",
+        "x".repeat(size)
+    );
+    let explicit = format!(
+        "fluxr 1\npub main 0 list uint ret list uint {size}{}",
+        " 120u".repeat(size)
+    );
+    let packed = SourceDocument::parse(&literal).unwrap();
+    let separate = SourceDocument::parse(&explicit).unwrap();
+    assert_eq!(
+        packed.compile().unwrap().encode(),
+        separate.compile().unwrap().encode()
+    );
+    for round in 0..=7 {
+        let mut cases = [("separate", &separate), ("literal", &packed)];
+        if round % 2 == 1 {
+            cases.reverse();
+        }
+        for (case, document) in cases {
+            let start = Instant::now();
+            let module = black_box(document).compile().unwrap();
+            let compile = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..256 {
+                black_box(run(black_box(&module), Limits::default()).unwrap());
+            }
+            println!(
+                "case={case} round={round} compile_us={} run256_us={}",
+                compile.as_micros(),
+                start.elapsed().as_micros()
+            );
+        }
+    }
+}
+
+#[test]
 fn linked_helpers_and_nested_frames_retain_origin_documents() {
     let first = "fluxr 1\npub main 0 int ret call middle 0\nfn middle 0 int ret call helper 0";
     let second = "fluxr 1\nfn helper 0 int ret div 1 0";

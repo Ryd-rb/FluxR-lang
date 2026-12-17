@@ -638,7 +638,7 @@ fn lower_function(
         return (depth + cost.frames - 1 <= MAX_NATIVE_DEPTH).then_some(cost);
     }
     let code = &module.code[index];
-    if code.ops.len() > MAX_EXPANDED_OPS {
+    if code.instruction_count > MAX_EXPANDED_OPS {
         return None;
     }
     let slots = code
@@ -652,7 +652,7 @@ fn lower_function(
     let result = Shape::for_type(&code.result, module)?;
     let blocks = blocks(code, module, &slots, result, joins)?;
     let mut cost = Work {
-        expanded: code.ops.len(),
+        expanded: code.instruction_count,
         frames: 1,
         fixed: (blocks.len() == 1).then(|| (blocks[0].fuel, blocks[0].cells)),
     };

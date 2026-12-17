@@ -100,6 +100,10 @@ impl Module {
                     work.list_items = work.list_items.checked_add(*count)?;
                     count.checked_add(1)?
                 }
+                Op::ByteList(bytes) => {
+                    work.list_items = work.list_items.checked_add(bytes.len())?;
+                    bytes.len().checked_add(1)?
+                }
                 Op::Push(_) => {
                     work.pushes = work.pushes.checked_add(1)?;
                     work.list_items = work.list_items.checked_add(1)?;

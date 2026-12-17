@@ -54,6 +54,9 @@ pub(crate) enum Op {
     IsVariant(usize),
     Payload(usize),
     List(usize),
+    // Consecutive checked uint constants and the list constructor, all at
+    // the same source location. No operation between them can trap or jump.
+    ByteList(Box<[u8]>),
     Empty,
     // These consume the following Empty/Last instruction as a second slot.
     // Keeping both slots preserves branch indices and all compile/cache limits.
@@ -87,6 +90,7 @@ impl From<Op> for Instruction {
     fn from(op: Op) -> Self {
         let fuel = match &op {
             Op::Operand(operand) => operand.cost(),
+            Op::ByteList(bytes) => bytes.len() as u64 + 1,
             Op::BinaryOperands(_, left, right) | Op::RawRuleBinary(_, left, right) => {
                 left.cost() + right.cost() + 1
             }
@@ -99,11 +103,13 @@ impl From<Op> for Instruction {
 #[derive(Debug)]
 pub(crate) struct Code {
     pub(super) name: String,
-    pub(super) source_ops: Vec<Option<OperationSource>>,
+    pub(super) source_ops: Box<[Option<OperationSource>]>,
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
     pub(super) slots: usize,
     pub(super) slot_types: Vec<Type>,
+    /// Admission and replacement budgets count the original instruction slots.
+    pub(super) instruction_count: usize,
     pub(super) ops: Vec<Instruction>,
     #[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
     pub(super) native: std::sync::OnceLock<Option<super::native_scalar::Scalar>>,
@@ -290,7 +296,7 @@ impl Module {
                 let location = source_map.and_then(|map| map.function_location(index));
                 e.annotate(DiagnosticCode::Check, location)
             })?;
-            operations += body.ops.len();
+            operations += body.instruction_count;
             if operations > MAX_CODE {
                 return Err(error("module instruction count exceeds limit"));
             }
@@ -357,7 +363,13 @@ impl Module {
             let function = &source.functions[index];
             module.code[index] = checker.compiled_body(index, &function.locals, &function.body)?;
         }
-        if module.code.iter().map(|body| body.ops.len()).sum::<usize>() > MAX_CODE {
+        if module
+            .code
+            .iter()
+            .map(|body| body.instruction_count)
+            .sum::<usize>()
+            > MAX_CODE
+        {
             return Err(error("module instruction count exceeds limit"));
         }
         module.canonical = encode_source(source)?.into();
@@ -458,8 +470,8 @@ impl<'a> BodyChecker<'a> {
         let previous = self
             .checked
             .get(&index)
-            .map_or(0, |cached| cached.code.ops.len());
-        let retained = self.cached_instructions - previous + compiled.ops.len();
+            .map_or(0, |cached| cached.code.instruction_count);
+        let retained = self.cached_instructions - previous + compiled.instruction_count;
         // A hostile/conflicting batch must not retain MAX_EDITS full modules.
         // Cache at most one body's code per declaration and at most the admitted
         // module instruction budget. Uncached valid bodies compile on selection.
@@ -528,7 +540,8 @@ fn compile_body(
             function.name
         )));
     }
-    if compiler.ops.len() > MAX_CODE {
+    let instruction_count = compiler.instruction_count();
+    if instruction_count > MAX_CODE {
         return Err(error("replacement instruction count exceeds limit"));
     }
     let mut slot_types = vec![Type::Unit; compiler.slots.len()];
@@ -537,11 +550,12 @@ fn compile_body(
     }
     Ok(Code {
         name: function.name.clone(),
-        source_ops: compiler.source_ops,
+        source_ops: compiler.source_ops.into_boxed_slice(),
         params: function.params.iter().map(|p| p.ty.clone()).collect(),
         result: function.result.clone(),
         slots: slot_types.len(),
         slot_types,
+        instruction_count,
         ops: compiler.ops.into_iter().map(Instruction::from).collect(),
         #[cfg(all(feature = "native-jit", target_os = "windows", target_arch = "x86_64"))]
         native: std::sync::OnceLock::new(),
@@ -965,6 +979,7 @@ struct Compiler<'a, 'src> {
     result: &'a Type,
     slots: BTreeMap<String, (usize, Type)>,
     ops: Vec<Op>,
+    packed_constants: usize,
     loops: Vec<Loop>,
     locations: BTreeMap<NodeKey, SourceLocation>,
     source_ops: Vec<Option<OperationSource>>,
@@ -984,10 +999,15 @@ impl<'a, 'src> Compiler<'a, 'src> {
             result: &function.result,
             slots: bindings(function.params.iter().chain(locals))?,
             ops: Vec::new(),
+            packed_constants: 0,
             loops: Vec::new(),
             locations: BTreeMap::new(),
             source_ops: Vec::new(),
         })
+    }
+
+    fn instruction_count(&self) -> usize {
+        self.ops.len() + self.packed_constants
     }
 
     fn local(&self, name: &str) -> Result<(usize, Type), Error> {
@@ -1009,7 +1029,7 @@ impl<'a, 'src> Compiler<'a, 'src> {
                 return Err(error("unreachable statement"));
             }
             terminal = self.statement(stmt, depth + 1)?;
-            if self.ops.len() > MAX_CODE {
+            if self.instruction_count() > MAX_CODE {
                 return Err(error("function instruction count exceeds limit"));
             }
         }
@@ -1174,7 +1194,7 @@ impl<'a, 'src> Compiler<'a, 'src> {
         if depth >= MAX_DEPTH {
             return Err(error("expression nesting limit exceeded"));
         }
-        if self.ops.len() >= MAX_CODE {
+        if self.instruction_count() >= MAX_CODE {
             return Err(error("function instruction count exceeds limit"));
         }
         let next = depth + 1;
@@ -1262,6 +1282,13 @@ impl<'a, 'src> Compiler<'a, 'src> {
             }
             Expr::List { element, items } => {
                 self.env.check_type(element)?;
+                if *element == Type::U64
+                    && let Some(bytes) = self.literal_bytes(expr, items, next)
+                {
+                    self.packed_constants += bytes.len();
+                    self.ops.push(Op::ByteList(bytes));
+                    return Ok(Type::List(Box::new(Type::U64)));
+                }
                 for item in items {
                     require(&self.expr(item, next)?, element)?;
                 }
@@ -1364,6 +1391,30 @@ impl<'a, 'src> Compiler<'a, 'src> {
         Ok(ty)
     }
 
+    fn literal_bytes(&self, list: &Expr, items: &[Expr], depth: usize) -> Option<Box<[u8]>> {
+        // Fall back to the ordinary checker at either limit so the first
+        // rejected expression and its diagnostic remain unchanged.
+        if items.len() < 4
+            || depth >= MAX_DEPTH
+            || items.len() > MAX_CODE - self.instruction_count()
+        {
+            return None;
+        }
+        let origin = self.locations.get(&expr_key(list));
+        items
+            .iter()
+            .map(|item| {
+                let Expr::U64 { value } = item else {
+                    return None;
+                };
+                if self.locations.get(&expr_key(item)) != origin {
+                    return None;
+                }
+                u8::try_from(*value).ok()
+            })
+            .collect()
+    }
+
     fn binary(
         &mut self,
         kind: Binary,
@@ -1455,6 +1506,46 @@ impl<'a, 'src> Compiler<'a, 'src> {
 #[cfg(test)]
 mod prepared_body_tests {
     use super::*;
+
+    #[test]
+    fn byte_literals_retain_original_function_cache_and_replacement_limits() {
+        let source = SourceDocument::parse(
+            "fluxr 1\npub a 0 list uint ret utf8 \"\"\npub b 0 list uint ret utf8 \"\"",
+        )
+        .unwrap()
+        .source;
+        let original = Module::compile_borrowed(&source).unwrap();
+        let literal = |size| {
+            vec![Stmt::Return {
+                value: Expr::List {
+                    element: Type::U64,
+                    items: vec![Expr::U64 { value: 42 }; size],
+                },
+            }]
+        };
+        let mut edited = source.clone();
+        edited.functions[0].body = literal(MAX_CODE / 2 - 2);
+        edited.functions[1].body = literal(MAX_CODE / 2 - 1);
+        let mut checker = BodyChecker::new(&source).unwrap();
+        for (index, function) in edited.functions.iter().enumerate() {
+            checker.check(index, &function.body).unwrap();
+        }
+        let code = &checker.checked[&0].code;
+        assert_eq!(code.ops.len(), 2);
+        assert_eq!(code.instruction_count, MAX_CODE / 2);
+        assert_eq!(checker.cached_instructions, MAX_CODE / 2);
+        assert!(!checker.checked.contains_key(&1));
+        let error = original
+            .replace_bodies(&edited, &checker, &BTreeSet::from([0, 1]))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "module instruction count exceeds limit");
+        assert_eq!(Module::compile_borrowed(&edited).unwrap_err(), error);
+        let over = literal(MAX_CODE - 1);
+        assert_eq!(
+            checker.check(0, &over).unwrap_err().to_string(),
+            "function instruction count exceeds limit"
+        );
+    }
 
     #[test]
     fn checked_code_cache_is_bounded_and_uncached_selection_keeps_module_limits() {
